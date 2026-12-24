@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
-import { getConnector, type ConnectorCredentials } from "@stepfield/connectors";
+import { getConnector } from "@stepfield/connectors";
 import type { ProviderId, SyncConnectionResult } from "@stepfield/contracts";
-import { buildVaultAad, decryptSecret } from "@stepfield/crypto";
 import {
   approvalRequests,
   deployments,
@@ -14,32 +13,9 @@ import {
 import { and, desc, eq } from "@stepfield/db/operators";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
+import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
 
-export function loadDecryptedCredentials(
-  api: ApiServices,
-  row: typeof providerConnections.$inferSelect,
-): ConnectorCredentials {
-  if (!api.kekRing) {
-    throw new Error(
-      "STEPFIELD_KEK_BASE64 is not configured; cannot decrypt provider credentials.",
-    );
-  }
-  const aad = buildVaultAad({
-    organizationId: row.organizationId,
-    provider: row.provider,
-    externalAccountId: row.externalAccountId,
-  });
-  const json = decryptSecret(
-    {
-      encryptedPayload: row.encryptedPayload,
-      wrappedDek: row.wrappedDek,
-      kmsKeyVersion: row.kmsKeyVersion,
-    },
-    aad,
-    api.kekRing,
-  );
-  return JSON.parse(json) as ConnectorCredentials;
-}
+export { loadDecryptedCredentials };
 
 export async function syncConnection(
   api: ApiServices,
@@ -75,7 +51,7 @@ export async function syncConnection(
   }
 
   try {
-    const creds = loadDecryptedCredentials(api, conn);
+    const creds = await getFreshCredentials(api, conn);
     const [syncedServices, orgProjects] = await Promise.all([
       connector.listResources(creds),
       api.db
@@ -314,7 +290,7 @@ export async function executeApprovedAction(
     };
   }
 
-  const creds = loadDecryptedCredentials(api, conn);
+  const creds = await getFreshCredentials(api, conn);
   const result = await connector.execute(creds, req.action, req.payload);
 
   if (result.ok) {

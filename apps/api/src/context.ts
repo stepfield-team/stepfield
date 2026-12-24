@@ -1,4 +1,5 @@
 import type { StepfieldAuth } from "@stepfield/auth/server";
+import type { ProviderOAuthEnv } from "@stepfield/connectors/oauth";
 import type { KekRing } from "@stepfield/crypto";
 import type { StepfieldDb } from "@stepfield/db/client";
 import type { Redis } from "ioredis";
@@ -14,8 +15,10 @@ export interface ApiServices {
   rateLimitMax: number;
   mcpResource: string;
   authOrigin: string;
+  apiOrigin: string;
   consoleOrigin: string;
   inngestEnabled: boolean;
+  oauthEnv: ProviderOAuthEnv;
 }
 
 export interface ApiActor {

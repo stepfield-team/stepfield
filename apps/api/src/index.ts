@@ -65,6 +65,7 @@ const emailSender = env.RESEND_API_KEY
   ? createResendEmailSender({
       apiKey: env.RESEND_API_KEY,
       from: env.EMAIL_FROM,
+      consoleUrl: consoleOrigin,
     })
   : undefined;
 
@@ -122,8 +123,38 @@ const services: ApiServices = {
   rateLimitMax: env.RATE_LIMIT_API_MAX,
   mcpResource: env.STEPFIELD_MCP_RESOURCE,
   authOrigin,
+  apiOrigin,
   consoleOrigin,
   inngestEnabled: Boolean(env.INNGEST_EVENT_KEY || env.INNGEST_SIGNING_KEY),
+  oauthEnv: {
+    githubAppId: env.GITHUB_APP_ID || undefined,
+    githubAppSlug: env.GITHUB_APP_SLUG || undefined,
+    githubAppPrivateKey: env.GITHUB_APP_PRIVATE_KEY || undefined,
+    githubAppClientId: env.GITHUB_APP_CLIENT_ID || undefined,
+    githubAppClientSecret: env.GITHUB_APP_CLIENT_SECRET || undefined,
+    githubAppWebhookSecret: env.GITHUB_APP_WEBHOOK_SECRET || undefined,
+    vercelIntegrationSlug: env.VERCEL_INTEGRATION_SLUG || undefined,
+    vercelOauthClientId: env.VERCEL_OAUTH_CLIENT_ID || undefined,
+    vercelOauthClientSecret: env.VERCEL_OAUTH_CLIENT_SECRET || undefined,
+    cloudflareOauthClientId: env.CLOUDFLARE_OAUTH_CLIENT_ID || undefined,
+    cloudflareOauthClientSecret: env.CLOUDFLARE_OAUTH_CLIENT_SECRET || undefined,
+    railwayOauthClientId: env.RAILWAY_OAUTH_CLIENT_ID || undefined,
+    railwayOauthClientSecret: env.RAILWAY_OAUTH_CLIENT_SECRET || undefined,
+    netlifyOauthClientId: env.NETLIFY_OAUTH_CLIENT_ID || undefined,
+    netlifyOauthClientSecret: env.NETLIFY_OAUTH_CLIENT_SECRET || undefined,
+    supabaseOauthClientId: env.SUPABASE_OAUTH_CLIENT_ID || undefined,
+    supabaseOauthClientSecret: env.SUPABASE_OAUTH_CLIENT_SECRET || undefined,
+    sentryOauthClientId: env.SENTRY_OAUTH_CLIENT_ID || undefined,
+    sentryOauthClientSecret: env.SENTRY_OAUTH_CLIENT_SECRET || undefined,
+    sentryOauthBaseUrl: env.SENTRY_OAUTH_BASE_URL || undefined,
+    posthogOauthClientId: env.POSTHOG_OAUTH_CLIENT_ID || undefined,
+    posthogOauthClientSecret: env.POSTHOG_OAUTH_CLIENT_SECRET || undefined,
+    posthogOauthBaseUrl: env.POSTHOG_OAUTH_BASE_URL || undefined,
+    googleAnalyticsOauthClientId: env.GOOGLE_ANALYTICS_OAUTH_CLIENT_ID || undefined,
+    googleAnalyticsOauthClientSecret: env.GOOGLE_ANALYTICS_OAUTH_CLIENT_SECRET || undefined,
+    resendOauthClientId: env.RESEND_OAUTH_CLIENT_ID || undefined,
+    resendOauthClientSecret: env.RESEND_OAUTH_CLIENT_SECRET || undefined,
+  },
 };
 
 const inngestBundle = createStepfieldInngest(

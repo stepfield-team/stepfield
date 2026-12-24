@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createResendEmailSender, escapeHtml } from "./email";
+import {
+  createResendEmailSender,
+  escapeHtml,
+  renderApprovalRequestedEmail,
+  renderBillingNoticeEmail,
+  renderIncidentAlertEmail,
+  renderInvitationEmail,
+  renderProviderConnectedEmail,
+  renderResetPasswordEmail,
+  renderSecurityAlertEmail,
+  renderTwoFactorOtpEmail,
+  renderVerificationEmail,
+  renderWelcomeEmail,
+} from "./email";
 
 describe("escapeHtml", () => {
   it("escapes HTML special characters to prevent injection", () => {
@@ -8,6 +21,82 @@ describe("escapeHtml", () => {
       escapeHtml(`<script>alert("x&'y")</script>`),
       "&lt;script&gt;alert(&quot;x&amp;&#39;y&quot;)&lt;/script&gt;",
     );
+  });
+});
+
+describe("Stepfield email templates", () => {
+  it("renders all 10 templates with dark-safe shell, table mark, escaping, and plain-text parity", () => {
+    const rendered = [
+      renderWelcomeEmail({ name: "Ada <Admin>", consoleUrl: "https://console.stepfield.dev" }),
+      renderVerificationEmail({
+        name: "Ada",
+        url: "https://auth.stepfield.dev/verify?t=1",
+      }),
+      renderInvitationEmail({
+        inviterName: "Alice <b>Admin</b>",
+        inviterEmail: "alice@example.com",
+        organizationName: "Acme & Co",
+        role: "admin",
+        acceptUrl: "https://console.stepfield.dev/invite/1",
+      }),
+      renderResetPasswordEmail({
+        name: "Ada",
+        url: "https://console.stepfield.dev/reset?t=1",
+      }),
+      renderTwoFactorOtpEmail({ otp: "482910" }),
+      renderSecurityAlertEmail({
+        eventTitle: "Password changed",
+        summary: "Your password was updated.",
+        occurredAt: "2026-12-24 18:00 UTC",
+        ipAddress: "203.0.113.10",
+        securityUrl: "https://console.stepfield.dev/settings",
+      }),
+      renderProviderConnectedEmail({
+        organizationName: "Acme",
+        providerName: "GitHub",
+        profile: "deploy",
+        authMethodLabel: "GitHub App",
+        actorLabel: "Ada",
+        connectionsUrl: "https://console.stepfield.dev/acme/connections",
+      }),
+      renderApprovalRequestedEmail({
+        organizationName: "Acme",
+        action: "deployment:rollback",
+        providerName: "Vercel",
+        target: "storefront-web",
+        requestedBy: "Claude Code",
+        summary: "Rollback requested after elevated 5xx responses.",
+        approvalsUrl: "https://console.stepfield.dev/acme/approvals",
+      }),
+      renderIncidentAlertEmail({
+        organizationName: "Acme",
+        serviceName: "api-prod",
+        environment: "production",
+        severity: "critical",
+        commitSha: "abcdef1234567890",
+        summary: "Production deployment failed health checks.",
+        incidentUrl: "https://console.stepfield.dev/acme/incidents",
+      }),
+      renderBillingNoticeEmail({
+        organizationName: "Acme",
+        headline: "Plan updated",
+        summary: "Your workspace moved to the Pro plan.",
+        planName: "Pro",
+        amountLabel: "$19.00",
+        periodLabel: "Monthly",
+        billingUrl: "https://console.stepfield.dev/acme/billing",
+      }),
+    ];
+
+    for (const email of rendered) {
+      assert.ok(email.subject.length > 4);
+      assert.ok(email.text.length > 10);
+      assert.match(email.html, /name="color-scheme" content="dark"/);
+      assert.match(email.html, /Stepfield/);
+      assert.match(email.html, /support@stepfield\.dev/);
+      assert.doesNotMatch(email.html, /<script|<b>Admin<\/b>|<Admin>/);
+      assert.doesNotMatch(email.html, /undefined/);
+    }
   });
 });
 

@@ -60,6 +60,10 @@ export interface StepfieldEmailSender {
     email: string;
     otp: string;
   }): Promise<void>;
+  sendWelcomeEmail?(params: {
+    email: string;
+    name: string;
+  }): Promise<void>;
 }
 
 export interface StepfieldAuthConfig {
@@ -182,6 +186,18 @@ export function createAuth(config: StepfieldAuthConfig) {
               token,
             });
           },
+          afterEmailVerification: email.sendWelcomeEmail
+            ? async (user) => {
+                try {
+                  await email.sendWelcomeEmail?.({
+                    email: user.email,
+                    name: user.name,
+                  });
+                } catch (err) {
+                  console.error("[stepfield/auth] Welcome email delivery failed:", err);
+                }
+              }
+            : undefined,
         }
       : undefined,
 

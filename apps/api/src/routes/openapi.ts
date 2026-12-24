@@ -42,7 +42,7 @@ export function buildOpenApiSpec(apiOrigin: string) {
         get: { summary: "List connected providers (secrets never returned)" },
         post: { summary: "Verify and store envelope-encrypted provider credentials" },
       },
-      "/api/v1/connections/catalog": { get: { summary: "List all 18 Stepfield provider connectors" } },
+      "/api/v1/connections/catalog": { get: { summary: "List all 17 Stepfield provider connectors" } },
       "/api/v1/connections/{id}/sync": { post: { summary: "Trigger immediate sync for a connection" } },
       "/api/v1/services": { get: { summary: "List synced services" } },
       "/api/v1/topology": { get: { summary: "Graph nodes & edges for the Live Infra Board" } },

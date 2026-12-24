@@ -41,6 +41,44 @@ const envSchema = z.object({
 
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().min(3).default("Stepfield <auth@stepfield.dev>"),
+
+  // Provider Integration OAuth / GitHub App credentials (strictly separate from Social Sign-In)
+  GITHUB_APP_ID: z.string().optional(),
+  GITHUB_APP_SLUG: z.string().optional(),
+  GITHUB_APP_PRIVATE_KEY: z.string().optional(),
+  GITHUB_APP_CLIENT_ID: z.string().optional(),
+  GITHUB_APP_CLIENT_SECRET: z.string().optional(),
+  GITHUB_APP_WEBHOOK_SECRET: z.string().optional(),
+
+  VERCEL_INTEGRATION_SLUG: z.string().optional(),
+  VERCEL_OAUTH_CLIENT_ID: z.string().optional(),
+  VERCEL_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  CLOUDFLARE_OAUTH_CLIENT_ID: z.string().optional(),
+  CLOUDFLARE_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  RAILWAY_OAUTH_CLIENT_ID: z.string().optional(),
+  RAILWAY_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  NETLIFY_OAUTH_CLIENT_ID: z.string().optional(),
+  NETLIFY_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  SUPABASE_OAUTH_CLIENT_ID: z.string().optional(),
+  SUPABASE_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  SENTRY_OAUTH_CLIENT_ID: z.string().optional(),
+  SENTRY_OAUTH_CLIENT_SECRET: z.string().optional(),
+  SENTRY_OAUTH_BASE_URL: z.string().optional(),
+
+  POSTHOG_OAUTH_CLIENT_ID: z.string().optional(),
+  POSTHOG_OAUTH_CLIENT_SECRET: z.string().optional(),
+  POSTHOG_OAUTH_BASE_URL: z.string().optional(),
+
+  GOOGLE_ANALYTICS_OAUTH_CLIENT_ID: z.string().optional(),
+  GOOGLE_ANALYTICS_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  RESEND_OAUTH_CLIENT_ID: z.string().optional(),
+  RESEND_OAUTH_CLIENT_SECRET: z.string().optional(),
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;

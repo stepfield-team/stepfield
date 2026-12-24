@@ -20,7 +20,7 @@ import { and, count, desc, eq, gte, ne } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
-import { loadDecryptedCredentials } from "../jobs/processor";
+import { getFreshCredentials } from "../lib/credentials";
 import { requireOrgAuth } from "../middleware/auth";
 
 export function createOperationsRouter(api: ApiServices) {
@@ -482,7 +482,7 @@ export function createOperationsRouter(api: ApiServices) {
       const connector = getConnector(conn.provider as ProviderId);
       if (!connector) continue;
       try {
-        const creds = loadDecryptedCredentials(api, conn);
+        const creds = await getFreshCredentials(api, conn);
         const batch = await connector.tailLogs(creds, { deploymentId, limit });
         for (const item of batch) {
           if (

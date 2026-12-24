@@ -2,8 +2,14 @@ import { randomUUID } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import { isWithinLimit } from "@stepfield/contracts/billing";
 import { CreateProjectSchema, UpdateProjectSchema } from "@stepfield/contracts";
-import { deployments, incidents, projects, services } from "@stepfield/db/schema";
-import { and, count, desc, eq, ne, or } from "@stepfield/db/operators";
+import {
+  deployments,
+  incidents,
+  projects,
+  providerConnections,
+  services,
+} from "@stepfield/db/schema";
+import { and, count, desc, eq, inArray, ne, or, sql } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { getOrgPlanContext } from "../lib/billing";
@@ -201,6 +207,32 @@ export function createProjectsRouter(api: ApiServices) {
       );
     }
 
+    // Hard gate: projects require an active GitHub connection first
+    const [activeGitHub] = await api.db
+      .select({ id: providerConnections.id })
+      .from(providerConnections)
+      .where(
+        and(
+          eq(providerConnections.organizationId, actor.organizationId),
+          eq(providerConnections.provider, "github"),
+          eq(providerConnections.status, "active"),
+        ),
+      )
+      .limit(1);
+
+    if (!activeGitHub) {
+      return c.json(
+        {
+          error: {
+            code: "github_required",
+            message: "Connect GitHub before creating a project.",
+            requestId,
+          },
+        },
+        409,
+      );
+    }
+
     const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
     const [countRow] = await api.db
       .select({ v: count() })
@@ -244,9 +276,9 @@ export function createProjectsRouter(api: ApiServices) {
     }
 
     const id = randomUUID();
-    const repoClean = parsed.data.repoFullName?.trim() || null;
+    const repoClean = parsed.data.repoFullName.trim();
     const descClean = parsed.data.description?.trim() || null;
-    const branchClean = parsed.data.defaultBranch?.trim() || (repoClean ? "main" : null);
+    const branchClean = parsed.data.defaultBranch?.trim() || "main";
 
     const [created] = await api.db
       .insert(projects)
@@ -270,6 +302,55 @@ export function createProjectsRouter(api: ApiServices) {
       );
     }
 
+    // Auto-link any previously synced services/deployments/incidents matching this repo
+    const repoLower = repoClean.toLowerCase();
+    const matchingServices = await api.db
+      .select({ id: services.id })
+      .from(services)
+      .where(
+        and(
+          eq(services.organizationId, actor.organizationId),
+          or(
+            sql`lower(${services.externalId}) = ${repoLower}`,
+            sql`lower(${services.metadata}->>'repo') = ${repoLower}`,
+            sql`lower(${services.metadata}->>'repoFullName') = ${repoLower}`,
+          ),
+        ),
+      );
+
+    let linkedServicesCount = 0;
+    let linkedDeploymentsCount = 0;
+    if (matchingServices.length > 0) {
+      const svcIds = matchingServices.map((s) => s.id);
+      linkedServicesCount = svcIds.length;
+      await api.db
+        .update(services)
+        .set({ projectId: created.id, updatedAt: new Date() })
+        .where(and(eq(services.organizationId, actor.organizationId), inArray(services.id, svcIds)));
+
+      const updatedDeps = await api.db
+        .update(deployments)
+        .set({ projectId: created.id })
+        .where(
+          and(
+            eq(deployments.organizationId, actor.organizationId),
+            inArray(deployments.serviceId, svcIds),
+          ),
+        )
+        .returning({ id: deployments.id });
+      linkedDeploymentsCount = updatedDeps.length;
+
+      await api.db
+        .update(incidents)
+        .set({ projectId: created.id, updatedAt: new Date() })
+        .where(
+          and(
+            eq(incidents.organizationId, actor.organizationId),
+            inArray(incidents.serviceId, svcIds),
+          ),
+        );
+    }
+
     await recordAuditEvent(api.db, {
       organizationId: actor.organizationId,
       actorUserId: actor.userId,
@@ -283,13 +364,15 @@ export function createProjectsRouter(api: ApiServices) {
         slug: created.slug,
         environment: created.environment,
         repoFullName: created.repoFullName,
+        linkedServicesCount,
+        linkedDeploymentsCount,
       },
     });
 
     return c.json(
       serializeProject(created, {
-        services: 0,
-        deployments: 0,
+        services: linkedServicesCount,
+        deployments: linkedDeploymentsCount,
         openIncidents: 0,
         latestDeploymentStatus: null,
         latestDeploymentAt: null,

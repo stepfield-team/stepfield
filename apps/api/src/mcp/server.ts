@@ -23,7 +23,7 @@ import { and, desc, eq, ne } from "@stepfield/db/operators";
 import { z } from "zod";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
-import { loadDecryptedCredentials } from "../jobs/processor";
+import { getFreshCredentials } from "../lib/credentials";
 
 interface AgentContext {
   organizationId: string;
@@ -230,7 +230,7 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
         const connector = getConnector(conn.provider as ProviderId);
         if (!connector) continue;
         try {
-          const creds = loadDecryptedCredentials(api, conn);
+          const creds = await getFreshCredentials(api, conn);
           const batch = await connector.tailLogs(creds, { deploymentId, limit });
           for (const item of batch) {
             entries.push({
@@ -442,7 +442,7 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
         return errorResult(`No active ${provider} connection in this workspace.`);
       }
 
-      const creds = loadDecryptedCredentials(api, conn);
+      const creds = await getFreshCredentials(api, conn);
       const dryRun = await connector.dryRun(creds, action, payload);
       return jsonResult(dryRun);
     },
