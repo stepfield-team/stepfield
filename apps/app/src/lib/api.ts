@@ -20,6 +20,7 @@ import type {
   UpdateProjectInput,
 } from "@stepfield/contracts";
 import type { ProviderCatalogEntry } from "@stepfield/connectors/catalog";
+import type { GitHubRepoSummary, GitHubStackDetection } from "@stepfield/connectors/github";
 import { CONSOLE_CONFIG } from "./config";
 
 export class ApiClientError extends Error {
@@ -128,6 +129,39 @@ export const api = {
   getCatalog: (orgId?: string) =>
     apiRequest<{ items: ProviderCatalogEntry[] }>(
       "/api/v1/connections/catalog",
+      {},
+      orgId,
+    ),
+  getOAuthStatus: (orgId?: string) =>
+    apiRequest<{ configured: Record<string, boolean>; redirectBase?: string }>(
+      "/api/v1/connections/oauth-status",
+      {},
+      orgId,
+    ),
+  startOAuthConnection: (
+    provider: string,
+    options: { profile?: "monitor" | "deploy"; returnTo?: "connections" | "projects"; regionUrl?: string },
+    orgId?: string,
+  ) => {
+    const params = new URLSearchParams();
+    if (options.profile) params.set("profile", options.profile);
+    if (options.returnTo) params.set("returnTo", options.returnTo);
+    if (options.regionUrl) params.set("regionUrl", options.regionUrl);
+    return apiRequest<{ authorizeUrl: string; provider: string }>(
+      `/api/v1/connections/oauth/${encodeURIComponent(provider)}/start?${params.toString()}`,
+      {},
+      orgId,
+    );
+  },
+  listGitHubRepos: (orgId?: string) =>
+    apiRequest<{ items: GitHubRepoSummary[] }>(
+      "/api/v1/connections/github/repos",
+      {},
+      orgId,
+    ),
+  detectGitHubRepoStack: (owner: string, repo: string, branch?: string, orgId?: string) =>
+    apiRequest<GitHubStackDetection>(
+      `/api/v1/connections/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/detect${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`,
       {},
       orgId,
     ),

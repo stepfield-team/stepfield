@@ -10,13 +10,13 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-sf-line pb-5">
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
       <div className="min-w-0">
         <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
           {title}
         </h1>
         {description ? (
-          <p className="mt-1 max-w-[68ch] text-[13px]/relaxed text-muted-foreground">
+          <p className="mt-1 max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
             {description}
           </p>
         ) : null}
@@ -77,9 +77,9 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/40 px-6 py-12 text-center">
-      <h2 className="text-sm font-medium text-foreground">{title}</h2>
-      <p className="mt-1.5 max-w-[46ch] text-sm text-muted-foreground">{description}</p>
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-sf-line-strong bg-sf-panel/60 px-6 py-12 text-center">
+      <h2 className="text-[14px] font-medium text-foreground">{title}</h2>
+      <p className="mt-1.5 max-w-[46ch] text-[13px] text-muted-foreground">{description}</p>
       {action ? <div className="mt-5">{action}</div> : null}
     </div>
   );
@@ -87,11 +87,11 @@ export function EmptyState({
 
 export function TableSkeleton({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="overflow-hidden rounded-2xl border border-border bg-card">
+    <div className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
       {Array.from({ length: rows }).map((_, i) => (
         <div
           key={i}
-          className="flex items-center gap-4 border-b border-border/70 px-4 py-3.5 last:border-b-0"
+          className="flex items-center gap-4 border-b border-sf-line px-4 py-3.5 last:border-b-0"
         >
           <div className="h-3.5 w-32 animate-pulse rounded bg-sf-chip" />
           <div className="h-3.5 w-48 animate-pulse rounded bg-sf-chip" />

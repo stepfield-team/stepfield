@@ -1,12 +1,12 @@
-import Undo from "reicon-react/icons/Undo";
 import { Button } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import Search from "reicon-react/icons/Search";
+import Undo from "reicon-react/icons/Undo";
 import { ProjectFilter } from "~/components/project-filter";
 import {
   EmptyState,
-  PageHeader,
   StatusPill,
   TableSkeleton,
   formatRelative,
@@ -18,11 +18,15 @@ export const Route = createFileRoute("/deployments")({
   component: DeploymentsPage,
 });
 
+type DepStatusFilter = "all" | "ready" | "building" | "error";
+
 export function DeploymentsPage() {
   const { data: session } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
   const queryClient = useQueryClient();
   const [projectId, setProjectId] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<DepStatusFilter>("all");
   const [notice, setNotice] = useState("");
 
   const deps = useQuery({
@@ -38,6 +42,40 @@ export function DeploymentsPage() {
   });
 
   const projectNameById = new Map((projects.data?.items ?? []).map((p) => [p.id, p.name]));
+
+  const allItems = deps.data?.items ?? [];
+  const q = searchQuery.trim().toLowerCase();
+  const searchMatched = useMemo(() => {
+    if (!q) return allItems;
+    return allItems.filter(
+      (d) =>
+        (d.commitSha ?? "").toLowerCase().includes(q) ||
+        (d.commitMessage ?? "").toLowerCase().includes(q) ||
+        d.provider.toLowerCase().includes(q) ||
+        d.environment.toLowerCase().includes(q) ||
+        d.externalDeploymentId.toLowerCase().includes(q),
+    );
+  }, [allItems, q]);
+
+  const counts = useMemo(
+    () => ({
+      all: searchMatched.length,
+      ready: searchMatched.filter((d) => d.status === "ready").length,
+      building: searchMatched.filter(
+        (d) => d.status === "building" || d.status === "queued",
+      ).length,
+      error: searchMatched.filter((d) => d.status === "error").length,
+    }),
+    [searchMatched],
+  );
+
+  const visibleItems = useMemo(() => {
+    if (statusFilter === "all") return searchMatched;
+    if (statusFilter === "building") {
+      return searchMatched.filter((d) => d.status === "building" || d.status === "queued");
+    }
+    return searchMatched.filter((d) => d.status === statusFilter);
+  }, [searchMatched, statusFilter]);
 
   const proposeRollback = useMutation({
     mutationFn: (payload: {
@@ -61,42 +99,106 @@ export function DeploymentsPage() {
   });
 
   return (
-    <div>
-      <PageHeader
-        title="Deployments"
-        description="Unified release history across connected providers. Filter by project or inspect org-wide releases."
-        actions={
-          <ProjectFilter
-            orgId={orgId}
-            value={projectId}
-            onChange={setProjectId}
-            size="sm"
-            className="w-46"
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
+        <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
+          Deployments
+        </h1>
+        <ProjectFilter
+          orgId={orgId}
+          value={projectId}
+          onChange={setProjectId}
+          size="sm"
+          className="w-46"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative w-full sm:w-64">
+          <Search
+            size={14}
+            weight="Outline"
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
           />
-        }
-      />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search commits or providers"
+            aria-label="Search deployments"
+            className="h-8 w-full rounded-lg border border-sf-line bg-sf-control pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-sf-line-strong focus:bg-sf-panel focus:outline-none"
+          />
+        </div>
+
+        <div
+          role="group"
+          aria-label="Filter deployments by status"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {(
+            [
+              { id: "all" as const, label: "All", count: counts.all },
+              { id: "ready" as const, label: "Ready", count: counts.ready },
+              { id: "building" as const, label: "Building", count: counts.building },
+              { id: "error" as const, label: "Error", count: counts.error },
+            ] as const
+          ).map((pill) => {
+            const active = statusFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setStatusFilter(pill.id)}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? "bg-foreground text-background"
+                    : "border border-sf-line bg-transparent text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
+                }`}
+              >
+                <span>{pill.label}</span>
+                <span
+                  className={`font-mono tabular-nums ${
+                    active ? "text-background/75" : "text-muted-foreground/80"
+                  }`}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
+        Unified release history across connected providers. Filter by project or inspect
+        org-wide releases and propose approval-gated rollbacks.
+      </p>
 
       {notice ? (
-        <div className="mb-4 rounded-xl border border-status-ok/30 bg-status-ok/10 px-4 py-2.5 text-xs text-status-ok">
+        <div className="rounded-xl border border-status-ok/30 bg-status-ok/10 px-3.5 py-2.5 text-xs text-status-ok">
           {notice}
         </div>
       ) : null}
 
       {deps.isLoading ? (
         <TableSkeleton rows={8} />
-      ) : (deps.data?.items ?? []).length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <EmptyState
           title="No deployments found"
           description={
             projectId
               ? "Link a synced service to this project to see its deployments here."
-              : "Sync a GitHub or Vercel connection to populate deployment history and commit SHAs."
+              : allItems.length === 0
+                ? "Sync a GitHub or Vercel connection to populate deployment history and commit SHAs."
+                : "Try clearing your search or status filter."
           }
         />
       ) : (
-        <div className="overflow-x-auto rounded-2xl border border-sf-line bg-sf-panel">
+        <div className="overflow-x-auto rounded-xl border border-sf-line bg-sf-panel">
           <table className="w-full text-left text-[13px]">
-            <thead className="border-b border-sf-line text-xs text-muted-foreground">
+            <thead className="border-b border-sf-line bg-sf-inset/60 text-xs text-muted-foreground">
               <tr>
                 <th className="px-4 py-2.5 font-medium">Commit / ID</th>
                 <th className="px-4 py-2.5 font-medium">Message</th>
@@ -109,7 +211,7 @@ export function DeploymentsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-sf-line">
-              {(deps.data?.items ?? []).map((dep) => (
+              {visibleItems.map((dep) => (
                 <tr key={dep.id} className="hover:bg-sf-hover">
                   <td className="px-4 py-2.5 font-mono text-xs text-accent-ink">
                     {dep.commitSha?.slice(0, 7) ?? dep.externalDeploymentId.slice(0, 8)}

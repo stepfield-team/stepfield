@@ -478,8 +478,8 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
                   aria-hidden="true"
                 />
                 <span>
-                  Read-only by default ·{" "}
-                  <span className="font-medium text-foreground/90">zero migration</span>
+                  Monitor or Deploy profiles ·{" "}
+                  <span className="font-medium text-foreground/90">append-only audit log</span>
                 </span>
               </div>
             </div>

@@ -1,4 +1,3 @@
-import { GitBranch } from "@stepfield/icons/GitBranch";
 import { McpAgent } from "@stepfield/icons/McpAgent";
 import Add from "reicon-react/icons/Add";
 import ArrowRight from "reicon-react/icons/ArrowRight";
@@ -248,17 +247,6 @@ export function OverviewPage() {
             size="sm"
             className="rounded-lg border-sf-line-strong bg-sf-control"
           >
-            <a href={wsHref("board")}>
-              <GitBranch size={15} aria-hidden />
-              Open Infra Board
-            </a>
-          </Button>
-          <Button
-            asChild
-            variant="secondary"
-            size="sm"
-            className="rounded-lg border-sf-line-strong bg-sf-control"
-          >
             <a href={wsHref("approvals")}>
               <ShieldCheck size={15} aria-hidden />
               Review approvals
@@ -330,12 +318,12 @@ export function OverviewPage() {
                 Configure Remote MCP
               </h3>
               <p className="mt-1.5 text-xs/relaxed text-muted-foreground">
-                Attach Claude Code, Codex, or Cursor with read-first policies so mutations
-                always wait for human approval.
+                Attach Claude Code, Codex, or Cursor with Monitor or Deploy policies so
+                mutations wait for human approval.
               </p>
             </div>
             <div className="mt-5 flex items-center justify-between text-xs text-muted-foreground">
-              <span>Read-only by default</span>
+              <span>Monitor &amp; Deploy profiles</span>
                 <ArrowRight
                   size={14}
                   className="transition-transform group-hover:translate-x-0.5"

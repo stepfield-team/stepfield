@@ -1,4 +1,3 @@
-import { GitBranch } from "@stepfield/icons/GitBranch";
 import { McpAgent } from "@stepfield/icons/McpAgent";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import {
@@ -71,7 +70,6 @@ type IconComponent = ComponentType<{
 const PRIMARY_NAV: ReadonlyArray<{ section: string; label: string; icon: IconComponent }> = [
   { section: "", label: "Overview", icon: Home },
   { section: "projects", label: "Projects", icon: Folder },
-  { section: "board", label: "Infra Board", icon: GitBranch },
   { section: "deployments", label: "Deployments", icon: Pulse },
   { section: "incidents", label: "Incidents", icon: Warning },
   { section: "logs", label: "Logs", icon: DocumentText },
@@ -192,7 +190,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         raw === "security" ||
         raw === "organization" ||
         raw === "members" ||
-        raw === "keys" ||
         raw === "billing"
           ? raw
           : "profile";
@@ -679,20 +676,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 )
               ) : null}
             </div>
-          ) : (
-            <div className="mt-2 flex flex-col items-center border-t border-sf-line pt-2">
-              <RailTooltip enabled label="Create project">
-                <button
-                  type="button"
-                  onClick={() => setCreateProjectOpen(true)}
-                  aria-label="Create project"
-                  className="flex size-9.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                >
-                  <Add size={18} weight="Outline" strokeWidth={1.6} aria-hidden />
-                </button>
-              </RailTooltip>
-            </div>
-          )}
+          ) : null}
         </nav>
 
         {/* Bottom utility links (Spend, Audit Trail) + rich Org-aware Profile popover */}
@@ -749,7 +733,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     aria-label={`${userDisplay} organization and account menu`}
-                    className="mx-auto flex size-10 cursor-pointer items-center justify-center rounded-full bg-sf-elevated text-xs font-semibold text-foreground ring-1 ring-sf-line-strong transition-all hover:scale-[1.03] hover:ring-foreground/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    className="mx-auto flex size-8.5 cursor-pointer items-center justify-center rounded-full bg-sf-elevated text-xs font-semibold text-foreground ring-1 ring-sf-line-strong transition-all hover:scale-[1.03] hover:ring-foreground/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
                     {userInitials}
                   </button>
@@ -807,7 +791,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     onClick={() => openSettings("billing")}
-                    className="inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
+                    className="inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
                   >
                     <Crown size={13} weight="Filled" className="text-[#d98a1c]" aria-hidden />
                     <span>{planName === "Team" ? "Manage" : "Upgrade"}</span>
@@ -893,7 +877,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </button>
 
                   {appearanceMenuOpen ? (
-                    <div className="absolute bottom-[-4px] left-full z-100 pl-2.5">
+                    <div className="absolute -bottom-1 left-full z-100 pl-2.5">
                       <div
                         role="menu"
                         aria-label="Theme mode"
@@ -980,15 +964,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <CreditCard size={16} weight="Outline" className="text-muted-foreground" aria-hidden />
                   <span>Billing and usage</span>
                 </button>
-
-                <a
-                  href="/workspace-setup?new=1"
-                  onClick={() => setAccountOpen(false)}
-                  className="flex h-9 items-center gap-3 rounded-xl px-2.5 text-[13px] text-foreground/90 transition-colors hover:bg-sf-hover"
-                >
-                  <Add size={16} weight="Outline" className="text-muted-foreground" aria-hidden />
-                  <span>New organization</span>
-                </a>
               </div>
 
               <div className="my-1 h-px bg-sf-line" />
@@ -1136,7 +1111,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </header>
 
             <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <div className="mx-auto flex min-h-full w-full max-w-320 flex-col px-4 py-6 sm:px-7 lg:px-10 lg:py-8">
+              <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col px-4 py-6 sm:px-7 lg:px-10 lg:py-8">
                 {children}
               </div>
             </main>
@@ -1146,6 +1121,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <CommandPalette
           open={cmdOpen}
           onOpenChange={setCmdOpen}
+          orgId={activeOrgId}
           orgSlug={resolvedSlug}
           projects={projectList}
           onCreateProject={() => setCreateProjectOpen(true)}

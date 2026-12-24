@@ -26,6 +26,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
+import { TopologyBoard } from "~/components/topology-board";
 import {
   EmptyState,
   StatusPill,
@@ -36,7 +37,7 @@ import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 
-type ProjectTab = "deployments" | "services" | "incidents" | "settings";
+type ProjectTab = "deployments" | "board" | "services" | "incidents" | "settings";
 
 export function ProjectDetailPage({
   orgSlug,
@@ -85,6 +86,12 @@ export function ProjectDetailPage({
     queryKey: ["incidents", orgId, project?.id],
     queryFn: () => api.listIncidents(orgId, project!.id),
     enabled: Boolean(orgId && project?.id),
+  });
+
+  const topologyQuery = useQuery({
+    queryKey: ["topology", orgId, project?.id],
+    queryFn: () => api.getTopology(orgId, project!.id),
+    enabled: Boolean(orgId && project?.id && tab === "board"),
   });
 
   // Editable form state synced to loaded project
@@ -286,11 +293,12 @@ export function ProjectDetailPage({
       <div
         role="tablist"
         aria-label="Project sections"
-        className="inline-flex rounded-xl border border-sf-line bg-background p-0.5"
+        className="inline-flex max-w-full overflow-x-auto rounded-xl border border-sf-line bg-background p-0.5"
       >
         {(
           [
             { id: "deployments" as const, label: `Deployments (${projectDeps.length})` },
+            { id: "board" as const, label: "Infra Board" },
             { id: "services" as const, label: `Services (${projectSvcs.length})` },
             { id: "incidents" as const, label: `Incidents (${projectIncs.length})` },
             { id: "settings" as const, label: "Settings" },
@@ -344,9 +352,9 @@ export function ProjectDetailPage({
             }
           />
         ) : (
-          <div className="overflow-x-auto rounded-2xl border border-sf-line bg-sf-panel">
+          <div className="overflow-x-auto rounded-xl border border-sf-line bg-sf-panel">
             <table className="w-full text-left text-[13px]">
-              <thead className="border-b border-sf-line text-xs text-muted-foreground">
+              <thead className="border-b border-sf-line bg-sf-inset/60 text-xs text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">Commit / ID</th>
                   <th className="px-4 py-2.5 font-medium">Message</th>
@@ -404,6 +412,25 @@ export function ProjectDetailPage({
               </tbody>
             </table>
           </div>
+        )
+      ) : null}
+
+      {tab === "board" ? (
+        topologyQuery.isLoading ? (
+          <TableSkeleton rows={6} />
+        ) : (topologyQuery.data?.nodes ?? []).length === 0 || !topologyQuery.data ? (
+          <EmptyState
+            title="No services mapped in this project yet"
+            description="Link synced GitHub, Vercel, or Cloudflare DNS services under the Services tab to visualize this project's release topology."
+            action={
+              <Button variant="secondary" size="sm" onClick={() => setTab("services")}>
+                <Link size={15} aria-hidden />
+                Link org service
+              </Button>
+            }
+          />
+        ) : (
+          <TopologyBoard topology={topologyQuery.data} className="h-120 min-h-96" />
         )
       ) : null}
 
@@ -465,7 +492,7 @@ export function ProjectDetailPage({
               description="Connect GitHub or Vercel in Connections first, then link its services here."
             />
           ) : (
-            <div className="divide-y divide-sf-line overflow-hidden rounded-2xl border border-sf-line bg-sf-panel">
+            <div className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
               {projectSvcs.map((svc) => (
                 <div
                   key={svc.id}
@@ -508,7 +535,7 @@ export function ProjectDetailPage({
             description="Failed production deployments correlated to this project's services appear here automatically."
           />
         ) : (
-          <div className="divide-y divide-sf-line overflow-hidden rounded-2xl border border-sf-line bg-sf-panel">
+          <div className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
             {projectIncs.map((inc) => (
               <div
                 key={inc.id}

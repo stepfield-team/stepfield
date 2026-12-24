@@ -1,15 +1,10 @@
-import { Input } from "@stepfield/ui";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMemo, useRef, useState } from "react";
+import Search from "reicon-react/icons/Search";
 import { ProjectFilter } from "~/components/project-filter";
-import {
-  EmptyState,
-  PageHeader,
-  StatusPill,
-  TableSkeleton,
-} from "~/components/ui";
+import { EmptyState, StatusPill, TableSkeleton } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 
@@ -31,18 +26,32 @@ export function LogsPage() {
     enabled: Boolean(session?.user && orgId),
   });
 
-  const filtered = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    return (logs.data?.items ?? []).filter((entry) => {
-      if (level !== "all" && entry.level !== level) return false;
-      if (!q) return true;
-      return (
+  const q = filter.trim().toLowerCase();
+  const searchMatched = useMemo(() => {
+    const items = logs.data?.items ?? [];
+    if (!q) return items;
+    return items.filter(
+      (entry) =>
         entry.message.toLowerCase().includes(q) ||
         entry.serviceName.toLowerCase().includes(q) ||
-        entry.provider.toLowerCase().includes(q)
-      );
-    });
-  }, [logs.data?.items, filter, level]);
+        entry.provider.toLowerCase().includes(q),
+    );
+  }, [logs.data?.items, q]);
+
+  const counts = useMemo(
+    () => ({
+      all: searchMatched.length,
+      info: searchMatched.filter((e) => e.level === "info").length,
+      warn: searchMatched.filter((e) => e.level === "warn").length,
+      error: searchMatched.filter((e) => e.level === "error").length,
+    }),
+    [searchMatched],
+  );
+
+  const filtered = useMemo(() => {
+    if (level === "all") return searchMatched;
+    return searchMatched.filter((entry) => entry.level === level);
+  }, [searchMatched, level]);
 
   const rowVirtualizer = useVirtualizer({
     count: filtered.length,
@@ -52,47 +61,82 @@ export function LogsPage() {
   });
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader
-        title="Live Logs"
-        description="Redacted log events fetched live from connected providers without permanently duplicating raw customer logs."
-        actions={
-          <ProjectFilter
-            orgId={orgId}
-            value={projectId}
-            onChange={setProjectId}
-            size="sm"
-            className="w-46"
-          />
-        }
-      />
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
+        <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
+          Live Logs
+        </h1>
+        <ProjectFilter
+          orgId={orgId}
+          value={projectId}
+          onChange={setProjectId}
+          size="sm"
+          className="w-46"
+        />
+      </div>
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="min-w-56 flex-1">
-          <Input
-            size="sm"
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative w-full sm:w-72">
+          <Search
+            size={14}
+            weight="Outline"
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
+          <input
+            type="search"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter logs by message, service, or provider…"
+            placeholder="Search logs, services, or providers"
+            aria-label="Filter logs"
+            className="h-8 w-full rounded-lg border border-sf-line bg-sf-control pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-sf-line-strong focus:bg-sf-panel focus:outline-none"
           />
         </div>
-        <div className="flex items-center gap-1 rounded-lg border border-sf-line bg-background p-0.5">
-          {(["all", "info", "warn", "error"] as const).map((lvl) => (
-            <button
-              key={lvl}
-              type="button"
-              onClick={() => setLevel(lvl)}
-              className={`h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium capitalize transition-colors ${
-                level === lvl
-                  ? "bg-sf-elevated text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {lvl}
-            </button>
-          ))}
+
+        <div
+          role="group"
+          aria-label="Filter logs by severity"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {(
+            [
+              { id: "all" as const, label: "All", count: counts.all },
+              { id: "info" as const, label: "Info", count: counts.info },
+              { id: "warn" as const, label: "Warn", count: counts.warn },
+              { id: "error" as const, label: "Error", count: counts.error },
+            ] as const
+          ).map((pill) => {
+            const active = level === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setLevel(pill.id)}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? "bg-foreground text-background"
+                    : "border border-sf-line bg-transparent text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
+                }`}
+              >
+                <span>{pill.label}</span>
+                <span
+                  className={`font-mono tabular-nums ${
+                    active ? "text-background/75" : "text-muted-foreground/80"
+                  }`}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
+
+      <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
+        Redacted log events fetched live from connected providers without permanently
+        duplicating raw customer logs.
+      </p>
 
       {logs.isLoading ? (
         <TableSkeleton rows={10} />
@@ -104,7 +148,7 @@ export function LogsPage() {
       ) : (
         <div
           ref={parentRef}
-          className="min-h-80 flex-1 overflow-auto rounded-2xl border border-sf-line bg-sf-inset"
+          className="min-h-80 flex-1 overflow-auto rounded-xl border border-sf-line bg-sf-inset"
         >
           <div
             style={{
@@ -132,7 +176,13 @@ export function LogsPage() {
                     {new Date(entry.timestamp).toLocaleTimeString()}
                   </span>
                   <StatusPill
-                    status={entry.level === "error" ? "error" : entry.level === "warn" ? "warning" : "ok"}
+                    status={
+                      entry.level === "error"
+                        ? "error"
+                        : entry.level === "warn"
+                          ? "warning"
+                          : "ok"
+                    }
                     label={entry.level}
                   />
                   <span className="shrink-0 text-accent-ink">{entry.provider}</span>
