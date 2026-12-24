@@ -276,11 +276,15 @@ export function createRenderConnector(
 export function createRailwayConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
-  async function gql<T>(token: string, query: string): Promise<T> {
+  async function gql<T>(
+    token: string,
+    query: string,
+    variables?: Record<string, unknown>,
+  ): Promise<T> {
     const res = await providerFetch(fetchImpl, RAILWAY_GQL, {
       method: "POST",
       headers: bearerHeaders(token, { "Content-Type": "application/json" }),
-      body: JSON.stringify({ query }),
+      body: JSON.stringify(variables ? { query, variables } : { query }),
     });
     if (!res.ok) {
       throw new Error(`Railway GraphQL API returned ${res.status}`);
@@ -293,6 +297,141 @@ export function createRailwayConnector(
       throw new Error(payload.errors[0]?.message ?? "Railway GraphQL query failed.");
     }
     return payload.data as T;
+  }
+
+  interface RailwayProjectNode {
+    id: string;
+    name: string;
+    services?: { edges?: Array<{ node: { id: string; name: string } }> };
+  }
+
+  function pushProjectServices(out: Map<string, SyncedService>, project: RailwayProjectNode) {
+    const inner = project.services?.edges ?? [];
+    if (inner.length === 0) {
+      if (!out.has(project.id)) {
+        out.set(project.id, {
+          externalId: project.id,
+          name: project.name,
+          kind: "api",
+          url: null,
+          region: null,
+          status: "healthy",
+          metadata: { projectId: project.id, projectName: project.name },
+        });
+      }
+      return;
+    }
+    for (const sEdge of inner) {
+      out.set(sEdge.node.id, {
+        externalId: sEdge.node.id,
+        name: `${project.name} / ${sEdge.node.name}`,
+        kind: "api",
+        url: null,
+        region: null,
+        status: "healthy",
+        metadata: { projectId: project.id, projectName: project.name },
+      });
+    }
+  }
+
+  async function discoverProjects(token: string): Promise<{
+    projects: RailwayProjectNode[];
+    lastError: Error | null;
+    sawNotAuthorized: boolean;
+  }> {
+    const byId = new Map<string, RailwayProjectNode>();
+    let lastError: Error | null = null;
+    let sawNotAuthorized = false;
+    let anySucceeded = false;
+
+    const noteErr = (err: unknown) => {
+      const e = err instanceof Error ? err : new Error(String(err));
+      lastError = e;
+      if (/not authorized|unauthorized|forbidden/i.test(e.message)) {
+        sawNotAuthorized = true;
+      }
+    };
+
+    // 1. Workspace-scoped OAuth (`workspace:viewer` / `workspace:member`)
+    try {
+      const meData = await gql<{
+        me?: { workspaces?: Array<{ id: string; name?: string }> };
+      }>(token, "query { me { workspaces { id name } } }");
+      const workspaces = meData.me?.workspaces ?? [];
+      if (workspaces.length > 0) {
+        for (const ws of workspaces.slice(0, 10)) {
+          try {
+            const wsData = await gql<{
+              workspace?: { projects?: { edges?: Array<{ node: RailwayProjectNode }> } };
+            }>(
+              token,
+              "query ($workspaceId: String!) { workspace(workspaceId: $workspaceId) { projects(first: 30) { edges { node { id name services(first: 30) { edges { node { id name } } } } } } } }",
+              { workspaceId: ws.id },
+            );
+            anySucceeded = true;
+            for (const pEdge of wsData.workspace?.projects?.edges ?? []) {
+              if (pEdge.node?.id) byId.set(pEdge.node.id, pEdge.node);
+            }
+          } catch (err) {
+            noteErr(err);
+          }
+        }
+      }
+    } catch (err) {
+      noteErr(err);
+    }
+
+    // 2. Project-scoped OAuth (`project:viewer` / `project:member`)
+    try {
+      const extData = await gql<{
+        externalWorkspaces?: Array<{
+          id: string;
+          projects?: Array<{ id: string; name: string }>;
+        }>;
+      }>(token, "query { externalWorkspaces { id name projects { id name } } }");
+      anySucceeded = true;
+      for (const ws of extData.externalWorkspaces ?? []) {
+        for (const proj of ws.projects ?? []) {
+          if (byId.has(proj.id)) continue;
+          try {
+            const detail = await gql<{ project?: RailwayProjectNode }>(
+              token,
+              "query ($id: String!) { project(id: $id) { id name services(first: 30) { edges { node { id name } } } } }",
+              { id: proj.id },
+            );
+            byId.set(proj.id, detail.project ?? { id: proj.id, name: proj.name });
+          } catch {
+            byId.set(proj.id, { id: proj.id, name: proj.name });
+          }
+        }
+      }
+    } catch (err) {
+      noteErr(err);
+    }
+
+    // 3. Account/personal API token fallback (`projects(first: 30)`)
+    if (byId.size === 0) {
+      try {
+        const data = await gql<{
+          projects?: { edges?: Array<{ node: RailwayProjectNode }> };
+        }>(
+          token,
+          "query { projects(first: 30) { edges { node { id name services(first: 30) { edges { node { id name } } } } } } }",
+        );
+        anySucceeded = true;
+        for (const pEdge of data.projects?.edges ?? []) {
+          if (pEdge.node?.id) byId.set(pEdge.node.id, pEdge.node);
+        }
+      } catch (err) {
+        noteErr(err);
+      }
+    }
+
+    return {
+      projects: Array.from(byId.values()),
+      lastError: anySucceeded ? null : lastError,
+      sawNotAuthorized: !anySucceeded && sawNotAuthorized,
+    };
   }
 
   return {
@@ -347,59 +486,30 @@ export function createRailwayConnector(
     },
 
     async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {
-      const data = await gql<{
-        projects?: {
-          edges?: Array<{
-            node: {
-              id: string;
-              name: string;
-              services?: { edges?: Array<{ node: { id: string; name: string } }> };
-            };
-          }>;
-        };
-      }>(
-        creds.token,
-        "query { projects(first: 30) { edges { node { id name services(first: 30) { edges { node { id name } } } } } } }",
-      );
-
-      const services: SyncedService[] = [];
-      for (const pEdge of data.projects?.edges ?? []) {
-        const project = pEdge.node;
-        const inner = project.services?.edges ?? [];
-        if (inner.length === 0) {
-          services.push({
-            externalId: project.id,
-            name: project.name,
-            kind: "api",
-            url: null,
-            region: null,
-            status: "healthy",
-            metadata: { projectId: project.id, projectName: project.name },
-          });
-          continue;
-        }
-        for (const sEdge of inner) {
-          services.push({
-            externalId: sEdge.node.id,
-            name: `${project.name} / ${sEdge.node.name}`,
-            kind: "api",
-            url: null,
-            region: null,
-            status: "healthy",
-            metadata: { projectId: project.id, projectName: project.name },
-          });
-        }
+      const { projects, lastError, sawNotAuthorized } = await discoverProjects(creds.token);
+      if (sawNotAuthorized) {
+        throw new Error(
+          "Railway connection is missing workspace/project read scopes. Click Update credentials to reconnect Railway and select a workspace or project.",
+        );
       }
-      return services;
+      if (lastError && projects.length === 0) {
+        throw lastError;
+      }
+      const services = new Map<string, SyncedService>();
+      for (const proj of projects) {
+        pushProjectServices(services, proj);
+      }
+      return Array.from(services.values());
     },
 
     async listDeployments(creds: ConnectorCredentials): Promise<SyncedDeployment[]> {
       try {
-        const data = await gql<{
-          projects?: {
-            edges?: Array<{
-              node: {
-                id: string;
+        const { projects } = await discoverProjects(creds.token);
+        const deps: SyncedDeployment[] = [];
+        for (const proj of projects.slice(0, 10)) {
+          try {
+            const data = await gql<{
+              project?: {
                 deployments?: {
                   edges?: Array<{
                     node: {
@@ -412,31 +522,30 @@ export function createRailwayConnector(
                   }>;
                 };
               };
-            }>;
-          };
-        }>(
-          creds.token,
-          "query { projects(first: 10) { edges { node { id deployments(first: 5) { edges { node { id status createdAt staticUrl serviceId } } } } } } }",
-        );
-
-        const deps: SyncedDeployment[] = [];
-        for (const pEdge of data.projects?.edges ?? []) {
-          for (const dEdge of pEdge.node.deployments?.edges ?? []) {
-            const d = dEdge.node;
-            deps.push({
-              externalDeploymentId: d.id,
-              serviceExternalId: d.serviceId ?? pEdge.node.id,
-              commitSha: null,
-              commitMessage: null,
-              branch: null,
-              environment: "production",
-              status: mapRailwayStatus(d.status),
-              url: d.staticUrl ? `https://${d.staticUrl}` : null,
-              preview: false,
-              startedAt: safeIsoDate(d.createdAt),
-              finishedAt: null,
-              metadata: { projectId: pEdge.node.id, rawStatus: d.status ?? null },
-            });
+            }>(
+              creds.token,
+              "query ($id: String!) { project(id: $id) { deployments(first: 5) { edges { node { id status createdAt staticUrl serviceId } } } } }",
+              { id: proj.id },
+            );
+            for (const dEdge of data.project?.deployments?.edges ?? []) {
+              const d = dEdge.node;
+              deps.push({
+                externalDeploymentId: d.id,
+                serviceExternalId: d.serviceId ?? proj.id,
+                commitSha: null,
+                commitMessage: null,
+                branch: null,
+                environment: "production",
+                status: mapRailwayStatus(d.status),
+                url: d.staticUrl ? `https://${d.staticUrl}` : null,
+                preview: false,
+                startedAt: safeIsoDate(d.createdAt),
+                finishedAt: null,
+                metadata: { projectId: proj.id, rawStatus: d.status ?? null },
+              });
+            }
+          } catch {
+            // Skip individual project errors cleanly.
           }
         }
         return deps;

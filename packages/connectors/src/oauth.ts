@@ -245,13 +245,29 @@ function profileScopes(provider: OAuthProviderId, profile: PermissionProfile): s
         ? ["zone.read", "dns.read", "dns.write"]
         : ["zone.read", "dns.read"];
     case "railway":
-      return ["openid", "email", "profile", "offline_access"];
+      return profile === "deploy"
+        ? [
+            "openid",
+            "email",
+            "profile",
+            "offline_access",
+            "workspace:member",
+            "project:member",
+          ]
+        : [
+            "openid",
+            "email",
+            "profile",
+            "offline_access",
+            "workspace:viewer",
+            "project:viewer",
+          ];
     case "sentry":
       return profile === "deploy"
         ? ["org:read", "project:read", "project:write", "event:read"]
         : ["org:read", "project:read", "event:read"];
     case "posthog":
-      return ["project:read", "query:read", "event_definition:read"];
+      return ["organization:read", "project:read", "query:read", "event_definition:read"];
     case "google_analytics":
       return ["https://www.googleapis.com/auth/analytics.readonly"];
     case "resend":

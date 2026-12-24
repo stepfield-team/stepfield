@@ -44,22 +44,113 @@ export function createVercelConnector(
     fetchImpl,
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
-      const res = await fetchImpl(`${VERCEL_API}/v2/user`, {
-        headers: { Authorization: `Bearer ${creds.token}` },
-      });
-      if (!res.ok) {
-        return { ok: false, message: `Vercel API returned ${res.status}` };
+      const headers = { Authorization: `Bearer ${creds.token}` };
+      const describeError = async (res: Response): Promise<string> => {
+        const body = (await res.json().catch(() => null)) as {
+          error?: { code?: string; message?: string };
+        } | null;
+        const code = body?.error?.code;
+        const msg = body?.error?.message;
+        if (code || msg) {
+          return `Vercel API returned ${res.status}${code ? ` (${code})` : ""}${msg ? `: ${msg}` : ""}`;
+        }
+        return `Vercel API returned ${res.status}`;
+      };
+
+      // Team-scoped tokens & Vercel Integration OAuth tokens frequently return 404
+      // on GET /v2/user because they are bound to a team/installation rather than a user.
+      if (creds.teamId) {
+        const teamRes = await fetchImpl(
+          `${VERCEL_API}/v2/teams/${encodeURIComponent(creds.teamId)}`,
+          { headers },
+        );
+        if (teamRes.ok) {
+          const team = (await teamRes.json()) as {
+            id?: string;
+            name?: string;
+            slug?: string;
+          };
+          return {
+            ok: true,
+            externalAccountId: team.id ?? creds.teamId,
+            accountLabel: team.name ?? team.slug ?? `team:${creds.teamId}`,
+          };
+        }
+
+        const projRes = await fetchImpl(
+          `${VERCEL_API}${appendTeamId("/v9/projects?limit=1", creds.teamId)}`,
+          { headers },
+        );
+        if (projRes.ok) {
+          return {
+            ok: true,
+            externalAccountId: creds.teamId,
+            accountLabel: `team:${creds.teamId}`,
+          };
+        }
+
+        if (creds.installationId) {
+          const cfgRes = await fetchImpl(
+            `${VERCEL_API}${appendTeamId(`/v1/integrations/configuration/${encodeURIComponent(creds.installationId)}`, creds.teamId)}`,
+            { headers },
+          );
+          if (cfgRes.ok) {
+            return {
+              ok: true,
+              externalAccountId: creds.teamId,
+              accountLabel: `team:${creds.teamId}`,
+            };
+          }
+        }
+
+        return { ok: false, message: await describeError(projRes) };
       }
-      const data = (await res.json()) as {
-        user?: { id?: string; username?: string; email?: string };
-      };
-      return {
-        ok: true,
-        externalAccountId: creds.teamId ?? data.user?.id,
-        accountLabel: creds.teamId
-          ? `team:${creds.teamId}`
-          : (data.user?.username ?? data.user?.email),
-      };
+
+      // Personal account OAuth or PAT: try /v2/user first, then fall back to /v9/projects
+      // and installation config for project- or integration-scoped tokens that return 403/404.
+      const userRes = await fetchImpl(`${VERCEL_API}/v2/user`, { headers });
+      if (userRes.ok) {
+        const data = (await userRes.json()) as {
+          user?: { id?: string; username?: string; email?: string };
+        };
+        return {
+          ok: true,
+          externalAccountId: data.user?.id,
+          accountLabel: data.user?.username ?? data.user?.email,
+        };
+      }
+
+      if (userRes.status === 403 || userRes.status === 404) {
+        const projRes = await fetchImpl(`${VERCEL_API}/v9/projects?limit=1`, { headers });
+        if (projRes.ok) {
+          const projData = (await projRes.json()) as {
+            projects?: Array<{ accountId?: string; name?: string }>;
+          };
+          const first = projData.projects?.[0];
+          return {
+            ok: true,
+            externalAccountId: first?.accountId ?? creds.installationId ?? undefined,
+            accountLabel: first?.name ? `${first.name} (scoped)` : "Vercel (scoped)",
+          };
+        }
+
+        if (creds.installationId) {
+          const cfgRes = await fetchImpl(
+            `${VERCEL_API}/v1/integrations/configuration/${encodeURIComponent(creds.installationId)}`,
+            { headers },
+          );
+          if (cfgRes.ok) {
+            const cfg = (await cfgRes.json()) as { teamId?: string | null; userId?: string };
+            return {
+              ok: true,
+              externalAccountId: cfg.teamId ?? cfg.userId ?? creds.installationId,
+              accountLabel: cfg.teamId ? `team:${cfg.teamId}` : "Vercel Integration",
+            };
+          }
+        }
+      }
+
+      return { ok: false, message: await describeError(userRes) };
     },
 
     async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {

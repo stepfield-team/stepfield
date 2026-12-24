@@ -156,6 +156,120 @@ describe("all 17 connectors and OAuth helpers", () => {
     );
     assert.equal(gaUrl.searchParams.get("access_type"), "offline");
     assert.equal(gaUrl.searchParams.get("prompt"), "consent");
+
+    const rwUrl = new URL(
+      buildAuthorizeUrl({
+        provider: "railway",
+        env: { ...env, railwayOauthClientId: "rw_id", railwayOauthClientSecret: "rw_sec" },
+        redirectUri: "http://localhost:4200/api/v1/connections/oauth/railway/callback",
+        state: "state1234567890123",
+        profile: "monitor",
+        codeChallenge: pkce.codeChallenge,
+      }),
+    );
+    assert.equal(
+      rwUrl.searchParams.get("scope"),
+      "openid email profile offline_access workspace:viewer project:viewer",
+    );
+
+    const phUrl = new URL(
+      buildAuthorizeUrl({
+        provider: "posthog",
+        env: { ...env, posthogOauthClientId: "ph_id" },
+        redirectUri: "http://localhost:4200/api/v1/connections/oauth/posthog/callback",
+        state: "state1234567890123",
+        profile: "monitor",
+        codeChallenge: pkce.codeChallenge,
+      }),
+    );
+    assert.ok(phUrl.searchParams.get("scope")?.includes("organization:read"));
+  });
+
+  it("verifies Vercel integration team tokens even when /v2/user returns 404", async () => {
+    const vercel = createVercelConnector(async (url) => {
+      const target = String(url);
+      if (target.includes("/v2/user")) {
+        return new Response(JSON.stringify({ error: { code: "not_found", message: "User not found" } }), {
+          status: 404,
+        });
+      }
+      if (target.includes("/v2/teams/team_abc")) {
+        return new Response(JSON.stringify({ id: "team_abc", name: "Acme Team", slug: "acme" }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ projects: [] }), { status: 200 });
+    });
+    const teamRes = await vercel.verify({
+      token: "vcp_team_oauth",
+      teamId: "team_abc",
+      authMethod: "oauth",
+    });
+    assert.equal(teamRes.ok, true);
+    assert.equal(teamRes.externalAccountId, "team_abc");
+    assert.equal(teamRes.accountLabel, "Acme Team");
+
+    const personalScoped = createVercelConnector(async (url) => {
+      const target = String(url);
+      if (target.includes("/v2/user")) {
+        return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+      }
+      return new Response(
+        JSON.stringify({ projects: [{ accountId: "usr_123", name: "web" }] }),
+        { status: 200 },
+      );
+    });
+    const scopedRes = await personalScoped.verify({ token: "vcp_scoped", authMethod: "oauth" });
+    assert.equal(scopedRes.ok, true);
+    assert.equal(scopedRes.externalAccountId, "usr_123");
+  });
+
+  it("discovers Railway OAuth workspace projects and explains missing scopes clearly", async () => {
+    const rwOk = getConnector("railway", async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { query?: string };
+      if (body.query?.includes("me { workspaces")) {
+        return new Response(
+          JSON.stringify({ data: { me: { workspaces: [{ id: "ws_1", name: "Prod" }] } } }),
+          { status: 200 },
+        );
+      }
+      if (body.query?.includes("workspace(workspaceId:")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              workspace: {
+                projects: {
+                  edges: [
+                    {
+                      node: {
+                        id: "prj_1",
+                        name: "api",
+                        services: { edges: [{ node: { id: "svc_1", name: "server" } }] },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ errors: [{ message: "Not Authorized" }] }), {
+        status: 200,
+      });
+    });
+    const services = await rwOk.listResources({ token: "rw_oauth" });
+    assert.equal(services.length, 1);
+    assert.equal(services[0]?.name, "api / server");
+
+    const rwMissingScope = getConnector("railway", async () =>
+      new Response(JSON.stringify({ errors: [{ message: "Not Authorized" }] }), { status: 200 }),
+    );
+    await assert.rejects(
+      () => rwMissingScope.listResources({ token: "rw_identity_only" }),
+      /missing workspace\/project read scopes/i,
+    );
   });
 
   it("uses /installation/repositories for GitHub App installation tokens", async () => {

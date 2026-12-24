@@ -218,6 +218,20 @@ export function createPostHogConnector(
         headers: bearerHeaders(creds.token),
       });
       if (!res.ok) {
+        if (res.status === 403 || res.status === 404) {
+          // Project-scoped tokens may lack `organization:read`; fall back to /api/users/@me/.
+          const meRes = await providerFetch(fetchImpl, `${base}/api/users/@me/`, {
+            headers: bearerHeaders(creds.token),
+          });
+          if (meRes.ok) {
+            const me = (await meRes.json()) as { uuid?: string; email?: string };
+            return {
+              ok: true,
+              externalAccountId: me.uuid ?? undefined,
+              accountLabel: me.email ?? "PostHog",
+            };
+          }
+        }
         return { ok: false, message: `PostHog API returned ${res.status}` };
       }
       const data = (await res.json()) as {
@@ -252,16 +266,21 @@ export function createPostHogConnector(
       const orgRes = await providerFetch(fetchImpl, `${base}/api/organizations/`, {
         headers: bearerHeaders(creds.token),
       });
-      if (!orgRes.ok) throw new Error(`PostHog listOrganizations failed (${orgRes.status})`);
-      const orgData = (await orgRes.json()) as { results?: Array<{ id: string }> };
-      const orgId = orgData.results?.[0]?.id;
-      if (!orgId) return [];
+      let projectsUrl = `${base}/api/projects/`;
+      let orgId: string | undefined;
+      if (orgRes.ok) {
+        const orgData = (await orgRes.json()) as { results?: Array<{ id: string }> };
+        orgId = orgData.results?.[0]?.id;
+        if (orgId) {
+          projectsUrl = `${base}/api/organizations/${encodeURIComponent(orgId)}/projects/`;
+        }
+      } else if (orgRes.status !== 403 && orgRes.status !== 404) {
+        throw new Error(`PostHog listOrganizations failed (${orgRes.status})`);
+      }
 
-      const res = await providerFetch(
-        fetchImpl,
-        `${base}/api/organizations/${encodeURIComponent(orgId)}/projects/`,
-        { headers: bearerHeaders(creds.token) },
-      );
+      const res = await providerFetch(fetchImpl, projectsUrl, {
+        headers: bearerHeaders(creds.token),
+      });
       if (!res.ok) throw new Error(`PostHog listResources failed (${res.status})`);
       const data = (await res.json()) as {
         results?: Array<{ id: number; name: string; timezone?: string }>;
@@ -273,7 +292,7 @@ export function createPostHogConnector(
         url: `${base}/project/${proj.id}`,
         region: base.includes("eu.posthog.com") ? "eu" : "us",
         status: "healthy",
-        metadata: { timezone: proj.timezone ?? null, organizationId: orgId },
+        metadata: { timezone: proj.timezone ?? null, organizationId: orgId ?? null },
       }));
     },
 

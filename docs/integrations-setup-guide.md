@@ -173,7 +173,7 @@ Once the Repository permissions above are selected, check:
 - **Redirect URIs:**
   - Local: `http://localhost:4200/api/v1/connections/oauth/railway/callback`
   - Prod: `https://api.stepfield.dev/api/v1/connections/oauth/railway/callback`
-- **Scopes requested by Stepfield:** `openid email profile offline_access`
+- **Scopes requested by Stepfield:** `openid email profile offline_access workspace:viewer project:viewer` *(upgrades to `workspace:member project:member` on Deploy profile)*
 - **Env keys:** `RAILWAY_OAUTH_CLIENT_ID`, `RAILWAY_OAUTH_CLIENT_SECRET`
 
 ---
@@ -196,6 +196,7 @@ Once the Repository permissions above are selected, check:
 - **Authorization callback URL(s):**
   - Local: `http://localhost:4200/api/v1/connections/oauth/supabase/callback`
   - Prod: `https://api.stepfield.dev/api/v1/connections/oauth/supabase/callback`
+- **Required scopes in Supabase Dashboard:** `organizations:read`, `projects:read` *(plus write scopes only if enabling Deploy)*
 - **Env keys:** `SUPABASE_OAUTH_CLIENT_ID`, `SUPABASE_OAUTH_CLIENT_SECRET`
 
 ---
@@ -219,7 +220,7 @@ Once the Repository permissions above are selected, check:
   - Local: `http://localhost:4200/api/v1/connections/oauth/posthog/callback`
   - Prod: `https://api.stepfield.dev/api/v1/connections/oauth/posthog/callback`
 - **Client type:** Confidential (if you keep a secret) or Public (PKCE only)
-- **Scopes:** `project:read`, `query:read`, `event_definition:read`
+- **Scopes:** `organization:read`, `project:read`, `query:read`, `event_definition:read`
 - **Env keys:** `POSTHOG_OAUTH_CLIENT_ID`, `POSTHOG_OAUTH_CLIENT_SECRET` (optional), `POSTHOG_OAUTH_BASE_URL` (default `https://oauth.posthog.com` for region-agnostic US+EU routing)
 
 ---
