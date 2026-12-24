@@ -57,10 +57,17 @@ export const ConnectionSummarySchema = z.object({
 });
 export type ConnectionSummary = z.infer<typeof ConnectionSummarySchema>;
 
+export const ConnectionUpsertResultSchema = ConnectionSummarySchema.extend({
+  action: z.enum(["created", "updated"]).optional(),
+});
+export type ConnectionUpsertResult = z.infer<typeof ConnectionUpsertResultSchema>;
+
 export const CreateConnectionSchema = z.object({
   provider: ProviderIdSchema,
   displayName: z.string().trim().min(2).max(80),
   externalAccountId: z.string().trim().min(1).max(160).optional(),
+  /** Optional existing connection ID in the active workspace to rotate/update in place. */
+  replaceConnectionId: z.string().trim().min(1).max(120).optional(),
   scopes: z.array(z.string().trim().min(1)).default([]),
   /** Plaintext credential bundle (encrypted via envelope vault before DB write). */
   credentials: z.object({
@@ -78,6 +85,22 @@ export const CreateConnectionSchema = z.object({
   }),
 });
 export type CreateConnectionInput = z.infer<typeof CreateConnectionSchema>;
+
+export const OAuthAttemptStatusSchema = z.enum(["pending", "success", "error"]);
+export type OAuthAttemptStatus = z.infer<typeof OAuthAttemptStatusSchema>;
+
+export const OAuthAttemptSchema = z.object({
+  attemptId: z.string(),
+  provider: ProviderIdSchema,
+  status: OAuthAttemptStatusSchema,
+  action: z.enum(["created", "updated"]).optional(),
+  connectionId: z.string().optional(),
+  displayName: z.string().optional(),
+  errorCode: z.string().optional(),
+  errorMessage: z.string().optional(),
+  updatedAt: z.string(),
+});
+export type OAuthAttempt = z.infer<typeof OAuthAttemptSchema>;
 
 export const SyncConnectionResultSchema = z.object({
   connectionId: z.string(),

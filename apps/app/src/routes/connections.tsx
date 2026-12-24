@@ -1,38 +1,24 @@
 import { PROVIDER_CATALOG, type ProviderCatalogEntry } from "@stepfield/connectors/catalog";
 import type { ConnectionSummary, ProviderCategory, ProviderId } from "@stepfield/contracts";
-import {
-  Badge,
-  Button,
-  Card,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@stepfield/ui";
+import { Badge, Button, Card } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import Add from "reicon-react/icons/Add";
 import ArrowRight from "reicon-react/icons/ArrowRight";
 import Check from "reicon-react/icons/Check";
+import ChevronRight from "reicon-react/icons/ChevronRight";
 import Copy from "reicon-react/icons/Copy";
-import Refresh from "reicon-react/icons/Refresh";
 import Search from "reicon-react/icons/Search";
-import Settings from "reicon-react/icons/Settings";
-import Trash from "reicon-react/icons/Trash";
-import { ConnectProviderDialog } from "~/components/connect-provider-dialog";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import {
   EmptyState,
   StatusPill,
   TableSkeleton,
-  formatRelative,
 } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
+import { MCP_CONNECTORS } from "~/lib/mcp-connectors";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 
 export const Route = createFileRoute("/connections")({
@@ -53,86 +39,47 @@ const CATEGORY_META: ReadonlyArray<{ id: ProviderCategory; label: string }> = [
   { id: "email", label: "Email" },
 ];
 
-interface McpConnectorItem {
-  id: "claude" | "codex" | "cursor";
-  name: string;
-  description: string;
-  snippetLabel: string;
-  snippet: string;
-  hint: string;
-}
-
-const MCP_CONNECTORS: readonly McpConnectorItem[] = [
-  {
-    id: "claude",
-    name: "Claude Code",
-    description:
-      "Read live logs, correlate releases, and draft rollbacks behind human approval gates.",
-    snippetLabel: "Terminal command",
-    snippet: `claude mcp add --transport http stepfield ${CONSOLE_CONFIG.mcpUrl}`,
-    hint: "Run in your terminal, then complete OAuth 2.1 consent to scope access to this organization.",
-  },
-  {
-    id: "codex",
-    name: "OpenAI Codex",
-    description:
-      "Inspect live topology and validate dry-run fixes without holding raw provider tokens.",
-    snippetLabel: "MCP server config (~/.codex/config.toml)",
-    snippet: `[mcp_servers.stepfield]\nurl = "${CONSOLE_CONFIG.mcpUrl}"`,
-    hint: "Add this block to your Codex config and authorize Stepfield on first tool call.",
-  },
-  {
-    id: "cursor",
-    name: "Cursor",
-    description:
-      "Stream production status and deployment context straight into the editor over policy-scoped tools.",
-    snippetLabel: "Cursor MCP JSON (.cursor/mcp.json)",
-    snippet: JSON.stringify(
-      {
-        mcpServers: {
-          stepfield: {
-            type: "http",
-            url: CONSOLE_CONFIG.mcpUrl,
-          },
-        },
-      },
-      null,
-      2,
-    ),
-    hint: "Paste into .cursor/mcp.json and sign in via OAuth 2.1 when prompted.",
-  },
-];
-
 export function ConnectionsPage() {
+  const navigate = useNavigate();
+  const searchStr = useRouterState({ select: (s) => s.location.searchStr });
   const { data: session } = authClient.useSession();
   const { data: orgs } = authClient.useListOrganizations();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
   const activeSlug = orgs?.find((o) => o.id === orgId)?.slug ?? "";
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<MainTab>("providers");
+  const [tab, setTab] = useState<MainTab>(() =>
+    new URLSearchParams(searchStr).get("tab") === "mcp" ? "mcp" : "providers",
+  );
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-
-  // Connect & Manage dialogs
-  const [connectProviderId, setConnectProviderId] = useState<ProviderId | null>(null);
-  const [manageProviderId, setManageProviderId] = useState<ProviderId | null>(null);
-  const [selectedMcp, setSelectedMcp] = useState<McpConnectorItem | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const requested = new URLSearchParams(searchStr).get("tab");
+    if (requested === "mcp") setTab("mcp");
+    else if (requested === "providers") setTab("providers");
+  }, [searchStr]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const connected = params.get("connected");
+    const action = params.get("action");
     const name = params.get("name");
     const oauthError = params.get("oauth_error");
     if (connected) {
       setFeedback({
         kind: "ok",
-        text: name
-          ? `Connected ${name}. Initial sync started.`
-          : `Connected ${connected}. Initial sync started.`,
+        text:
+          action === "updated"
+            ? name
+              ? `Updated ${name}. Sync started.`
+              : `Updated ${connected} connection. Sync started.`
+            : name
+              ? `Connected ${name}. Initial sync started.`
+              : `Connected ${connected}. Initial sync started.`,
       });
       void queryClient.invalidateQueries({ queryKey: ["connections"] });
       void queryClient.invalidateQueries({ queryKey: ["billing"] });
@@ -142,8 +89,10 @@ export function ConnectionsPage() {
     }
     if (connected || oauthError) {
       params.delete("connected");
+      params.delete("action");
       params.delete("name");
       params.delete("oauth_error");
+      params.delete("oauth_code");
       const qs = params.toString();
       window.history.replaceState(
         {},
@@ -252,48 +201,11 @@ export function ConnectionsPage() {
     );
   }, [normalizedQuery]);
 
-  const manageEntry = manageProviderId
-    ? PROVIDER_CATALOG.find((p) => p.id === manageProviderId) ?? null
-    : null;
-  const managedConnections = manageProviderId
-    ? connectionsByProvider.get(manageProviderId) ?? []
-    : [];
-
-  const syncMutation = useMutation({
-    mutationFn: (id: string) => api.syncConnection(id, orgId),
-    onSuccess: (res) => {
-      setFeedback({
-        kind: res.status === "error" ? "error" : "ok",
-        text:
-          res.message ??
-          `Synced ${res.servicesSynced} services and ${res.deploymentsSynced} deployments.`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ["connections"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
-      void queryClient.invalidateQueries({ queryKey: ["deployments"] });
-      void queryClient.invalidateQueries({ queryKey: ["topology"] });
-      void queryClient.invalidateQueries({ queryKey: ["projects"] });
-    },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.deleteConnection(id, orgId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["connections"] });
-      void queryClient.invalidateQueries({ queryKey: ["billing"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
-    },
-  });
-
   const toggleReadTools = useMutation({
     mutationFn: (args: { id: string; allowReadTools: boolean }) =>
       api.updatePolicy(args.id, { allowReadTools: args.allowReadTools }, orgId),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["policies"] }),
   });
-
-  function openConnectDialog(providerId: ProviderId) {
-    setConnectProviderId(providerId);
-  }
 
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
@@ -313,6 +225,16 @@ export function ConnectionsPage() {
     null,
     2,
   );
+
+  const detailHrefForProvider = (providerId: ProviderId) =>
+    activeSlug
+      ? buildWorkspacePath(activeSlug, `connections/${providerId}`)
+      : `/connections/${providerId}`;
+
+  const detailHrefForMcp = (agentId: string) =>
+    activeSlug
+      ? buildWorkspacePath(activeSlug, `connections/mcp/${agentId}`)
+      : `/connections/mcp/${agentId}`;
 
   return (
     <div className="space-y-5">
@@ -544,75 +466,68 @@ export function ConnectionsPage() {
                   {group.items.map((provider) => {
                     const existing = connectionsByProvider.get(provider.id) ?? [];
                     const isConnected = existing.length > 0;
+                    const hasError = existing.some((c) => c.status === "error");
+                    const hasRevoked = existing.some((c) => c.status === "revoked");
                     const isLive = provider.status === "live";
+                    const href = detailHrefForProvider(provider.id);
 
                     return (
-                      <div
+                      <a
                         key={provider.id}
-                        className={`flex items-center justify-between gap-3.5 rounded-xl border px-4 py-3.5 transition-colors ${
-                          isConnected
-                            ? "border-status-ok/30 bg-sf-panel hover:border-status-ok/45 hover:bg-sf-panel-hover"
-                            : "border-sf-line bg-sf-panel hover:border-sf-line-strong hover:bg-sf-panel-hover"
-                        }`}
+                        href={href}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void navigate({ href });
+                        }}
+                        className="group flex items-center justify-between gap-4 rounded-xl border border-sf-line bg-sf-panel px-4 py-4 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2.5">
                             <BrandMark
                               id={provider.id as BrandMarkId}
-                              className="size-4 shrink-0 text-foreground"
+                              className="size-5 shrink-0 text-foreground"
                             />
-                            <span className="truncate text-[14px] font-medium text-foreground">
+                            <span className="truncate text-[15px] font-semibold tracking-[-0.015em] text-foreground">
                               {provider.name}
                             </span>
                             {isConnected ? (
-                              <span
-                                className="inline-flex shrink-0 items-center gap-1 text-xs text-status-ok"
-                                title={`${existing.length} active connection${existing.length === 1 ? "" : "s"}`}
-                              >
-                                <span className="size-1.5 rounded-full bg-status-ok" />
-                                {existing.length > 1 ? (
-                                  <span className="font-mono tabular-nums">
-                                    {existing.length}
-                                  </span>
-                                ) : null}
-                              </span>
+                              hasError || hasRevoked ? (
+                                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-status-warn/15 px-2.5 py-0.5 text-xs font-medium text-status-warn">
+                                  <span
+                                    className="size-1.5 rounded-full bg-status-warn"
+                                    aria-hidden="true"
+                                  />
+                                  {hasError ? "Attention" : "Revoked"}
+                                </span>
+                              ) : (
+                                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-status-ok/15 px-2.5 py-0.5 text-xs font-medium text-status-ok">
+                                  <span
+                                    className="size-1.5 rounded-full bg-status-ok"
+                                    aria-hidden="true"
+                                  />
+                                  {existing.length > 1
+                                    ? `${existing.length} connected`
+                                    : "Connected"}
+                                </span>
+                              )
                             ) : !isLive ? (
                               <Badge variant="neutral" size="sm" className="shrink-0">
                                 Planned
                               </Badge>
                             ) : null}
                           </div>
-                          <p className="mt-1.5 line-clamp-2 text-[12.5px]/snug text-muted-foreground">
+                          <p className="mt-2 line-clamp-2 text-[13px]/snug text-muted-foreground">
                             {provider.note}
                           </p>
                         </div>
 
-                        {isConnected ? (
-                          <button
-                            type="button"
-                            onClick={() => setManageProviderId(provider.id)}
-                            aria-label={`Manage ${provider.name}`}
-                            title={`Manage ${provider.name}`}
-                            className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-status-ok/30 bg-status-ok/10 text-status-ok transition-colors hover:bg-status-ok/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                          >
-                            <Settings size={15} weight="Outline" aria-hidden />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => openConnectDialog(provider.id)}
-                            aria-label={`Connect ${provider.name}`}
-                            title={
-                              atLimit
-                                ? `${planName} plan limit reached — click to view options`
-                                : `Connect ${provider.name}`
-                            }
-                            className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-sf-line bg-sf-control text-muted-foreground transition-colors hover:border-sf-line-strong hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                          >
-                            <Add size={16} weight="Outline" aria-hidden />
-                          </button>
-                        )}
-                      </div>
+                        <ChevronRight
+                          size={16}
+                          weight="Outline"
+                          className="shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                          aria-hidden
+                        />
+                      </a>
                     );
                   })}
                 </div>
@@ -642,33 +557,38 @@ export function ConnectionsPage() {
               />
             ) : (
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {visibleMcpConnectors.map((agent) => (
-                  <div
-                    key={agent.id}
-                    className="flex items-center justify-between gap-3.5 rounded-xl border border-sf-line bg-sf-panel px-4 py-3.5 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <BrandMark id={agent.id} className="size-4 shrink-0 text-foreground" />
-                        <span className="truncate text-[14px] font-medium text-foreground">
-                          {agent.name}
-                        </span>
-                      </div>
-                      <p className="mt-1.5 line-clamp-2 text-[12.5px]/snug text-muted-foreground">
-                        {agent.description}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedMcp(agent)}
-                      aria-label={`Set up ${agent.name}`}
-                      title={`Set up ${agent.name}`}
-                      className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-sf-line bg-sf-control text-muted-foreground transition-colors hover:border-sf-line-strong hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                {visibleMcpConnectors.map((agent) => {
+                  const href = detailHrefForMcp(agent.id);
+                  return (
+                    <a
+                      key={agent.id}
+                      href={href}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void navigate({ href });
+                      }}
+                      className="group flex items-center justify-between gap-4 rounded-xl border border-sf-line bg-sf-panel px-4 py-4 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     >
-                      <Add size={16} weight="Outline" aria-hidden />
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <BrandMark id={agent.id} className="size-5 shrink-0 text-foreground" />
+                          <span className="truncate text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                            {agent.name}
+                          </span>
+                        </div>
+                        <p className="mt-2 line-clamp-2 text-[13px]/snug text-muted-foreground">
+                          {agent.description}
+                        </p>
+                      </div>
+                      <ChevronRight
+                        size={16}
+                        weight="Outline"
+                        className="shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                        aria-hidden
+                      />
+                    </a>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -754,173 +674,6 @@ export function ConnectionsPage() {
           </section>
         </div>
       )}
-
-      {/* Unified Connect Provider Dialog (OAuth entry -> Scoped Token guide) */}
-      <ConnectProviderDialog
-        open={Boolean(connectProviderId)}
-        onOpenChange={(open) => {
-          if (!open) setConnectProviderId(null);
-        }}
-        providerId={connectProviderId}
-        orgId={orgId}
-        orgSlug={activeSlug}
-        onConnected={(created) => {
-          setConnectProviderId(null);
-          setFeedback({
-            kind: "ok",
-            text: `Verified and encrypted ${created.displayName} (KEK v${created.kmsKeyVersion}). Initial sync started.`,
-          });
-        }}
-      />
-
-      {/* Manage Connected Provider Dialog */}
-      <Dialog
-        open={Boolean(manageEntry)}
-        onOpenChange={(open) => {
-          if (!open) setManageProviderId(null);
-        }}
-      >
-        <DialogContent className="max-w-md">
-          {manageEntry ? (
-            <>
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
-                  <BrandMark
-                    id={manageEntry.id as BrandMarkId}
-                    className="size-4.5 shrink-0 text-foreground"
-                  />
-                  <span>{manageEntry.name}</span>
-                </DialogTitle>
-                <DialogDescription>
-                  {managedConnections.length} active connection
-                  {managedConnections.length === 1 ? "" : "s"} in this organization.
-                </DialogDescription>
-              </DialogHeader>
-
-              <div className="mt-4 divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-inset">
-                {managedConnections.map((conn) => (
-                  <div
-                    key={conn.id}
-                    className="flex flex-wrap items-center justify-between gap-3 p-3.5"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-[13px] font-medium text-foreground">
-                          {conn.displayName}
-                        </span>
-                        <StatusPill status={conn.status} />
-                      </div>
-                      <p className="mt-1 font-mono text-xs text-muted-foreground">
-                        {conn.authMethod === "github_app"
-                          ? "GitHub App"
-                          : conn.authMethod === "oauth"
-                            ? "OAuth 2.0"
-                            : "Token"}{" "}
-                        · KEK v{conn.kmsKeyVersion} · synced {formatRelative(conn.lastSyncedAt)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={syncMutation.isPending}
-                        onClick={() => syncMutation.mutate(conn.id)}
-                      >
-                        <Refresh size={13} aria-hidden />
-                        Sync
-                      </Button>
-                      <Button
-                        variant="danger"
-                        size="xs"
-                        aria-label={`Remove ${conn.displayName}`}
-                        onClick={() => deleteMutation.mutate(conn.id)}
-                      >
-                        <Trash size={13} aria-hidden />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <DialogFooter>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setManageProviderId(null)}
-                >
-                  Done
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    const id = manageEntry.id;
-                    setManageProviderId(null);
-                    openConnectDialog(id);
-                  }}
-                >
-                  <Add size={14} aria-hidden />
-                  Add another
-                </Button>
-              </DialogFooter>
-            </>
-          ) : null}
-        </DialogContent>
-      </Dialog>
-
-      {/* MCP Agent Setup Dialog */}
-      <Dialog
-        open={Boolean(selectedMcp)}
-        onOpenChange={(open) => {
-          if (!open) setSelectedMcp(null);
-        }}
-      >
-        <DialogContent className="max-w-md">
-          {selectedMcp ? (
-            <>
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
-                  <BrandMark id={selectedMcp.id} className="size-4.5 shrink-0 text-foreground" />
-                  <span>Connect {selectedMcp.name}</span>
-                </DialogTitle>
-                <DialogDescription>{selectedMcp.hint}</DialogDescription>
-              </DialogHeader>
-
-              <div className="mt-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {selectedMcp.snippetLabel}
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => void copyText(selectedMcp.id, selectedMcp.snippet)}
-                  >
-                    {copiedKey === selectedMcp.id ? (
-                      <Check size={13} className="text-status-ok" aria-hidden />
-                    ) : (
-                      <Copy size={13} aria-hidden />
-                    )}
-                    {copiedKey === selectedMcp.id ? "Copied" : "Copy"}
-                  </Button>
-                </div>
-                <pre className="overflow-x-auto rounded-lg border border-sf-line bg-sf-inset p-3.5 font-mono text-xs text-foreground">
-                  {selectedMcp.snippet}
-                </pre>
-              </div>
-
-              <DialogFooter>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSelectedMcp(null)}
-                >
-                  Close
-                </Button>
-              </DialogFooter>
-            </>
-          ) : null}
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

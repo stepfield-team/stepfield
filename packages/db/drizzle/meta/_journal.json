@@ -36,6 +36,13 @@
       "when": 1798093500000,
       "tag": "0004_plans_and_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798132000000,
+      "tag": "0005_global_provider_account_uniqueness",
+      "breakpoints": true
     }
   ]
 }

@@ -226,6 +226,7 @@ export function CreateProjectDialog({
         orgId={orgId}
         orgSlug={orgSlug}
         returnTo="projects"
+        showSuccessScreen={false}
         gateTitle={
           usedProjects === 0
             ? "Connect GitHub to create your first project"
@@ -233,6 +234,10 @@ export function CreateProjectDialog({
         }
         gateDescription="A project groups the services, deployments, and logs for one product. Stepfield reads your repositories through GitHub."
         onConnected={() => {
+          setJustConnectedGitHub(true);
+          void queryClient.invalidateQueries({ queryKey: ["github-repos", orgId] });
+        }}
+        onOAuthComplete={() => {
           setJustConnectedGitHub(true);
           void queryClient.invalidateQueries({ queryKey: ["github-repos", orgId] });
         }}

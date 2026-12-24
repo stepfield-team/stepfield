@@ -34,6 +34,7 @@ import { QuotaMeter } from "~/components/quota-meter";
 import {
   ConsoleBackdropSkeleton,
   WorkspaceTransitionLoader,
+  formatWorkspaceTarget,
 } from "~/components/workspace-transition-loader";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
@@ -184,16 +185,20 @@ function WorkspaceSetupPage() {
     return (
       <WorkspaceTransitionLoader
         title="Checking plan limits"
+        workspaceTarget={formatWorkspaceTarget(activeOrgForQuota.slug)}
         description="This takes a few seconds"
       />
     );
   }
 
   if (!isCreatingAdditional && !submitting && !createdSummary && (orgs?.length ?? 0) > 0) {
+    const targetOrg =
+      orgs?.find((o) => o.id === session.session.activeOrganizationId) ?? orgs?.[0];
     return (
       <WorkspaceTransitionLoader
         title="Opening your workspace"
-        description="Applying your workspace settings…"
+        workspaceTarget={targetOrg ? formatWorkspaceTarget(targetOrg.slug) : null}
+        description="This takes a few seconds"
       />
     );
   }
@@ -202,6 +207,7 @@ function WorkspaceSetupPage() {
     return (
       <WorkspaceTransitionLoader
         title="Opening your workspace"
+        workspaceTarget={normalizedSlug ? formatWorkspaceTarget(normalizedSlug) : null}
         description="Applying your default policy and invitations…"
       />
     );

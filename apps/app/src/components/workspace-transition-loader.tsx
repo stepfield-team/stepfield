@@ -1,4 +1,11 @@
 import { StepfieldMark } from "@stepfield/ui/logo";
+import Globe from "reicon-react/icons/Globe";
+
+/** Formats a workspace slug as the console host/path identifier shown in the loading pill. */
+export function formatWorkspaceTarget(slug: string): string {
+  const clean = slug.replace(/^\/+|\/+$/g, "");
+  return clean ? `console.stepfield.dev/${clean}` : "console.stepfield.dev";
+}
 
 /** Theme-aware console silhouette backdrop used behind setup & workspace transitions. */
 export function ConsoleBackdropSkeleton() {
@@ -50,16 +57,19 @@ export function ConsoleBackdropSkeleton() {
 }
 
 /**
- * Full-screen transition loader matching the reference:
- * dimmed console skeleton silhouette, centered circular logo badge,
- * clear headline, and subtle spinner with secondary hint.
+ * Full-screen transition loader supporting two states:
+ * 1. General state (no `workspaceTarget`): logo badge, title, and spinner status line.
+ * 2. Target workspace state (`workspaceTarget` provided): adds a subtle globe + identifier pill.
  */
 export function WorkspaceTransitionLoader({
   title = "Opening your workspace",
   description = "This takes a few seconds",
+  workspaceTarget,
 }: {
   title?: string;
   description?: string;
+  /** Optional host/workspace identifier (e.g. `console.stepfield.dev/acme-prod`). */
+  workspaceTarget?: string | null;
 }) {
   return (
     <div
@@ -70,7 +80,7 @@ export function WorkspaceTransitionLoader({
       <ConsoleBackdropSkeleton />
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-background/60 backdrop-blur-[1px]"
+        className="pointer-events-none fixed inset-0 bg-background/65 backdrop-blur-[1px]"
       />
 
       <div className="sf-scene-in relative z-10 flex flex-col items-center px-6 text-center">
@@ -78,11 +88,22 @@ export function WorkspaceTransitionLoader({
           <StepfieldMark size={22} />
         </div>
 
-        <h1 className="mt-5 text-[22px]/7 font-semibold tracking-[-0.025em] text-foreground">
+        <h1 className="mt-5 text-[24px]/8 font-semibold tracking-[-0.025em] text-foreground">
           {title}
         </h1>
 
-        <p className="mt-2.5 inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+        {workspaceTarget ? (
+          <div className="mt-3.5 inline-flex max-w-[90vw] items-center gap-2 rounded-full border border-sf-line-strong bg-sf-elevated px-3.5 py-1.5 font-mono text-[13px] text-muted-foreground">
+            <Globe size={14} weight="Outline" className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className="truncate">{workspaceTarget}</span>
+          </div>
+        ) : null}
+
+        <p
+          className={`inline-flex items-center gap-2 text-[13px] text-muted-foreground ${
+            workspaceTarget ? "mt-3.5" : "mt-2.5"
+          }`}
+        >
           <span
             aria-hidden="true"
             className="sf-spin-ring inline-block size-3.5 rounded-full border-[1.75px] border-sf-line-strong border-t-foreground"

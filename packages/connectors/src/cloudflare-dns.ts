@@ -31,16 +31,52 @@ export function createCloudflareDnsConnector(
       }
       const data = (await res.json()) as {
         success?: boolean;
-        result?: Array<{ id: string; name: string }>;
+        result?: Array<{
+          id: string;
+          name: string;
+          account?: { id?: string; name?: string };
+        }>;
       };
       if (!data.success) {
         return { ok: false, message: "Cloudflare token rejected for DNS zone read." };
       }
       const first = data.result?.[0];
+      if (first?.account?.id) {
+        return {
+          ok: true,
+          externalAccountId: `cf:acct:${first.account.id}`,
+          accountLabel:
+            first.account.name ??
+            `${first.name} (+${Math.max(0, (data.result?.length ?? 1) - 1)} zones)`,
+        };
+      }
+      // Zone-less tokens: attempt read-only account lookup (never Workers/R2/Billing).
+      try {
+        const acctRes = await fetchImpl(`${CF_API}/accounts?per_page=1`, {
+          headers: { Authorization: `Bearer ${creds.token}` },
+        });
+        if (acctRes.ok) {
+          const acctData = (await acctRes.json()) as {
+            result?: Array<{ id?: string; name?: string }>;
+          };
+          const acct = acctData.result?.[0];
+          if (acct?.id) {
+            return {
+              ok: true,
+              externalAccountId: `cf:acct:${acct.id}`,
+              accountLabel: acct.name ?? "Cloudflare account",
+            };
+          }
+        }
+      } catch {
+        // Leave externalAccountId undefined so unrelated zone-less tokens never collide.
+      }
       return {
         ok: true,
-        externalAccountId: first?.id ?? "dns-verified",
-        accountLabel: first ? `${first.name} (+${Math.max(0, (data.result?.length ?? 1) - 1)} zones)` : "No zones",
+        externalAccountId: undefined,
+        accountLabel: first
+          ? `${first.name} (+${Math.max(0, (data.result?.length ?? 1) - 1)} zones)`
+          : "No zones",
       };
     },
 

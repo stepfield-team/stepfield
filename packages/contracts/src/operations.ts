@@ -229,6 +229,7 @@ export const StreamEventSchema = z.object({
     "approval.created",
     "approval.decided",
     "connection.synced",
+    "connection.updated",
     "audit.recorded",
   ]),
   organizationId: z.string(),

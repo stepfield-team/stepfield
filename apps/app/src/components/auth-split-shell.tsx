@@ -4,7 +4,12 @@ import { ArrowLeft, Eye, EyeOff, KeyRound, Lock } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
+import { buildWorkspacePath } from "~/lib/workspace-routes";
 import { AuthShowcasePanel } from "./auth-showcase-panel";
+import {
+  WorkspaceTransitionLoader,
+  formatWorkspaceTarget,
+} from "./workspace-transition-loader";
 
 export type AuthMode = "signin" | "signup";
 type AuthStep = "email" | "details";
@@ -64,6 +69,7 @@ function getSafeNextPath(): string {
   if (typeof window === "undefined") return "/";
   const next = new URLSearchParams(window.location.search).get("next");
   if (!next || !next.startsWith("/") || next.startsWith("//")) return "/";
+  if (next.startsWith("/sign-in") || next.startsWith("/sign-up")) return "/";
   return next;
 }
 
@@ -76,7 +82,38 @@ function isUnverifiedEmailError(err: unknown): boolean {
   return false;
 }
 
+function SignedInRedirect({ activeOrgId }: { activeOrgId: string | null | undefined }) {
+  const { data: orgs, isPending: orgsPending } = authClient.useListOrganizations();
+  const redirectingRef = useRef(false);
+
+  const activeOrg = orgs?.find((o) => o.id === activeOrgId) ?? orgs?.[0] ?? null;
+
+  useEffect(() => {
+    if (orgsPending || redirectingRef.current) return;
+    redirectingRef.current = true;
+    const nextPath = getSafeNextPath();
+    if (!orgs || orgs.length === 0) {
+      window.location.replace("/workspace-setup");
+      return;
+    }
+    if (nextPath && nextPath !== "/") {
+      window.location.replace(nextPath);
+      return;
+    }
+    window.location.replace(activeOrg ? buildWorkspacePath(activeOrg.slug) : "/");
+  }, [orgsPending, orgs, activeOrg]);
+
+  return (
+    <WorkspaceTransitionLoader
+      title="Opening your workspace"
+      workspaceTarget={activeOrg ? formatWorkspaceTarget(activeOrg.slug) : null}
+      description="This takes a few seconds"
+    />
+  );
+}
+
 export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
+  const { data: session, isPending: sessionPending } = authClient.useSession();
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [step, setStep] = useState<AuthStep>("email");
   const [direction, setDirection] = useState<"none" | "forward" | "back">("none");
@@ -103,6 +140,8 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
   const isSignUp = mode === "signup";
   const termsUrl = `${CONSOLE_CONFIG.webUrl}/terms`;
   const privacyUrl = `${CONSOLE_CONFIG.webUrl}/privacy`;
+
+  const alreadySignedIn = !sessionPending && Boolean(session?.user) && !pending && !done;
 
   useEffect(() => {
     if (step !== "details") return;
@@ -289,6 +328,10 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
       : direction === "back"
         ? "sf-step-back"
         : "";
+
+  if (alreadySignedIn) {
+    return <SignedInRedirect activeOrgId={session?.session?.activeOrganizationId} />;
+  }
 
   return (
     <div className="grid min-h-dvh w-full bg-background text-foreground lg:h-dvh lg:grid-cols-2 lg:overflow-hidden">

@@ -74,6 +74,8 @@ export interface OAuthCallbackInput {
 export interface OAuthExchangeResult {
   credentials: ConnectorCredentials;
   externalAccountId?: string;
+  /** Prior ID formats that may identify the same account on reconnect (e.g. legacy installationId). */
+  legacyExternalAccountIds?: string[];
   displayNameHint?: string;
   scopes: string[];
 }
@@ -131,20 +133,47 @@ export async function exchangeGitHubInstallationToken(
   token: string;
   expiresAt: string;
   permissions: Record<string, string>;
+  accountId?: string;
   accountLogin?: string;
+  accountType?: string;
 }> {
   const jwt = createGitHubAppJwt(appId, privateKeyPem);
+  const ghAppHeaders = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${jwt}`,
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "stepfield-control-plane/1.0",
+  };
+
+  // Look up the immutable GitHub account ID (User or Org) owning this installation
+  // so GitHub App installs and PATs targeting the same account normalize identically.
+  let accountId: string | undefined;
+  let accountLogin: string | undefined;
+  let accountType: string | undefined;
+  try {
+    const metaRes = await providerFetch(
+      fetchImpl,
+      `https://api.github.com/app/installations/${encodeURIComponent(installationId)}`,
+      { headers: ghAppHeaders },
+    );
+    if (metaRes.ok) {
+      const meta = (await metaRes.json()) as {
+        account?: { id?: number; login?: string; type?: string };
+      };
+      if (meta.account?.id) accountId = String(meta.account.id);
+      if (meta.account?.login) accountLogin = meta.account.login;
+      if (meta.account?.type) accountType = meta.account.type;
+    }
+  } catch {
+    // Non-fatal; fallback to installation_id below.
+  }
+
   const res = await providerFetch(
     fetchImpl,
     `https://api.github.com/app/installations/${encodeURIComponent(installationId)}/access_tokens`,
     {
       method: "POST",
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${jwt}`,
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "stepfield-control-plane/1.0",
-      },
+      headers: ghAppHeaders,
     },
   );
   if (!res.ok) {
@@ -154,13 +183,16 @@ export async function exchangeGitHubInstallationToken(
     token: string;
     expires_at: string;
     permissions?: Record<string, string>;
-    repositories?: Array<{ owner?: { login?: string } }>;
+    repositories?: Array<{ owner?: { id?: number; login?: string } }>;
   };
+  const fallbackOwner = data.repositories?.[0]?.owner;
   return {
     token: data.token,
     expiresAt: data.expires_at,
     permissions: data.permissions ?? {},
-    accountLogin: data.repositories?.[0]?.owner?.login,
+    accountId: accountId ?? (fallbackOwner?.id ? String(fallbackOwner.id) : undefined),
+    accountLogin: accountLogin ?? fallbackOwner?.login,
+    accountType,
   };
 }
 
@@ -474,6 +506,9 @@ export async function exchangeOAuthCode(args: {
         callback.installationId,
         fetchImpl,
       );
+      const legacyIds = [callback.installationId];
+      if (exchanged.accountId) legacyIds.push(exchanged.accountId);
+      if (exchanged.accountLogin) legacyIds.push(exchanged.accountLogin);
       return {
         credentials: {
           token: exchanged.token,
@@ -482,7 +517,10 @@ export async function exchangeOAuthCode(args: {
           authMethod: "github_app",
           webhookSecret: env.githubAppWebhookSecret || undefined,
         },
-        externalAccountId: callback.installationId,
+        externalAccountId: exchanged.accountId
+          ? `gh:acct:${exchanged.accountId}`
+          : `gh:install:${callback.installationId}`,
+        legacyExternalAccountIds: legacyIds,
         displayNameHint: exchanged.accountLogin
           ? `GitHub (${exchanged.accountLogin})`
           : `GitHub App #${callback.installationId}`,
@@ -514,7 +552,10 @@ export async function exchangeOAuthCode(args: {
           expiresAt: expiresAtIso(json.expires_in),
           authMethod: "oauth",
         },
-        externalAccountId: json.team_id ?? json.installation_id ?? json.user_id,
+        // Prefer immutable team_id or user_id over reinstall-scoped installation_id
+        // so OAuth reconnects and Vercel access tokens map to the same canonical account.
+        externalAccountId: json.team_id ?? json.user_id ?? json.installation_id,
+        legacyExternalAccountIds: json.installation_id ? [json.installation_id] : undefined,
         displayNameHint: json.team_id ? `Vercel Team (${json.team_id})` : "Vercel OAuth",
         scopes: parseScopes(json.scope, fallbackScopes),
       };

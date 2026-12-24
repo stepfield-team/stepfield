@@ -47,7 +47,9 @@ export function createGitHubConnector(
         const owner = data.repositories?.[0]?.owner?.login;
         return {
           ok: true,
-          externalAccountId: creds.installationId ?? owner ?? "github-app-install",
+          externalAccountId: creds.installationId
+            ? `gh:install:${creds.installationId}`
+            : undefined,
           accountLabel: owner
             ? `${owner} (${data.total_count ?? 0} repos)`
             : `GitHub App (${data.total_count ?? 0} repos)`,
@@ -63,7 +65,7 @@ export function createGitHubConnector(
       const data = (await res.json()) as { id?: number; login?: string };
       return {
         ok: true,
-        externalAccountId: data.id ? String(data.id) : data.login,
+        externalAccountId: data.id ? `gh:acct:${data.id}` : undefined,
         accountLabel: data.login,
       };
     },

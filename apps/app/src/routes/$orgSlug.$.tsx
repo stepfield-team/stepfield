@@ -12,7 +12,7 @@ import { LogsPage } from "./logs";
 import { McpPage } from "./mcp";
 import { ProjectDetailPage } from "./-project-detail";
 import { ProjectsPage } from "./-projects";
-import { SettingsPage } from "./settings";
+import { ConnectionDetailPage, McpConnectorDetailPage } from "./-connection-detail";
 import { SpendPage } from "./spend";
 
 export const Route = createFileRoute("/$orgSlug/$")({
@@ -25,12 +25,23 @@ function WorkspaceSectionRouter() {
   const parts = clean.split("/").filter(Boolean);
   const section = parts[0] ?? "";
   const sub = parts[1] ?? "";
+  const sub2 = parts[2] ?? "";
 
   if (section === "projects") {
     if (sub) {
       return <ProjectDetailPage orgSlug={orgSlug} projectSlug={sub} />;
     }
     return <ProjectsPage />;
+  }
+
+  if (section === "connections") {
+    if (sub === "mcp" && sub2) {
+      return <McpConnectorDetailPage orgSlug={orgSlug} agentId={sub2} />;
+    }
+    if (sub) {
+      return <ConnectionDetailPage orgSlug={orgSlug} providerId={sub} />;
+    }
+    return <ConnectionsPage />;
   }
 
   switch (section) {

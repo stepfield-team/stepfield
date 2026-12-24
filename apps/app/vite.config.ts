@@ -8,6 +8,9 @@ export default defineConfig({
   envDir: "../..",
   server: {
     port: 3001,
+    headers: {
+      "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    },
   },
   resolve: {
     tsconfigPaths: true,
@@ -17,6 +20,13 @@ export default defineConfig({
     tanstackStart(),
     nitro({
       preset: "node-server",
+      routeRules: {
+        "/**": {
+          headers: {
+            "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+          },
+        },
+      },
     }),
     viteReact(),
   ],

@@ -110,7 +110,7 @@ export function createRenderConnector(
         const owner = rows[0]?.owner;
         return {
           ok: true,
-          externalAccountId: owner?.id ?? "render-verified",
+          externalAccountId: owner?.id ?? undefined,
           accountLabel: owner?.name ?? owner?.email ?? "Render workspace",
         };
       }
@@ -121,9 +121,13 @@ export function createRenderConnector(
       if (!svcRes.ok) {
         return { ok: false, message: `Render API returned ${svcRes.status}` };
       }
+      const svcRows = (await svcRes.json().catch(() => [])) as Array<{
+        service?: { ownerId?: string };
+      }>;
+      const ownerId = svcRows[0]?.service?.ownerId;
       return {
         ok: true,
-        externalAccountId: "render-scoped",
+        externalAccountId: ownerId ?? undefined,
         accountLabel: "Render (scoped key)",
       };
     },
@@ -302,11 +306,27 @@ export function createRailwayConnector(
         }>(creds.token, "query { me { id name email } }");
         return {
           ok: true,
-          externalAccountId: data.me?.id ?? "railway-verified",
+          externalAccountId: data.me?.id ?? undefined,
           accountLabel: data.me?.name ?? data.me?.email ?? "Railway workspace",
         };
       } catch {
-        // Project/workspace tokens may not expose `me`; fall back to listing projects.
+        // Project/workspace OAuth or scoped tokens may not expose `me`; try
+        // externalWorkspaces first, then projects. Never emit a shared constant ID.
+        try {
+          const wsData = await gql<{
+            externalWorkspaces?: Array<{ id?: string; name?: string }>;
+          }>(creds.token, "query { externalWorkspaces { id name } }");
+          const ws = wsData.externalWorkspaces?.[0];
+          if (ws?.id) {
+            return {
+              ok: true,
+              externalAccountId: `ws:${ws.id}`,
+              accountLabel: ws.name ?? "Railway workspace",
+            };
+          }
+        } catch {
+          // Fall through to projects query.
+        }
         try {
           const data = await gql<{
             projects?: { edges?: Array<{ node?: { id: string; name: string } }> };
@@ -314,7 +334,7 @@ export function createRailwayConnector(
           const first = data.projects?.edges?.[0]?.node;
           return {
             ok: true,
-            externalAccountId: first?.id ?? "railway-project-token",
+            externalAccountId: first?.id ? `proj:${first.id}` : undefined,
             accountLabel: first?.name ?? "Railway (scoped token)",
           };
         } catch (err) {
@@ -474,10 +494,44 @@ export function createFlyConnector(
         total_apps?: number;
         apps?: Array<{ name?: string }>;
       };
+      // Never use "fly:personal" as a unique ID because every Fly.io account has a personal org.
+      let externalAccountId: string | undefined;
+      let label: string | undefined;
+      try {
+        const gqlRes = await providerFetch(fetchImpl, "https://api.fly.io/graphql", {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            Authorization: flyAuthHeader(creds.token).Authorization!,
+          },
+          body: JSON.stringify({
+            query: "query { viewer { id email } organizations { nodes { id slug name } } }",
+          }),
+        });
+        if (gqlRes.ok) {
+          const gqlJson = (await gqlRes.json()) as {
+            data?: {
+              viewer?: { id?: string; email?: string };
+              organizations?: { nodes?: Array<{ id?: string; slug?: string; name?: string }> };
+            };
+          };
+          const orgNode = gqlJson.data?.organizations?.nodes?.find((o) => o.slug === orgSlug);
+          if (orgNode?.id) {
+            externalAccountId = `fly:org:${orgNode.id}`;
+            label = orgNode.name ?? orgNode.slug;
+          } else if (gqlJson.data?.viewer?.id) {
+            externalAccountId = `fly:user:${gqlJson.data.viewer.id}`;
+            label = gqlJson.data.viewer.email;
+          }
+        }
+      } catch {
+        // Machines-only macaroon tokens may not be permitted to query GraphQL.
+      }
       return {
         ok: true,
-        externalAccountId: `fly:${orgSlug}`,
-        accountLabel: `${orgSlug} (${data.total_apps ?? data.apps?.length ?? 0} apps)`,
+        externalAccountId,
+        accountLabel: label ?? `${orgSlug} (${data.total_apps ?? data.apps?.length ?? 0} apps)`,
       };
     },
 
@@ -556,7 +610,7 @@ export function createNetlifyConnector(
       };
       return {
         ok: true,
-        externalAccountId: user.id ?? user.slug ?? "netlify-verified",
+        externalAccountId: user.id ?? user.slug ?? undefined,
         accountLabel: user.full_name ?? user.email ?? user.slug,
       };
     },

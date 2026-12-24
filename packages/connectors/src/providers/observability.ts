@@ -53,7 +53,7 @@ export function createSentryConnector(
       const first = orgs[0];
       return {
         ok: true,
-        externalAccountId: creds.orgSlug ?? first?.slug ?? first?.id ?? "sentry-verified",
+        externalAccountId: first?.id ?? creds.orgSlug ?? first?.slug ?? undefined,
         accountLabel: first?.name ?? first?.slug ?? "Sentry",
       };
     },
@@ -147,7 +147,7 @@ export function createBetterStackConnector(
       }
       return {
         ok: true,
-        externalAccountId: creds.teamId?.trim() || "better-stack-verified",
+        externalAccountId: creds.teamId?.trim() || undefined,
         accountLabel: creds.teamId ? `Team ${creds.teamId}` : "Better Stack",
       };
     },
@@ -224,10 +224,26 @@ export function createPostHogConnector(
         results?: Array<{ id?: string; name?: string }>;
       };
       const first = data.results?.[0];
+      let externalAccountId = first?.id;
+      let label = first?.name ?? "PostHog";
+      if (!externalAccountId) {
+        try {
+          const meRes = await providerFetch(fetchImpl, `${base}/api/users/@me/`, {
+            headers: bearerHeaders(creds.token),
+          });
+          if (meRes.ok) {
+            const me = (await meRes.json()) as { uuid?: string; email?: string };
+            externalAccountId = me.uuid;
+            if (me.email) label = me.email;
+          }
+        } catch {
+          // Leave undefined rather than emitting a shared placeholder ID.
+        }
+      }
       return {
         ok: true,
-        externalAccountId: first?.id ?? "posthog-verified",
-        accountLabel: first?.name ?? "PostHog",
+        externalAccountId: externalAccountId ?? undefined,
+        accountLabel: label,
       };
     },
 
@@ -299,10 +315,28 @@ export function createGoogleAnalyticsConnector(
         accountSummaries?: Array<{ account?: string; displayName?: string }>;
       };
       const first = data.accountSummaries?.[0];
+      let externalAccountId = first?.account;
+      let label = first?.displayName ?? "Google Analytics 4";
+      if (!externalAccountId) {
+        try {
+          const meRes = await providerFetch(
+            fetchImpl,
+            "https://openidconnect.googleapis.com/v1/userinfo",
+            { headers: bearerHeaders(creds.token) },
+          );
+          if (meRes.ok) {
+            const me = (await meRes.json()) as { sub?: string; email?: string };
+            externalAccountId = me.sub ? `ga:sub:${me.sub}` : undefined;
+            if (me.email) label = me.email;
+          }
+        } catch {
+          // Leave undefined when token only carries analytics.readonly scope.
+        }
+      }
       return {
         ok: true,
-        externalAccountId: first?.account ?? "ga4-verified",
-        accountLabel: first?.displayName ?? "Google Analytics 4",
+        externalAccountId: externalAccountId ?? undefined,
+        accountLabel: label,
       };
     },
 
@@ -378,11 +412,14 @@ export function createResendConnector(
         return { ok: false, message: `Resend API returned ${res.status}` };
       }
       const data = (await res.json()) as { data?: Array<{ id?: string; name?: string }> };
-      const first = data.data?.[0];
+      const domains = [...(data.data ?? [])].sort((a, b) =>
+        (a.id ?? "").localeCompare(b.id ?? ""),
+      );
+      const first = domains[0];
       return {
         ok: true,
-        externalAccountId: first?.id ?? "resend-verified",
-        accountLabel: first?.name ?? `${data.data?.length ?? 0} domains`,
+        externalAccountId: first?.id ?? undefined,
+        accountLabel: first?.name ?? `${domains.length} domains`,
       };
     },
 

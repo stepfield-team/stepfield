@@ -56,10 +56,27 @@ export function createSupabaseConnector(
         organization_id?: string;
       }>;
       const first = projects[0];
+      let externalAccountId = first?.organization_id ?? first?.id;
+      let label = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
+      if (!externalAccountId) {
+        try {
+          const orgRes = await providerFetch(fetchImpl, `${SUPABASE_API}/organizations`, {
+            headers: bearerHeaders(creds.token),
+          });
+          if (orgRes.ok) {
+            const orgs = (await orgRes.json()) as Array<{ id?: string; slug?: string; name?: string }>;
+            const firstOrg = orgs[0];
+            externalAccountId = firstOrg?.id ?? firstOrg?.slug;
+            if (firstOrg?.name) label = firstOrg.name;
+          }
+        } catch {
+          // Leave undefined rather than emitting a shared placeholder ID.
+        }
+      }
       return {
         ok: true,
-        externalAccountId: first?.organization_id ?? first?.id ?? "supabase-verified",
-        accountLabel: `${projects.length} project${projects.length === 1 ? "" : "s"}`,
+        externalAccountId: externalAccountId ?? undefined,
+        accountLabel: label,
       };
     },
 
@@ -139,12 +156,28 @@ export function createNeonConnector(
         projects?: Array<{ id?: string; name?: string; org_id?: string }>;
       };
       const first = data.projects?.[0];
+      let externalAccountId = creds.orgSlug ?? first?.org_id ?? first?.id;
+      let label = first?.name
+        ? `${first.name} (+${Math.max(0, (data.projects?.length ?? 1) - 1)})`
+        : "Neon workspace";
+      if (!externalAccountId) {
+        try {
+          const meRes = await providerFetch(fetchImpl, `${NEON_API}/users/me`, {
+            headers: bearerHeaders(creds.token),
+          });
+          if (meRes.ok) {
+            const me = (await meRes.json()) as { id?: string; name?: string; email?: string };
+            externalAccountId = me.id;
+            label = me.name ?? me.email ?? label;
+          }
+        } catch {
+          // Leave undefined rather than emitting a shared placeholder ID.
+        }
+      }
       return {
         ok: true,
-        externalAccountId: first?.org_id ?? first?.id ?? "neon-verified",
-        accountLabel: first?.name
-          ? `${first.name} (+${Math.max(0, (data.projects?.length ?? 1) - 1)})`
-          : "Neon workspace",
+        externalAccountId: externalAccountId ?? undefined,
+        accountLabel: label,
       };
     },
 
@@ -304,10 +337,12 @@ export function createInngestConnector(
       const payload = (await res.json()) as {
         data?: Array<{ id?: string; name?: string }>;
       };
-      const apps = payload.data ?? [];
+      const apps = [...(payload.data ?? [])].sort((a, b) =>
+        (a.id ?? "").localeCompare(b.id ?? ""),
+      );
       return {
         ok: true,
-        externalAccountId: apps[0]?.id ?? "inngest-verified",
+        externalAccountId: apps[0]?.id ?? undefined,
         accountLabel: `${apps.length} app${apps.length === 1 ? "" : "s"}`,
       };
     },
@@ -411,7 +446,7 @@ export function createTriggerDevConnector(
       }
       return {
         ok: true,
-        externalAccountId: creds.projectRef?.trim() || "trigger-verified",
+        externalAccountId: creds.projectRef?.trim() || undefined,
         accountLabel: creds.projectRef?.trim() || "Trigger.dev project",
       };
     },

@@ -57,7 +57,10 @@ import { buildWorkspacePath, parseConsolePath } from "~/lib/workspace-routes";
 import { CommandPalette } from "./command-palette";
 import { CreateProjectDialog } from "./create-project-dialog";
 import { SettingsModal, type SettingsTab } from "./settings-modal";
-import { WorkspaceTransitionLoader } from "./workspace-transition-loader";
+import {
+  WorkspaceTransitionLoader,
+  formatWorkspaceTarget,
+} from "./workspace-transition-loader";
 
 type IconComponent = ComponentType<{
   size?: number | string;
@@ -147,7 +150,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [accountOpen, setAccountOpen] = useState(false);
   const [appearanceMenuOpen, setAppearanceMenuOpen] = useState(false);
-  const [switchingOrgName, setSwitchingOrgName] = useState<string | null>(null);
+  const [switchingOrg, setSwitchingOrg] = useState<{ name: string; slug: string } | null>(null);
   const [themeMode, setThemeMode] = useThemePreference();
   const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "offline">(
     "connecting",
@@ -317,6 +320,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     source.addEventListener("approval.created", refresh);
     source.addEventListener("approval.decided", refresh);
     source.addEventListener("connection.synced", refresh);
+    source.addEventListener("connection.updated", refresh);
     source.onerror = () => setLiveStatus("offline");
 
     return () => source.close();
@@ -325,7 +329,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   async function switchOrg(nextOrgId: string) {
     const targetOrg = orgList.find((o) => o.id === nextOrgId);
     if (!targetOrg || nextOrgId === activeOrgId) return;
-    setSwitchingOrgName(targetOrg.name);
+    setSwitchingOrg({ name: targetOrg.name, slug: targetOrg.slug });
     const minHold = new Promise((r) => setTimeout(r, 650));
     try {
       await Promise.all([
@@ -335,7 +339,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       await queryClient.invalidateQueries();
       void navigate({ href: buildWorkspacePath(targetOrg.slug, currentSection) });
     } finally {
-      window.setTimeout(() => setSwitchingOrgName(null), 260);
+      window.setTimeout(() => setSwitchingOrg(null), 260);
     }
   }
 
@@ -349,6 +353,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <WorkspaceTransitionLoader
         title="Opening your workspace"
         description="Checking your account session…"
+        workspaceTarget={urlSlug ? formatWorkspaceTarget(urlSlug) : null}
       />
     );
   }
@@ -365,6 +370,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <WorkspaceTransitionLoader
         title="Loading your workspaces"
         description="This takes a few seconds"
+        workspaceTarget={urlSlug ? formatWorkspaceTarget(urlSlug) : null}
       />
     );
   }
@@ -376,19 +382,22 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
     );
   }
-  if (switchingOrgName) {
+  if (switchingOrg) {
     return (
       <WorkspaceTransitionLoader
-        title={`Opening ${switchingOrgName}`}
-        description="Applying your workspace settings…"
+        title="Opening your workspace"
+        workspaceTarget={formatWorkspaceTarget(switchingOrg.slug)}
+        description="This takes a few seconds"
       />
     );
   }
   if (!activeOrgId || !urlOrg || urlOrg.id !== activeOrgId) {
+    const targetSlug = urlOrg?.slug ?? activeOrg.slug;
     return (
       <WorkspaceTransitionLoader
         title="Opening your workspace"
-        description="Applying your workspace settings…"
+        workspaceTarget={targetSlug ? formatWorkspaceTarget(targetSlug) : null}
+        description="This takes a few seconds"
       />
     );
   }
@@ -404,7 +413,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       : Math.min(1, projectsUsed / projectsLimit);
   const projectsAtLimit = projectsLimit !== null && projectsUsed >= projectsLimit;
   const pendingApprovals = overviewQuery.data?.counts.pendingApprovals ?? 0;
-  const activeConnections = overviewQuery.data?.counts.connections ?? 0;
   const activeProject = projectSlug
     ? projectList.find((p) => p.slug === projectSlug) ?? null
     : null;
@@ -523,11 +531,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   : currentSection === item.section;
 
               const badgeDot =
-                item.section === "approvals" && pendingApprovals > 0
-                  ? "ember"
-                  : item.section === "connections" && activeConnections > 0
-                    ? "ok"
-                    : null;
+                item.section === "approvals" && pendingApprovals > 0 ? "ember" : null;
 
               const tooltipText =
                 item.section === "approvals" && pendingApprovals > 0
@@ -567,14 +571,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                         {pendingApprovals}
                         <span className="size-1.5 rounded-full bg-accent" />
                       </span>
-                    ) : !isNarrow && badgeDot === "ok" ? (
-                      <span className="size-1.5 shrink-0 rounded-full bg-status-ok" />
-                    ) : isNarrow && badgeDot ? (
-                      <span
-                        className={`absolute top-1.5 right-1.5 size-1.5 rounded-full ${
-                          badgeDot === "ember" ? "bg-accent" : "bg-status-ok"
-                        }`}
-                      />
+                    ) : isNarrow && badgeDot === "ember" ? (
+                      <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />
                     ) : null}
                   </a>
                 </RailTooltip>

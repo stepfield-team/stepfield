@@ -4,6 +4,7 @@ import type {
   AuditEvent,
   BillingSummary,
   ConnectionSummary,
+  ConnectionUpsertResult,
   CreateApprovalRequestInput,
   CreateConnectionInput,
   CreateProjectInput,
@@ -11,6 +12,7 @@ import type {
   Deployment,
   Incident,
   LogEntry,
+  OAuthAttempt,
   OverviewSummary,
   Project,
   Service,
@@ -140,19 +142,35 @@ export const api = {
     ),
   startOAuthConnection: (
     provider: string,
-    options: { profile?: "monitor" | "deploy"; returnTo?: "connections" | "projects"; regionUrl?: string },
+    options: {
+      profile?: "monitor" | "deploy";
+      returnTo?: "connections" | "projects";
+      mode?: "popup" | "redirect";
+      regionUrl?: string;
+      replaceConnectionId?: string;
+    },
     orgId?: string,
   ) => {
     const params = new URLSearchParams();
     if (options.profile) params.set("profile", options.profile);
     if (options.returnTo) params.set("returnTo", options.returnTo);
+    if (options.mode) params.set("mode", options.mode);
     if (options.regionUrl) params.set("regionUrl", options.regionUrl);
-    return apiRequest<{ authorizeUrl: string; provider: string }>(
+    if (options.replaceConnectionId) {
+      params.set("replaceConnectionId", options.replaceConnectionId);
+    }
+    return apiRequest<{ authorizeUrl: string; provider: string; attemptId: string }>(
       `/api/v1/connections/oauth/${encodeURIComponent(provider)}/start?${params.toString()}`,
       {},
       orgId,
     );
   },
+  getOAuthAttempt: (attemptId: string, orgId?: string) =>
+    apiRequest<OAuthAttempt>(
+      `/api/v1/connections/oauth/attempts/${encodeURIComponent(attemptId)}`,
+      {},
+      orgId,
+    ),
   listGitHubRepos: (orgId?: string) =>
     apiRequest<{ items: GitHubRepoSummary[] }>(
       "/api/v1/connections/github/repos",
@@ -168,7 +186,7 @@ export const api = {
   listConnections: (orgId?: string) =>
     apiRequest<{ items: ConnectionSummary[] }>("/api/v1/connections", {}, orgId),
   createConnection: (input: CreateConnectionInput, orgId?: string) =>
-    apiRequest<ConnectionSummary>(
+    apiRequest<ConnectionUpsertResult>(
       "/api/v1/connections",
       { method: "POST", body: JSON.stringify(input) },
       orgId,

@@ -66,23 +66,11 @@ export function ProjectsPage() {
     }
   }, [queryClient]);
 
-  async function startGitHubOAuth() {
-    if (!orgId || startingGitHubOAuth) return;
+  function startGitHubOAuth() {
+    if (!orgId) return;
     setOauthFeedback(null);
-    setStartingGitHubOAuth(true);
-    try {
-      const { authorizeUrl } = await api.startOAuthConnection(
-        "github",
-        { profile: "monitor", returnTo: "projects" },
-        orgId,
-      );
-      window.location.assign(authorizeUrl);
-    } catch (err) {
-      setOauthFeedback(
-        err instanceof Error ? err.message : "Could not start GitHub App installation.",
-      );
-      setStartingGitHubOAuth(false);
-    }
+    setStartingGitHubOAuth(false);
+    setGithubConnectStep("entry");
   }
 
   const projects = useQuery({
@@ -451,9 +439,14 @@ export function ProjectsPage() {
             orgSlug={activeSlug}
             returnTo="projects"
             startOnToken={githubConnectStep === "token"}
+            showSuccessScreen={false}
             gateTitle="Connect GitHub to create your first project"
             gateDescription="A project groups the services, deployments, and logs for one product. Stepfield reads your repositories through GitHub."
             onConnected={() => {
+              setGithubConnectStep(null);
+              setCreateOpen(true);
+            }}
+            onOAuthComplete={() => {
               setGithubConnectStep(null);
               setCreateOpen(true);
             }}

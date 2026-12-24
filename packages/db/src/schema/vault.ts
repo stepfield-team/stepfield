@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   index,
   integer,
@@ -5,6 +6,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 /**
@@ -39,6 +41,9 @@ export const providerConnections = pgTable(
     unique("provider_connections_org_provider_ext_uidx")
       .on(table.organizationId, table.provider, table.externalAccountId)
       .nullsNotDistinct(),
+    uniqueIndex("provider_connections_provider_ext_global_uidx")
+      .on(table.provider, table.externalAccountId)
+      .where(sql`${table.externalAccountId} IS NOT NULL`),
   ],
 );
 

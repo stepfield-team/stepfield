@@ -30,6 +30,7 @@ import { Route as OrgSlugIndexRouteImport } from './routes/$orgSlug.index'
 import { Route as OrgSlugSplatRouteImport } from './routes/$orgSlug.$'
 import { Route as InviteIdRouteImport } from './routes/invite.$id'
 import { Route as OauthConsentRouteImport } from './routes/oauth.consent'
+import { Route as OauthProviderCallbackRouteImport } from './routes/oauth.provider-callback'
 import { Route as OauthSelectOrgRouteImport } from './routes/oauth.select-org'
 
 const IndexRoute = IndexRouteImport.update({
@@ -137,6 +138,11 @@ const OauthConsentRoute = OauthConsentRouteImport.update({
   path: '/oauth/consent',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OauthProviderCallbackRoute = OauthProviderCallbackRouteImport.update({
+  id: '/oauth/provider-callback',
+  path: '/oauth/provider-callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const OauthSelectOrgRoute = OauthSelectOrgRouteImport.update({
   id: '/oauth/select-org',
   path: '/oauth/select-org',
@@ -164,6 +170,7 @@ export interface FileRoutesByFullPath {
   '/$orgSlug/$': typeof OrgSlugSplatRoute
   '/invite/$id': typeof InviteIdRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/oauth/provider-callback': typeof OauthProviderCallbackRoute
   '/oauth/select-org': typeof OauthSelectOrgRoute
   '/$orgSlug/': typeof OrgSlugIndexRoute
 }
@@ -188,6 +195,7 @@ export interface FileRoutesByTo {
   '/$orgSlug/$': typeof OrgSlugSplatRoute
   '/invite/$id': typeof InviteIdRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/oauth/provider-callback': typeof OauthProviderCallbackRoute
   '/oauth/select-org': typeof OauthSelectOrgRoute
   '/$orgSlug': typeof OrgSlugIndexRoute
 }
@@ -213,6 +221,7 @@ export interface FileRoutesById {
   '/$orgSlug/$': typeof OrgSlugSplatRoute
   '/invite/$id': typeof InviteIdRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/oauth/provider-callback': typeof OauthProviderCallbackRoute
   '/oauth/select-org': typeof OauthSelectOrgRoute
   '/$orgSlug/': typeof OrgSlugIndexRoute
 }
@@ -239,6 +248,7 @@ export interface FileRouteTypes {
     | '/$orgSlug/$'
     | '/invite/$id'
     | '/oauth/consent'
+    | '/oauth/provider-callback'
     | '/oauth/select-org'
     | '/$orgSlug/'
   fileRoutesByTo: FileRoutesByTo
@@ -263,6 +273,7 @@ export interface FileRouteTypes {
     | '/$orgSlug/$'
     | '/invite/$id'
     | '/oauth/consent'
+    | '/oauth/provider-callback'
     | '/oauth/select-org'
     | '/$orgSlug'
   id:
@@ -287,6 +298,7 @@ export interface FileRouteTypes {
     | '/$orgSlug/$'
     | '/invite/$id'
     | '/oauth/consent'
+    | '/oauth/provider-callback'
     | '/oauth/select-org'
     | '/$orgSlug/'
   fileRoutesById: FileRoutesById
@@ -312,6 +324,7 @@ export interface RootRouteChildren {
   OrgSlugSplatRoute: typeof OrgSlugSplatRoute
   InviteIdRoute: typeof InviteIdRoute
   OauthConsentRoute: typeof OauthConsentRoute
+  OauthProviderCallbackRoute: typeof OauthProviderCallbackRoute
   OauthSelectOrgRoute: typeof OauthSelectOrgRoute
   OrgSlugIndexRoute: typeof OrgSlugIndexRoute
 }
@@ -465,6 +478,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OauthConsentRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oauth/provider-callback': {
+      id: '/oauth/provider-callback'
+      path: '/oauth/provider-callback'
+      fullPath: '/oauth/provider-callback'
+      preLoaderRoute: typeof OauthProviderCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/oauth/select-org': {
       id: '/oauth/select-org'
       path: '/oauth/select-org'
@@ -496,6 +516,7 @@ const rootRouteChildren: RootRouteChildren = {
   OrgSlugSplatRoute: OrgSlugSplatRoute,
   InviteIdRoute: InviteIdRoute,
   OauthConsentRoute: OauthConsentRoute,
+  OauthProviderCallbackRoute: OauthProviderCallbackRoute,
   OauthSelectOrgRoute: OauthSelectOrgRoute,
   OrgSlugIndexRoute: OrgSlugIndexRoute,
 }

@@ -1,5 +1,5 @@
 import { getConnectManifest, type PermissionProfile } from "@stepfield/connectors/manifests";
-import type { ConnectionSummary, ProviderId } from "@stepfield/contracts";
+import type { ConnectionUpsertResult, ProviderId } from "@stepfield/contracts";
 import {
   Button,
   Dialog,
@@ -12,17 +12,31 @@ import {
   Label,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowUpRight, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import ArrowRight from "reicon-react/icons/ArrowRight";
 import ChevronDown from "reicon-react/icons/ChevronDown";
 import InfoCircle from "reicon-react/icons/InfoCircle";
 import Key from "reicon-react/icons/Key";
+import { ConnectionBridgeGraphic } from "~/components/connection-bridge-graphic";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
-import { api } from "~/lib/api";
+import { ApiClientError, api } from "~/lib/api";
+import {
+  openOAuthPopup,
+  paintPopupPlaceholder,
+  subscribeOAuthPopupResult,
+  type OAuthPopupResult,
+} from "~/lib/oauth-popup";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 
-type ModalStep = "entry" | "token";
+type ModalStep = "entry" | "token" | "waiting" | "success" | "error";
+
+interface HandshakeOutcome {
+  action?: "created" | "updated";
+  displayName?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
 
 function AnimatedCollapse({
   open,
@@ -65,7 +79,10 @@ export function ConnectProviderDialog({
   gateDescription,
   returnTo = "connections",
   startOnToken = false,
+  replaceConnectionId,
+  showSuccessScreen = true,
   onConnected,
+  onOAuthComplete,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
@@ -76,7 +93,12 @@ export function ConnectProviderDialog({
   gateDescription?: string;
   returnTo?: "connections" | "projects";
   startOnToken?: boolean;
-  onConnected?: (connection: ConnectionSummary) => void;
+  /** Optional existing connection ID in this workspace to update/rotate in place. */
+  replaceConnectionId?: string;
+  /** When true (default), shows the bridge success view after connect/update. */
+  showSuccessScreen?: boolean;
+  onConnected?: (connection: ConnectionUpsertResult) => void;
+  onOAuthComplete?: (info: { action?: "created" | "updated"; displayName?: string; connectionId?: string }) => void;
 }) {
   const queryClient = useQueryClient();
   const manifest = providerId ? getConnectManifest(providerId) : null;
@@ -86,8 +108,16 @@ export function ConnectProviderDialog({
   const [profile, setProfile] = useState<PermissionProfile>("monitor");
   const [guideOpen, setGuideOpen] = useState(false);
   const [dataInfoOpen, setDataInfoOpen] = useState(false);
-  const [startingOAuth, setStartingOAuth] = useState(false);
 
+  // Popup handshake state
+  const [startingOAuth, setStartingOAuth] = useState(false);
+  const [attemptId, setAttemptId] = useState<string | null>(null);
+  const [authorizeUrl, setAuthorizeUrl] = useState<string | null>(null);
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const [popupClosedEarly, setPopupClosedEarly] = useState(false);
+  const [outcome, setOutcome] = useState<HandshakeOutcome | null>(null);
+
+  // Token form state
   const [displayName, setDisplayName] = useState("");
   const [token, setToken] = useState("");
   const [email, setEmail] = useState("");
@@ -97,6 +127,10 @@ export function ConnectProviderDialog({
   const [teamId, setTeamId] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  const popupRef = useRef<Window | null>(null);
+  const handledAttemptRef = useRef<string | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
 
   const billingQuery = useQuery({
     queryKey: ["billing", orgId],
@@ -110,13 +144,90 @@ export function ConnectProviderDialog({
     enabled: open && Boolean(orgId),
   });
 
+  const teardownHandshake = useCallback(() => {
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+  }, []);
+
+  const closePopupIfOpen = useCallback(() => {
+    try {
+      if (popupRef.current && !popupRef.current.closed) {
+        popupRef.current.close();
+      }
+    } catch {
+      // Ignore cross-origin close errors.
+    }
+    popupRef.current = null;
+  }, []);
+
+  const invalidateWorkspaceData = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["connections"] });
+    void queryClient.invalidateQueries({ queryKey: ["billing"] });
+    void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    void queryClient.invalidateQueries({ queryKey: ["services"] });
+    void queryClient.invalidateQueries({ queryKey: ["deployments"] });
+    void queryClient.invalidateQueries({ queryKey: ["topology"] });
+    void queryClient.invalidateQueries({ queryKey: ["projects"] });
+    if (providerId === "github") {
+      void queryClient.invalidateQueries({ queryKey: ["github-repos"] });
+    }
+  }, [queryClient, providerId]);
+
+  const finishOAuthAttempt = useCallback(
+    (id: string, result: OAuthPopupResult) => {
+      if (handledAttemptRef.current === id) return;
+      handledAttemptRef.current = id;
+      teardownHandshake();
+      setStartingOAuth(false);
+      setPopupBlocked(false);
+      setPopupClosedEarly(false);
+
+      if (result.status === "success") {
+        invalidateWorkspaceData();
+        onOAuthComplete?.({
+          action: result.action,
+          displayName: result.name,
+          connectionId: result.connectionId,
+        });
+        setOutcome({
+          action: result.action,
+          displayName: result.name,
+        });
+        if (!showSuccessScreen) {
+          onOpenChange(false);
+          return;
+        }
+        setStep("success");
+        return;
+      }
+
+      setOutcome({
+        errorCode: result.code ?? "oauth_failed",
+        errorMessage: result.message,
+      });
+      setStep("error");
+    },
+    [teardownHandshake, invalidateWorkspaceData, onOAuthComplete, showSuccessScreen, onOpenChange],
+  );
+
+  // Reset modal state whenever opened or provider changes
   useEffect(() => {
-    if (!open || !manifest) return;
+    if (!open || !manifest) {
+      teardownHandshake();
+      return;
+    }
+    teardownHandshake();
+    handledAttemptRef.current = null;
     setStep(manifest.oauthSupported && !startOnToken ? "entry" : "token");
     setProfile("monitor");
     setGuideOpen(false);
     setDataInfoOpen(false);
     setStartingOAuth(false);
+    setAttemptId(null);
+    setAuthorizeUrl(null);
+    setPopupBlocked(false);
+    setPopupClosedEarly(false);
+    setOutcome(null);
     setDisplayName("");
     setToken("");
     setEmail("");
@@ -126,7 +237,71 @@ export function ConnectProviderDialog({
     setTeamId("");
     setWebhookSecret("");
     setError(null);
-  }, [open, manifest, startOnToken]);
+  }, [open, manifest, startOnToken, teardownHandshake]);
+
+  // Attach popup listeners + server polling fallback while waiting on an OAuth attempt
+  useEffect(() => {
+    if (!open || step !== "waiting" || !attemptId) return;
+
+    const unsubscribe = subscribeOAuthPopupResult(attemptId, (res) => {
+      finishOAuthAttempt(attemptId, res);
+    });
+
+    let active = true;
+    const pollAttempt = async () => {
+      if (!active || handledAttemptRef.current === attemptId) return;
+      try {
+        const record = await api.getOAuthAttempt(attemptId, orgId);
+        if (!active || record.status === "pending") return;
+        finishOAuthAttempt(attemptId, {
+          source: "stepfield-provider-oauth",
+          attemptId,
+          provider: record.provider,
+          status: record.status,
+          action: record.action,
+          connectionId: record.connectionId,
+          name: record.displayName,
+          code: record.errorCode,
+          message: record.errorMessage,
+        });
+      } catch {
+        // Transient poll error; next tick will retry.
+      }
+    };
+
+    const pollTimer = window.setInterval(() => {
+      void pollAttempt();
+    }, 1500);
+
+    const closedTimer = window.setInterval(() => {
+      const popup = popupRef.current;
+      if (!popup) return;
+      let isClosed = false;
+      try {
+        isClosed = popup.closed;
+      } catch {
+        isClosed = false;
+      }
+      if (isClosed && handledAttemptRef.current !== attemptId) {
+        popupRef.current = null;
+        // Run one authoritative check in case callback finished right before close.
+        void pollAttempt().finally(() => {
+          if (active && handledAttemptRef.current !== attemptId) {
+            setPopupClosedEarly(true);
+          }
+        });
+      }
+    }, 600);
+
+    const cleanup = () => {
+      active = false;
+      unsubscribe();
+      window.clearInterval(pollTimer);
+      window.clearInterval(closedTimer);
+    };
+    cleanupRef.current = cleanup;
+    return cleanup;
+  }, [open, step, attemptId, orgId, finishOAuthAttempt]);
 
   const usedCount = billingQuery.data?.usage.connections.used ?? 0;
   const limitCount = billingQuery.data?.usage.connections.limit ?? null;
@@ -145,22 +320,88 @@ export function ConnectProviderDialog({
   async function handleStartOAuth() {
     if (!manifest || !oauthConfigured || startingOAuth) return;
     setError(null);
+    setOutcome(null);
+    setPopupBlocked(false);
+    setPopupClosedEarly(false);
     setStartingOAuth(true);
+
+    // Reserve the popup synchronously inside the user gesture so Chrome/Safari/Firefox
+    // never block the authorization window after awaiting `/oauth/.../start`.
+    const reservedPopup = openOAuthPopup("about:blank", `stepfield_oauth_${manifest.id}`);
+    if (reservedPopup) {
+      paintPopupPlaceholder(reservedPopup, manifest.name);
+      popupRef.current = reservedPopup;
+    } else {
+      popupRef.current = null;
+    }
+
     try {
-      const { authorizeUrl } = await api.startOAuthConnection(
+      const started = await api.startOAuthConnection(
         manifest.id,
         {
           profile,
           returnTo,
+          mode: "popup",
           regionUrl: regionUrl.trim() || undefined,
+          replaceConnectionId,
         },
         orgId,
       );
-      window.location.assign(authorizeUrl);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not start OAuth connection.");
+      handledAttemptRef.current = null;
+      setAttemptId(started.attemptId);
+      setAuthorizeUrl(started.authorizeUrl);
+
+      if (reservedPopup && !reservedPopup.closed) {
+        try {
+          reservedPopup.location.replace(started.authorizeUrl);
+          reservedPopup.focus();
+        } catch {
+          setPopupBlocked(true);
+        }
+      } else {
+        setPopupBlocked(true);
+      }
+
       setStartingOAuth(false);
+      setStep("waiting");
+    } catch (err) {
+      if (reservedPopup && !reservedPopup.closed) {
+        try {
+          reservedPopup.close();
+        } catch {
+          // Ignore close error.
+        }
+      }
+      popupRef.current = null;
+      setStartingOAuth(false);
+      setError(err instanceof Error ? err.message : "Could not start OAuth connection.");
     }
+  }
+
+  function handleReopenPopup() {
+    if (!authorizeUrl || !manifest) {
+      void handleStartOAuth();
+      return;
+    }
+    setPopupClosedEarly(false);
+    const popup = openOAuthPopup(authorizeUrl, `stepfield_oauth_${manifest.id}`);
+    if (popup) {
+      popupRef.current = popup;
+      setPopupBlocked(false);
+    } else {
+      setPopupBlocked(true);
+    }
+  }
+
+  function handleCancelWaiting() {
+    teardownHandshake();
+    closePopupIfOpen();
+    handledAttemptRef.current = attemptId;
+    setAttemptId(null);
+    setAuthorizeUrl(null);
+    setPopupBlocked(false);
+    setPopupClosedEarly(false);
+    setStep(hasEntryView ? "entry" : "token");
   }
 
   const createMutation = useMutation({
@@ -171,6 +412,7 @@ export function ConnectProviderDialog({
         {
           provider: manifest.id,
           displayName: displayName.trim() || `${manifest.name} (${profile})`,
+          replaceConnectionId,
           scopes,
           credentials: {
             token: token.trim(),
@@ -195,12 +437,39 @@ export function ConnectProviderDialog({
       setRegionUrl("");
       setDisplayName("");
       setError(null);
-      void queryClient.invalidateQueries({ queryKey: ["connections"] });
-      void queryClient.invalidateQueries({ queryKey: ["billing"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      invalidateWorkspaceData();
       onConnected?.(created);
+
+      if (!showSuccessScreen) {
+        onOpenChange(false);
+        return;
+      }
+
+      setOutcome({
+        action: created.action ?? "created",
+        displayName: created.displayName,
+      });
+      setStep("success");
     },
     onError: (err) => {
+      if (err instanceof ApiClientError && err.code === "account_already_connected") {
+        setError(null);
+        setOutcome({
+          errorCode: "account_already_connected",
+          errorMessage: err.message,
+        });
+        setStep("error");
+        return;
+      }
+      if (err instanceof ApiClientError && err.code === "plan_limit_reached") {
+        setError(null);
+        setOutcome({
+          errorCode: "plan_limit_reached",
+          errorMessage: err.message,
+        });
+        setStep("error");
+        return;
+      }
       setError(err instanceof Error ? err.message : "Could not verify credentials.");
     },
   });
@@ -208,7 +477,7 @@ export function ConnectProviderDialog({
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (atLimit || !manifest || manifest.tokenForm.oauthOnly) return;
+    if (!manifest || manifest.tokenForm.oauthOnly) return;
     if (manifest.tokenForm.supportsEmail && !email.trim().includes("@")) {
       setError("Enter your Upstash account email.");
       return;
@@ -220,47 +489,259 @@ export function ConnectProviderDialog({
     createMutation.mutate();
   }
 
+  function handleDialogOpenChange(next: boolean) {
+    if (!next) {
+      teardownHandshake();
+      if (step === "waiting") {
+        closePopupIfOpen();
+      }
+    }
+    onOpenChange(next);
+  }
+
+  const isBridgeView = step === "waiting" || step === "success" || step === "error";
+  const isLinkedElsewhere = outcome?.errorCode === "account_already_connected";
+  const isPlanLimitError = outcome?.errorCode === "plan_limit_reached";
+  const isUpdated = outcome?.action === "updated";
+  const backToWorkspaceHref = orgSlug ? buildWorkspacePath(orgSlug) : "/";
+
   return (
-    <Dialog open={open && Boolean(manifest)} onOpenChange={onOpenChange}>
-      {/* Strictly adheres to @stepfield/ui modal scale: p-5, rounded-2xl, max-w-96 / max-w-md */}
-      <DialogContent className={step === "entry" ? "max-w-96" : "max-w-md"}>
+    <Dialog open={open && Boolean(manifest)} onOpenChange={handleDialogOpenChange}>
+      <DialogContent
+        className={
+          isBridgeView
+            ? "max-w-md overflow-hidden p-0"
+            : step === "entry"
+              ? "max-w-96"
+              : "max-w-md"
+        }
+      >
         {manifest ? (
-          atLimit ? (
-            <>
-              <DialogHeader>
-                <div className="mb-2 flex size-9 items-center justify-center rounded-lg border border-sf-line-strong bg-sf-chip text-foreground">
-                  <BrandMark id={manifest.id as BrandMarkId} className="size-4" />
-                </div>
-                <DialogTitle>{manifest.name}</DialogTitle>
-                <DialogDescription>
-                  {planName} plan limit reached ({usedCount} / {limitCount}). Remove an
-                  unused connection or upgrade your plan to add another provider.
+          step === "waiting" ? (
+            /* Bridge View 1 — Waiting for popup authorization (matches Image 2) */
+            <div>
+              <ConnectionBridgeGraphic
+                providerId={manifest.id as BrandMarkId}
+                status="waiting"
+                className="border-b border-sf-line"
+              />
+
+              <div className="px-6 py-5">
+                <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
+                  Finish connecting {manifest.name}
+                </DialogTitle>
+                <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
+                  {popupBlocked
+                    ? `Your browser blocked the ${manifest.name} popup window. Open it below to approve access.`
+                    : popupClosedEarly
+                      ? `The ${manifest.name} window closed before confirmation. Reopen it to finish connecting.`
+                      : `Approve access in the ${manifest.name} window that opened. This updates when ${manifest.name} confirms.`}
                 </DialogDescription>
-              </DialogHeader>
-              <DialogFooter>
-                <Button variant="secondary" size="md" onClick={() => onOpenChange(false)}>
-                  Close
-                </Button>
-                <Button asChild variant="primary" size="md">
-                  <a
-                    href={orgSlug ? buildWorkspacePath(orgSlug, "billing") : "/billing"}
-                    onClick={() => onOpenChange(false)}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sf-line px-6 py-4">
+                <span className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                  <span
+                    className={`size-1.5 rounded-full ${
+                      popupBlocked || popupClosedEarly
+                        ? "bg-status-warn"
+                        : "animate-pulse bg-[#4f8cff]"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {popupBlocked
+                      ? "Popup blocked"
+                      : popupClosedEarly
+                        ? "Window closed"
+                        : `Waiting for ${manifest.name}`}
+                  </span>
+                </span>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleCancelWaiting}
                   >
-                    View plans
-                    <ArrowRight size={14} aria-hidden />
-                  </a>
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleReopenPopup}
+                  >
+                    <span>
+                      {popupBlocked ? `Open ${manifest.name}` : `Reopen ${manifest.name}`}
+                    </span>
+                    <ArrowUpRight className="size-3.5" strokeWidth={1.9} aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : step === "success" ? (
+            /* Bridge View 2 — Connected / Updated confirmation */
+            <div>
+              <ConnectionBridgeGraphic
+                providerId={manifest.id as BrandMarkId}
+                status="success"
+                className="border-b border-sf-line"
+              />
+
+              <div className="px-6 py-5">
+                <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
+                  {isUpdated
+                    ? `${manifest.name} connection updated`
+                    : `${manifest.name} connected`}
+                </DialogTitle>
+                <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
+                  {outcome?.displayName ? (
+                    <>
+                      Credentials for{" "}
+                      <span className="font-medium text-foreground">
+                        {outcome.displayName}
+                      </span>{" "}
+                      are verified and encrypted in your vault. Sync is running now.
+                    </>
+                  ) : (
+                    `Verified credentials are encrypted in your organization vault. Sync is running now.`
+                  )}
+                </DialogDescription>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 border-t border-sf-line px-6 py-4">
+                <span className="inline-flex items-center gap-2 text-xs font-medium text-status-ok">
+                  <span className="size-1.5 rounded-full bg-status-ok" aria-hidden="true" />
+                  <span>{isUpdated ? "Updated" : "Connected"}</span>
+                </span>
+
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => handleDialogOpenChange(false)}
+                >
+                  Done
                 </Button>
-              </DialogFooter>
-            </>
+              </div>
+            </div>
+          ) : step === "error" ? (
+            /* Bridge View 3 — Already connected elsewhere (matches Image 1) & error states */
+            <div>
+              <ConnectionBridgeGraphic
+                providerId={manifest.id as BrandMarkId}
+                status="error"
+                className="border-b border-sf-line"
+              />
+
+              <div className="px-6 py-5">
+                <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
+                  {isLinkedElsewhere
+                    ? `${manifest.name} account already connected`
+                    : isPlanLimitError
+                      ? `${planName} plan limit reached`
+                      : outcome?.errorCode === "oauth_cancelled"
+                        ? `${manifest.name} authorization cancelled`
+                        : `Could not connect ${manifest.name}`}
+                </DialogTitle>
+                <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
+                  {isLinkedElsewhere
+                    ? `This ${manifest.name} account is already linked to another Stepfield workspace. Disconnect it there or use a different account.`
+                    : (outcome?.errorMessage ??
+                      `We couldn't complete the connection to ${manifest.name}. Try again or use a different account.`)}
+                </DialogDescription>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sf-line px-6 py-4">
+                <span className="inline-flex items-center gap-2 text-xs font-medium text-status-alert">
+                  <span className="size-1.5 rounded-full bg-status-alert" aria-hidden="true" />
+                  <span>
+                    {isLinkedElsewhere
+                      ? "Linked elsewhere"
+                      : isPlanLimitError
+                        ? "Limit reached"
+                        : outcome?.errorCode === "oauth_cancelled"
+                          ? "Cancelled"
+                          : "Connection failed"}
+                  </span>
+                </span>
+
+                <div className="flex items-center gap-2">
+                  {isPlanLimitError ? (
+                    <Button asChild variant="primary" size="sm">
+                      <a
+                        href={orgSlug ? buildWorkspacePath(orgSlug, "billing") : "/billing"}
+                        onClick={() => handleDialogOpenChange(false)}
+                      >
+                        View plans
+                        <ArrowRight size={13} aria-hidden />
+                      </a>
+                    </Button>
+                  ) : (
+                    <>
+                      <Button asChild variant="ghost" size="sm">
+                        <a
+                          href={backToWorkspaceHref}
+                          onClick={(e) => {
+                            if (isLinkedElsewhere) {
+                              return;
+                            }
+                            e.preventDefault();
+                            setOutcome(null);
+                            setStep(hasEntryView ? "entry" : "token");
+                          }}
+                        >
+                          {isLinkedElsewhere ? "Go to workspace" : "Back"}
+                        </a>
+                      </Button>
+
+                      {manifest.oauthSupported && oauthConfigured ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={startingOAuth}
+                          onClick={() => void handleStartOAuth()}
+                        >
+                          <span>Reconnect {manifest.name}</span>
+                          <ArrowUpRight
+                            className="size-3.5"
+                            strokeWidth={1.9}
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            setOutcome(null);
+                            setStep("token");
+                          }}
+                        >
+                          Use different token
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : step === "entry" ? (
-            /* View A — Exact workspace-setup density: centered size-9 icon box, text-[17px]/6 title, h-9 Buttons */
+            /* View A — OAuth entry + profile selector */
             <div className="flex flex-col items-center text-center">
               <div className="mx-auto mb-3.5 flex size-9 items-center justify-center rounded-lg border border-sf-line-strong bg-sf-chip text-foreground">
                 <BrandMark id={manifest.id as BrandMarkId} className="size-4.5" />
               </div>
 
               <DialogTitle>
-                {gateTitle ?? `Connect ${manifest.name}`}
+                {gateTitle ??
+                  (replaceConnectionId
+                    ? `Reconnect ${manifest.name}`
+                    : `Connect ${manifest.name}`)}
               </DialogTitle>
               <DialogDescription className="mt-1">
                 {gateDescription ?? manifest.note}
@@ -297,6 +778,13 @@ export function ConnectProviderDialog({
                 </div>
               ) : null}
 
+              {atLimit && !replaceConnectionId ? (
+                <p className="mt-3 w-full rounded-lg border border-status-warn/30 bg-status-warn/10 px-3 py-2 text-left text-xs/relaxed text-status-warn">
+                  {planName} limit reached ({usedCount} / {limitCount}). Reconnecting an
+                  existing account still works; adding a new account requires an upgrade.
+                </p>
+              ) : null}
+
               {error ? (
                 <p
                   role="alert"
@@ -315,7 +803,7 @@ export function ConnectProviderDialog({
                   onClick={() => void handleStartOAuth()}
                   title={
                     oauthConfigured
-                      ? `Continue with ${manifest.name}`
+                      ? `Continue with ${manifest.name} in a new window`
                       : `OAuth credentials (${manifest.oauthEnvHint ?? "client ID/secret"}) not configured yet`
                   }
                   className="w-full"
@@ -323,9 +811,11 @@ export function ConnectProviderDialog({
                   <BrandMark id={manifest.id as BrandMarkId} className="size-3.5" />
                   <span>
                     {startingOAuth
-                      ? `Redirecting to ${manifest.name}…`
+                      ? `Opening ${manifest.name}…`
                       : oauthConfigured
-                        ? `Connect ${manifest.name}`
+                        ? replaceConnectionId
+                          ? `Reconnect ${manifest.name}`
+                          : `Connect ${manifest.name}`
                         : `Connect ${manifest.name} (OAuth pending)`}
                   </span>
                 </Button>
@@ -359,10 +849,12 @@ export function ConnectProviderDialog({
               ) : null}
             </div>
           ) : (
-            /* View B — Scoped Token / API Key Form strictly using @stepfield/ui p-5, space-y-3.5, h-9 controls */
+            /* View B — Scoped Token / API Key Form */
             <form onSubmit={handleSubmit} noValidate>
               <DialogHeader>
-                <DialogTitle>{manifest.tokenForm.title}</DialogTitle>
+                <DialogTitle>
+                  {replaceConnectionId ? `Update ${manifest.name} token` : manifest.tokenForm.title}
+                </DialogTitle>
                 <DialogDescription>{manifest.tokenForm.description}</DialogDescription>
               </DialogHeader>
 
@@ -599,7 +1091,7 @@ export function ConnectProviderDialog({
                   </>
                 )}
 
-                {/* Collapsible instructions — starts closed by default and animates smoothly */}
+                {/* Collapsible instructions */}
                 <div className="rounded-lg border border-sf-line bg-sf-inset px-3 py-2.5">
                   <button
                     type="button"
@@ -654,7 +1146,7 @@ export function ConnectProviderDialog({
                   </AnimatedCollapse>
                 </div>
 
-                {/* Expandable data usage notice with smooth animation & explicit close button */}
+                {/* Expandable data usage notice */}
                 <AnimatedCollapse open={dataInfoOpen} id="cp-data-notice">
                   <div className="rounded-lg border border-sf-line bg-sf-inset px-3 py-2.5 text-xs/relaxed text-muted-foreground">
                     <div className="mb-1 flex items-center justify-between gap-2">
@@ -698,7 +1190,7 @@ export function ConnectProviderDialog({
                     size="sm"
                     onClick={() => {
                       if (hasEntryView) setStep("entry");
-                      else onOpenChange(false);
+                      else handleDialogOpenChange(false);
                     }}
                   >
                     {hasEntryView ? "Go back" : "Cancel"}
@@ -710,7 +1202,11 @@ export function ConnectProviderDialog({
                       size="sm"
                       disabled={createMutation.isPending}
                     >
-                      {createMutation.isPending ? "Verifying…" : "Proceed"}
+                      {createMutation.isPending
+                        ? "Verifying…"
+                        : replaceConnectionId
+                          ? "Update"
+                          : "Proceed"}
                     </Button>
                   ) : null}
                 </div>

@@ -206,18 +206,86 @@ describe("all 17 connectors and OAuth helpers", () => {
 });
 
 describe("Cloudflare DNS-only connector", () => {
-  it("lists zones strictly as DNS services", async () => {
-    const cf = createCloudflareDnsConnector(async () =>
-      new Response(
-        JSON.stringify({
-          success: true,
-          result: [{ id: "zone_1", name: "stepfield.dev", status: "active" }],
-        }),
-        { status: 200 },
-      ),
-    );
+  it("lists zones strictly as DNS services and extracts canonical account id", async () => {
+    const cf = createCloudflareDnsConnector(async (url) => {
+      if (String(url).includes("/zones")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [
+              {
+                id: "zone_1",
+                name: "stepfield.dev",
+                status: "active",
+                account: { id: "acct_cf_42", name: "Stepfield CF" },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+    });
+    const verified = await cf.verify({ token: "cf_dns_test" });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.externalAccountId, "cf:acct:acct_cf_42");
     const services = await cf.listResources({ token: "cf_dns_test" });
     assert.equal(services[0]?.kind, "dns");
     assert.equal(services[0]?.name, "stepfield.dev");
+  });
+
+  it("never returns placeholder dns-verified id for zone-less tokens without account access", async () => {
+    const cf = createCloudflareDnsConnector(async () =>
+      new Response(JSON.stringify({ success: true, result: [] }), { status: 200 }),
+    );
+    const verified = await cf.verify({ token: "cf_dns_empty" });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.externalAccountId, undefined);
+  });
+});
+
+describe("canonical externalAccountId uniqueness hygiene", () => {
+  it("normalizes GitHub PATs to gh:acct:<id>", async () => {
+    const gh = createGitHubConnector(async () =>
+      new Response(JSON.stringify({ id: 98765, login: "ada" }), { status: 200 }),
+    );
+    const res = await gh.verify({ token: "ghp_pat_test" });
+    assert.equal(res.ok, true);
+    assert.equal(res.externalAccountId, "gh:acct:98765");
+  });
+
+  it("never emits shared fly:personal id when Fly GraphQL is unavailable", async () => {
+    const fly = getConnector("fly", async (url) => {
+      if (String(url).includes("/graphql")) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      return new Response(JSON.stringify({ total_apps: 1, apps: [{ name: "web" }] }), {
+        status: 200,
+      });
+    });
+    const res = await fly.verify({ token: "fo1_test" });
+    assert.equal(res.ok, true);
+    assert.equal(res.externalAccountId, undefined);
+  });
+
+  it("never emits generic placeholder IDs when providers return empty resource lists", async () => {
+    const emptyFetch = async () =>
+      new Response(JSON.stringify({ data: [], projects: [], results: [], accountSummaries: [] }), {
+        status: 200,
+      });
+    for (const id of [
+      "inngest",
+      "trigger_dev",
+      "better_stack",
+      "resend",
+      "neon",
+      "posthog",
+      "google_analytics",
+    ] as const) {
+      const connector = getConnector(id, emptyFetch);
+      const res = await connector.verify({ token: "test_token_123" });
+      assert.equal(res.ok, true, `${id} should verify ok`);
+      assert.equal(res.externalAccountId, undefined, `${id} must not emit placeholder id`);
+    }
   });
 });
