@@ -4,6 +4,16 @@ export interface ConnectorCredentials {
   token: string;
   teamId?: string;
   webhookSecret?: string;
+  email?: string;
+  projectRef?: string;
+  orgSlug?: string;
+  regionUrl?: string;
+  /** Internal vault fields populated strictly by server-side OAuth / GitHub App exchanges. */
+  refreshToken?: string;
+  expiresAt?: string;
+  installationId?: string;
+  authMethod?: "token" | "oauth" | "github_app";
+  oauthScope?: string;
 }
 
 export interface ConnectorVerifyResult {

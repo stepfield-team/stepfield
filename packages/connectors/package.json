@@ -6,7 +6,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./catalog": "./src/catalog.ts",
+    "./manifests": "./src/manifests.ts",
     "./types": "./src/types.ts",
+    "./http": "./src/http.ts",
+    "./oauth": "./src/oauth.ts",
     "./github": "./src/github.ts",
     "./vercel": "./src/vercel.ts",
     "./cloudflare-dns": "./src/cloudflare-dns.ts"

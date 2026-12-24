@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { describe, it } from "node:test";
+import { PROVIDER_IDS } from "@stepfield/contracts";
 import { PROVIDER_CATALOG, getProviderCatalogEntry } from "./catalog";
 import { createCloudflareDnsConnector } from "./cloudflare-dns";
 import { createGitHubConnector } from "./github";
+import { getConnector } from "./index";
+import {
+  buildAuthorizeUrl,
+  generatePkcePair,
+  getOAuthConfiguredMap,
+} from "./oauth";
 import { createVercelConnector } from "./vercel";
 
 describe("provider catalog", () => {
-  it("lists all 18 Stepfield providers with Cloudflare strictly DNS-only", () => {
-    assert.equal(PROVIDER_CATALOG.length, 18);
+  it("lists all 17 Stepfield providers with Cloudflare strictly DNS-only", () => {
+    assert.equal(PROVIDER_CATALOG.length, 17);
     const cf = getProviderCatalogEntry("cloudflare_dns");
     assert.equal(cf.category, "dns");
     assert.ok(cf.leastPrivilegeScopes.every((s) => !/worker|r2|billing/i.test(s)));
@@ -81,6 +88,120 @@ describe("Vercel connector", () => {
     );
     assert.equal(dry.ok, true);
     assert.match(dry.summary, /READY/);
+  });
+});
+
+describe("all 17 connectors and OAuth helpers", () => {
+  it("instantiates a live connector for every provider ID", () => {
+    for (const id of PROVIDER_IDS) {
+      const connector = getConnector(id);
+      assert.equal(connector.provider, id);
+    }
+  });
+
+  it("builds DNS-only Cloudflare, offline GA4, and GitHub App authorize URLs with PKCE", () => {
+    const pkce = generatePkcePair();
+    assert.ok(pkce.codeVerifier.length >= 32);
+    assert.ok(pkce.codeChallenge.length >= 32);
+
+    const env = {
+      githubAppId: "12345",
+      githubAppSlug: "stepfield-app",
+      githubAppPrivateKey: "key",
+      cloudflareOauthClientId: "cf_id",
+      cloudflareOauthClientSecret: "cf_sec",
+      googleAnalyticsOauthClientId: "ga_id",
+      googleAnalyticsOauthClientSecret: "ga_sec",
+    };
+    const configured = getOAuthConfiguredMap(env);
+    assert.equal(configured.github, true);
+    assert.equal(configured.cloudflare_dns, true);
+    assert.equal(configured.google_analytics, true);
+    assert.equal(configured.vercel, false);
+
+    const ghUrl = new URL(
+      buildAuthorizeUrl({
+        provider: "github",
+        env,
+        redirectUri: "http://localhost:4200/api/v1/connections/oauth/github/callback",
+        state: "state1234567890123",
+        profile: "monitor",
+        codeChallenge: pkce.codeChallenge,
+      }),
+    );
+    assert.equal(ghUrl.pathname, "/apps/stepfield-app/installations/new");
+
+    const cfUrl = new URL(
+      buildAuthorizeUrl({
+        provider: "cloudflare_dns",
+        env,
+        redirectUri: "http://localhost:4200/api/v1/connections/oauth/cloudflare_dns/callback",
+        state: "state1234567890123",
+        profile: "monitor",
+        codeChallenge: pkce.codeChallenge,
+      }),
+    );
+    assert.equal(cfUrl.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(cfUrl.searchParams.get("scope"), "zone.read dns.read");
+
+    const gaUrl = new URL(
+      buildAuthorizeUrl({
+        provider: "google_analytics",
+        env,
+        redirectUri: "http://localhost:4200/api/v1/connections/oauth/google_analytics/callback",
+        state: "state1234567890123",
+        profile: "monitor",
+        codeChallenge: pkce.codeChallenge,
+      }),
+    );
+    assert.equal(gaUrl.searchParams.get("access_type"), "offline");
+    assert.equal(gaUrl.searchParams.get("prompt"), "consent");
+  });
+
+  it("uses /installation/repositories for GitHub App installation tokens", async () => {
+    const requestedUrls: string[] = [];
+    const gh = createGitHubConnector(async (url) => {
+      requestedUrls.push(String(url));
+      return new Response(
+        JSON.stringify({
+          total_count: 1,
+          repositories: [
+            {
+              id: 7,
+              full_name: "acme/app",
+              owner: { login: "acme" },
+              html_url: "https://github.com/acme/app",
+              default_branch: "main",
+              private: true,
+              pushed_at: "2026-12-23T10:00:00Z",
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const res = await gh.verify({
+      token: "ghs_install_token_123",
+      authMethod: "github_app",
+      installationId: "99",
+    });
+    assert.equal(res.ok, true);
+    assert.ok(requestedUrls[0]?.includes("/installation/repositories"));
+  });
+
+  it("requires email and sends HTTP Basic auth for Upstash", async () => {
+    const upstash = getConnector("upstash", async (_url, init) => {
+      const auth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      assert.ok(auth.startsWith("Basic "));
+      return new Response(
+        JSON.stringify([{ database_id: "db_1", database_name: "cache", state: "active" }]),
+        { status: 200 },
+      );
+    });
+    const missing = await upstash.verify({ token: "upstash_key_123" });
+    assert.equal(missing.ok, false);
+    const ok = await upstash.verify({ token: "upstash_key_123", email: "dev@acme.com" });
+    assert.equal(ok.ok, true);
   });
 });
 

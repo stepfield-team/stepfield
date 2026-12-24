@@ -17,7 +17,6 @@ export const PROVIDER_IDS = [
   "better_stack",
   "posthog",
   "google_analytics",
-  "vercel_analytics",
   "resend",
 ] as const;
 
@@ -39,6 +38,9 @@ export type ProviderCategory = z.infer<typeof ProviderCategorySchema>;
 export const ConnectionStatusSchema = z.enum(["active", "revoked", "error"]);
 export type ConnectionStatus = z.infer<typeof ConnectionStatusSchema>;
 
+export const AuthMethodSchema = z.enum(["token", "oauth", "github_app"]);
+export type AuthMethod = z.infer<typeof AuthMethodSchema>;
+
 export const ConnectionSummarySchema = z.object({
   id: z.string(),
   organizationId: z.string(),
@@ -46,6 +48,7 @@ export const ConnectionSummarySchema = z.object({
   displayName: z.string(),
   externalAccountId: z.string().nullable(),
   scopes: z.array(z.string()),
+  authMethod: AuthMethodSchema.optional(),
   kmsKeyVersion: z.number().int(),
   status: ConnectionStatusSchema,
   lastSyncedAt: z.string().nullable(),
@@ -64,6 +67,14 @@ export const CreateConnectionSchema = z.object({
     token: z.string().trim().min(8).max(4096),
     teamId: z.string().trim().min(1).max(120).optional(),
     webhookSecret: z.string().trim().min(8).max(512).optional(),
+    /** Required by Upstash Developer API HTTP Basic Auth. */
+    email: z.string().trim().email().max(160).optional(),
+    /** Required when using a Trigger.dev Personal Access Token (tr_pat_...). */
+    projectRef: z.string().trim().min(1).max(160).optional(),
+    /** Optional org slug for Fly.io (defaults to "personal") or Sentry. */
+    orgSlug: z.string().trim().min(1).max(120).optional(),
+    /** Optional regional base URL for PostHog (US/EU/self-hosted) or Sentry EU. */
+    regionUrl: z.string().trim().url().max(240).optional(),
   }),
 });
 export type CreateConnectionInput = z.infer<typeof CreateConnectionSchema>;

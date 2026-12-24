@@ -21,6 +21,10 @@ function ghHeaders(token: string): Record<string, string> {
   };
 }
 
+function isInstallationToken(creds: ConnectorCredentials): boolean {
+  return creds.authMethod === "github_app" || creds.token.startsWith("ghs_");
+}
+
 export function createGitHubConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
@@ -29,6 +33,27 @@ export function createGitHubConnector(
     fetchImpl,
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
+      if (isInstallationToken(creds)) {
+        const res = await fetchImpl(`${GITHUB_API}/installation/repositories?per_page=1`, {
+          headers: ghHeaders(creds.token),
+        });
+        if (!res.ok) {
+          return { ok: false, message: `GitHub App installation API returned ${res.status}` };
+        }
+        const data = (await res.json()) as {
+          total_count?: number;
+          repositories?: Array<{ owner?: { login?: string } }>;
+        };
+        const owner = data.repositories?.[0]?.owner?.login;
+        return {
+          ok: true,
+          externalAccountId: creds.installationId ?? owner ?? "github-app-install",
+          accountLabel: owner
+            ? `${owner} (${data.total_count ?? 0} repos)`
+            : `GitHub App (${data.total_count ?? 0} repos)`,
+        };
+      }
+
       const res = await fetchImpl(`${GITHUB_API}/user`, {
         headers: ghHeaders(creds.token),
       });
@@ -44,20 +69,33 @@ export function createGitHubConnector(
     },
 
     async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {
-      const res = await fetchImpl(`${GITHUB_API}/user/repos?per_page=30&sort=pushed`, {
-        headers: ghHeaders(creds.token),
-      });
-      if (!res.ok) {
-        throw new Error(`GitHub listResources failed (${res.status})`);
-      }
-      const repos = (await res.json()) as Array<{
+      type GhRepoRow = {
         id: number;
         full_name: string;
         html_url: string;
         default_branch: string;
         private: boolean;
         pushed_at: string | null;
-      }>;
+      };
+      let repos: GhRepoRow[];
+      if (isInstallationToken(creds)) {
+        const res = await fetchImpl(`${GITHUB_API}/installation/repositories?per_page=30`, {
+          headers: ghHeaders(creds.token),
+        });
+        if (!res.ok) {
+          throw new Error(`GitHub listResources failed (${res.status})`);
+        }
+        const payload = (await res.json()) as { repositories?: GhRepoRow[] };
+        repos = payload.repositories ?? [];
+      } else {
+        const res = await fetchImpl(`${GITHUB_API}/user/repos?per_page=30&sort=pushed`, {
+          headers: ghHeaders(creds.token),
+        });
+        if (!res.ok) {
+          throw new Error(`GitHub listResources failed (${res.status})`);
+        }
+        repos = (await res.json()) as GhRepoRow[];
+      }
 
       return repos.map((repo) => ({
         externalId: repo.full_name,
@@ -200,5 +238,173 @@ export function createGitHubConnector(
       const b = Buffer.from(expected);
       return a.length === b.length && timingSafeEqual(a, b);
     },
+  };
+}
+
+export interface GitHubRepoSummary {
+  id: number;
+  fullName: string;
+  owner: string;
+  name: string;
+  defaultBranch: string;
+  isPrivate: boolean;
+  htmlUrl: string;
+  description: string | null;
+  pushedAt: string | null;
+}
+
+export interface GitHubStackDetection {
+  repoFullName: string;
+  defaultBranch: string;
+  detectedProviders: Array<{ providerId: string; label: string; reason: string }>;
+  signals: string[];
+}
+
+export async function listGitHubRepos(
+  creds: ConnectorCredentials,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GitHubRepoSummary[]> {
+  type GhRepoListItem = {
+    id: number;
+    full_name: string;
+    name: string;
+    owner?: { login?: string };
+    default_branch?: string;
+    private?: boolean;
+    html_url: string;
+    description?: string | null;
+    pushed_at?: string | null;
+  };
+  let repos: GhRepoListItem[];
+  if (isInstallationToken(creds)) {
+    const res = await fetchImpl(`${GITHUB_API}/installation/repositories?per_page=60`, {
+      headers: ghHeaders(creds.token),
+    });
+    if (!res.ok) {
+      throw new Error(`GitHub repo list failed (${res.status})`);
+    }
+    const data = (await res.json()) as { repositories?: GhRepoListItem[] };
+    repos = data.repositories ?? [];
+  } else {
+    const res = await fetchImpl(`${GITHUB_API}/user/repos?per_page=60&sort=pushed`, {
+      headers: ghHeaders(creds.token),
+    });
+    if (!res.ok) {
+      throw new Error(`GitHub repo list failed (${res.status})`);
+    }
+    repos = (await res.json()) as GhRepoListItem[];
+  }
+
+  return repos.map((repo) => ({
+    id: repo.id,
+    fullName: repo.full_name,
+    owner: repo.owner?.login ?? repo.full_name.split("/")[0] ?? "",
+    name: repo.name,
+    defaultBranch: repo.default_branch ?? "main",
+    isPrivate: Boolean(repo.private),
+    htmlUrl: repo.html_url,
+    description: repo.description ?? null,
+    pushedAt: repo.pushed_at ?? null,
+  }));
+}
+
+/**
+ * Fast zero-clone stack detection using GitHub's shallow tree + root package.json.
+ */
+export async function detectGitHubRepoStack(
+  creds: ConnectorCredentials,
+  owner: string,
+  repo: string,
+  branch = "main",
+  fetchImpl: typeof fetch = fetch,
+): Promise<GitHubStackDetection> {
+  const repoFullName = `${owner}/${repo}`;
+  const treeRes = await fetchImpl(
+    `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=0`,
+    { headers: ghHeaders(creds.token) },
+  );
+
+  const fileNames = new Set<string>();
+  if (treeRes.ok) {
+    const data = (await treeRes.json()) as {
+      tree?: Array<{ path?: string }>;
+    };
+    for (const entry of data.tree ?? []) {
+      if (entry.path) fileNames.add(entry.path.toLowerCase());
+    }
+  }
+
+  const detected = new Map<string, { providerId: string; label: string; reason: string }>();
+  const signals: string[] = [];
+  const add = (providerId: string, label: string, reason: string) => {
+    if (!detected.has(providerId)) {
+      detected.set(providerId, { providerId, label, reason });
+    }
+    if (!signals.includes(reason)) signals.push(reason);
+  };
+
+  if (fileNames.has("vercel.json")) add("vercel", "Vercel", "vercel.json");
+  if (fileNames.has("render.yaml") || fileNames.has("render.yml")) {
+    add("render", "Render", "render.yaml");
+  }
+  if (fileNames.has("railway.json") || fileNames.has("railway.toml")) {
+    add("railway", "Railway", "railway config");
+  }
+  if (fileNames.has("fly.toml")) add("fly", "Fly.io", "fly.toml");
+  if (fileNames.has("netlify.toml")) add("netlify", "Netlify", "netlify.toml");
+  if (fileNames.has("supabase")) add("supabase", "Supabase", "supabase/");
+  if (fileNames.has("wrangler.toml") || fileNames.has("wrangler.jsonc")) {
+    add("cloudflare_dns", "Cloudflare DNS", "wrangler config");
+  }
+
+  if (fileNames.has("package.json")) {
+    const pkgRes = await fetchImpl(
+      `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/package.json?ref=${encodeURIComponent(branch)}`,
+      { headers: ghHeaders(creds.token) },
+    );
+    if (pkgRes.ok) {
+      const payload = (await pkgRes.json()) as { content?: string; encoding?: string };
+      if (payload.content && payload.encoding === "base64") {
+        try {
+          const decoded = Buffer.from(payload.content, "base64").toString("utf8");
+          const pkg = JSON.parse(decoded) as {
+            dependencies?: Record<string, string>;
+            devDependencies?: Record<string, string>;
+          };
+          const deps = new Set([
+            ...Object.keys(pkg.dependencies ?? {}),
+            ...Object.keys(pkg.devDependencies ?? {}),
+          ]);
+          if (deps.has("next") || deps.has("@vercel/analytics")) {
+            add("vercel", "Vercel", deps.has("@vercel/analytics") ? "@vercel/analytics" : "next");
+          }
+          if (deps.has("@supabase/supabase-js")) add("supabase", "Supabase", "@supabase/supabase-js");
+          if (deps.has("@neondatabase/serverless")) add("neon", "Neon", "@neondatabase/serverless");
+          if (deps.has("@upstash/redis")) add("upstash", "Upstash", "@upstash/redis");
+          if (deps.has("inngest")) add("inngest", "Inngest", "inngest");
+          if (deps.has("@trigger.dev/sdk")) add("trigger_dev", "Trigger.dev", "@trigger.dev/sdk");
+          if (
+            deps.has("@sentry/nextjs") ||
+            deps.has("@sentry/node") ||
+            deps.has("@sentry/react")
+          ) {
+            add("sentry", "Sentry", "@sentry/*");
+          }
+          if (deps.has("posthog-js") || deps.has("posthog-node")) {
+            add("posthog", "PostHog", "posthog");
+          }
+          if (deps.has("resend")) add("resend", "Resend", "resend");
+        } catch {
+          // Ignore malformed package.json during hint detection
+        }
+      }
+    }
+  }
+
+  return {
+    repoFullName,
+    defaultBranch: branch,
+    detectedProviders: Array.from(detected.values()),
+    signals,
   };
 }

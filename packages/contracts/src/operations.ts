@@ -42,16 +42,22 @@ export const CreateProjectSchema = z.object({
   repoFullName: z
     .string()
     .trim()
+    .min(3, "Select a GitHub repository.")
     .max(160)
-    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repo format.")
-    .optional()
-    .nullable()
-    .or(z.literal("")),
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repo format."),
   defaultBranch: z.string().trim().min(1).max(80).optional().nullable(),
 });
 export type CreateProjectInput = z.infer<typeof CreateProjectSchema>;
 
 export const UpdateProjectSchema = CreateProjectSchema.partial().extend({
+  repoFullName: z
+    .string()
+    .trim()
+    .max(160)
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repo format.")
+    .optional()
+    .nullable()
+    .or(z.literal("")),
   status: ProjectStatusSchema.optional(),
 });
 export type UpdateProjectInput = z.infer<typeof UpdateProjectSchema>;
