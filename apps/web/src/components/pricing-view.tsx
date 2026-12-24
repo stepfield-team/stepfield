@@ -51,7 +51,7 @@ const TIERS: PricingTier[] = [
       "1 workspace & live infra board",
       "Up to 5 connected providers",
       "Always-on sentinel alerts (7-day logs)",
-      "Read-only MCP for Claude Code, Codex, Cursor",
+      "Monitor-scoped MCP for Claude Code, Codex, Cursor",
     ],
   },
   {
@@ -74,7 +74,7 @@ const TIERS: PricingTier[] = [
     tableCta: "Start Pro",
     features: [
       "Unlimited services on the Live Infra Board",
-      "All 18+ deployment, DNS, MCP, data & job connectors",
+      "All 17 deployment, DNS, MCP, data & job connectors",
       "Always-on sentinel root-cause diagnosis",
       "Human-approved MCP rollbacks & config patches",
       "Env/secrets parity, SSL checks & 90-day audit log",
@@ -138,7 +138,7 @@ const COMPARE_GROUPS: CompareGroup[] = [
         label: "Connected providers",
         values: {
           starter: "Up to 5",
-          pro: "All 18+ core",
+          pro: "All 17 core",
           team: "All + custom",
         },
       },
@@ -181,7 +181,7 @@ const COMPARE_GROUPS: CompareGroup[] = [
     title: "MCP & Governance",
     rows: [
       {
-        label: "Read-only MCP (Claude Code, Codex, Cursor)",
+        label: "Monitor MCP (Claude Code, Codex, Cursor)",
         values: { starter: true, pro: true, team: true },
       },
       {
@@ -231,7 +231,7 @@ const COMPARE_GROUPS: CompareGroup[] = [
 
 const EVERY_PLAN_GUARANTEES = [
   "Zero hosting migration",
-  "Read-only by default",
+  "Monitor or Deploy permission profiles",
   "Cloudflare DNS-only scope",
   "Human-gated production writes",
 ] as const;

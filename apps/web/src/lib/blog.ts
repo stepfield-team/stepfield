@@ -25,16 +25,16 @@ export const BLOG_POSTS: BlogPost[] = [
   },
   {
     slug: "read-only-mcp-production",
-    title: "Read-only by default: safe MCP tools for production",
+    title: "Monitor vs Deploy: safe permission profiles for production",
     summary:
-      "Coding agents are great at diagnosing regressions from logs—as long as mutations stay behind dry-run diffs and named human approval.",
+      "Start with scoped Monitor credentials for telemetry, opt into Deploy for one-click provisioning and rollbacks, and keep every action in an append-only audit log.",
     category: "MCP & Safety",
     readTime: "5 min read",
     date: "Dec 2026",
     body: [
       "Connecting Claude Code, OpenAI Codex, or Cursor directly to raw cloud admin tokens turns a helpful debugging session into an unnecessary blast radius. One misread prompt can restart the wrong service or overwrite a live variable.",
-      "Stepfield places a single policy-scoped Remote MCP endpoint (api.stepfield.dev/mcp) between agents and your providers. Every connection begins strictly read-only: agents can inspect runtime logs, release diffs, and queue depths freely without holding raw credentials.",
-      "When a fix is ready, agents produce a dry-run diff for review. Production mutations pause until a named teammate approves them, and every read, proposal, and execution is appended to an immutable audit stream.",
+      "Stepfield places a single policy-scoped Remote MCP endpoint (api.stepfield.dev/mcp) between agents and your providers. Every connection uses an explicit permission profile: Monitor for read-only logs, diffs, and topology, or Deploy when you want Stepfield to provision services, wire env vars, and execute gated rollbacks.",
+      "When a fix or deploy is ready, Stepfield validates a dry-run diff first. Production mutations pause until a named teammate approves them, and every recorded event is appended to a trigger-guarded audit.audit_events table.",
     ],
   },
   {

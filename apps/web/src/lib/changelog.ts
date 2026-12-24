@@ -86,7 +86,7 @@ export const UPCOMING_V1_SCOPE: ChangelogSection[] = [
       {
         title: "Always-On Log Sentinel",
         description:
-          "Read-only 24/7 log watching that correlates anomalies to recent commits and environment changes.",
+          "24/7 Monitor-scoped log watching that correlates anomalies to recent commits and environment changes.",
       },
       {
         title: "Remote MCP Control Layer",
@@ -99,9 +99,9 @@ export const UPCOMING_V1_SCOPE: ChangelogSection[] = [
     heading: "Integrations",
     items: [
       {
-        title: "18 zero-migration connectors",
+        title: "17 zero-migration connectors",
         description:
-          "Vercel, Render, Railway, Fly.io, Netlify, Cloudflare (DNS-only), GitHub MCP, Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, Vercel Analytics, and Resend.",
+          "Vercel, Render, Railway, Fly.io, Netlify, Cloudflare (DNS-only), GitHub MCP, Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, and Resend.",
       },
     ],
   },

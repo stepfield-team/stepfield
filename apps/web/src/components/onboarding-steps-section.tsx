@@ -24,7 +24,7 @@ const MCP_POLICIES: PolicyToggle[] = [
   {
     id: "read-logs",
     title: "Read live logs & topology",
-    desc: "Claude Code, Codex, and Cursor inspect read-only",
+    desc: "Claude Code, Codex, and Cursor inspect under Monitor scope",
     defaultOn: true,
   },
   {
@@ -163,7 +163,7 @@ export function OnboardingStepsSection() {
                 {[
                   "Zero hosting or database migration required",
                   "Auto-discovers services, env parity, and DNS/SSL health",
-                  "Starts strictly read-only until you enable gated actions",
+                  "Choose Monitor (read) or Deploy (provision & write) per provider",
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
                     <Check
@@ -190,7 +190,7 @@ export function OnboardingStepsSection() {
                     Connect stack to acme-prod
                   </p>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    Authorize providers via OAuth or scoped read-only tokens.
+                    Authorize providers via OAuth or scoped Monitor / Deploy tokens.
                   </p>
 
                   {/* Provider chip tray (Arclight Invite chip tray craft) */}
@@ -208,9 +208,9 @@ export function OnboardingStepsSection() {
 
                   {/* Scope selector row */}
                   <div className="mt-3 flex items-center justify-between rounded-xl border border-white/7 bg-[#0e0f12] px-3 py-2 text-xs">
-                    <span className="text-muted-foreground">Default scope</span>
+                    <span className="text-muted-foreground">Permission profile</span>
                     <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                      Read-only first
+                      Monitor or Deploy
                       <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     </span>
                   </div>

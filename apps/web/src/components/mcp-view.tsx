@@ -73,19 +73,19 @@ approval_mode = "prod-strict"`,
 const MCP_TOOLS = [
   {
     tool: "stepfield.topology.get",
-    mode: "Read-only",
+    mode: "Monitor",
     desc: "Returns connected services, deploys, and live upstream/downstream dependencies.",
     gated: false,
   },
   {
     tool: "stepfield.logs.tail",
-    mode: "Read-only",
+    mode: "Monitor",
     desc: "Streams filtered runtime logs, 5xx bursts, and pool metrics across connected hosts.",
     gated: false,
   },
   {
     tool: "stepfield.release.trace",
-    mode: "Read-only",
+    mode: "Monitor",
     desc: "Correlates an active error spike or latency regression back to the exact commit SHA.",
     gated: false,
   },
@@ -106,7 +106,7 @@ const MCP_TOOLS = [
 const TIERS = [
   {
     num: "01",
-    title: "Read-only telemetry",
+    title: "Monitor telemetry",
     body: "Agents inspect live logs, release graphs, and spend freely without holding raw Vercel, Render, Railway, or Postgres credentials.",
   },
   {
@@ -176,7 +176,7 @@ export function McpView() {
                 className="inline-flex h-10 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 px-3.5 text-[13px]/none font-medium whitespace-nowrap text-foreground backdrop-blur-md transition-colors hover:border-white/25 hover:bg-black/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:h-12 sm:px-6 sm:text-[15px]/none"
               >
                 <span className="sm:hidden">Integrations</span>
-                <span className="hidden sm:inline">View 18+ integrations</span>
+                <span className="hidden sm:inline">View 17 integrations</span>
               </Link>
             </div>
           </div>

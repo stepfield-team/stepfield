@@ -37,11 +37,11 @@ Unlike PaaS hosts that demand migrating your code and databases—or fragmented 
 
 ## Operating Context
 
-Developers evaluate Stepfield while managing live apps spread across Vercel, Render, Railway, Fly.io, Netlify, Cloudflare (strictly DNS management), GitHub (GitHub MCP tools), Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, Vercel Analytics, and Resend, alongside terminal/IDE coding agents (Claude Code, Codex, Cursor). They value low-latency technical clarity, inspectable configuration, real operational vocabulary, and zero lock-in.
+Developers evaluate Stepfield while managing live apps spread across Vercel, Render, Railway, Fly.io, Netlify, Cloudflare (strictly DNS management), GitHub (GitHub MCP tools), Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, and Resend, alongside terminal/IDE coding agents (Claude Code, Codex, Cursor). They value low-latency technical clarity, inspectable configuration, real operational vocabulary, and zero lock-in.
 
 ## Capabilities and Constraints
 
-- **Zero-migration connection**: Connects via OAuth, APIs, webhooks, SDKs, or GitHub/Remote MCP across 18 providers (Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub MCP, Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, Vercel Analytics, Resend). Cloudflare is strictly scoped to DNS management.
+- **Zero-migration connection**: Connects via OAuth, APIs, webhooks, SDKs, or GitHub/Remote MCP across 17 providers (Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub MCP, Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, Resend). Cloudflare is strictly scoped to DNS management; Vercel Web Analytics is queried through Vercel.
 - **Four core capabilities**:
   1. **Unified Production Health & Root-Cause Correlation**: Live deploys, logs, uptime, and errors in one control plane with cross-service root-cause tracing.
   2. **Launch & Deployment Control**: Repo detection, env/secrets sync, DNS/SSL checks, preview environments, readiness gates, and one-click rollbacks.
@@ -63,15 +63,16 @@ Developers evaluate Stepfield while managing live apps spread across Vercel, Ren
 ## Evidence on Hand
 
 - Brand identity sheet defining the negative-space staircase mark, construction grid, wordmark, color swatches, and *"Follow the release."* tagline.
-- Confirmed integration list (18 providers + 3 Remote MCP coding agents) and four core product capability definitions.
+- Confirmed integration list (17 providers + 3 Remote MCP coding agents) and four core product capability definitions.
 - **Absences not to fabricate**: No customer testimonials, no SOC 2 / uptime certification claims, no published pricing table, no live backend API in `apps/web`.
 
 ## Product Principles
 
-1. **Zero migration first**: Meet teams where their production workloads already run.
-2. **Correlate before alerting**: Tie every error, latency spike, and cost anomaly back to a concrete release, config change, or job.
-3. **Human authority over agent action**: AI agents can inspect freely and propose changes, while mutating production always passes through explicit permissions, approvals, and immutable audit logs.
-4. **Operational clarity over marketing theater**: Show realistic operational workflows, exact permission policies, and honest sample labels.
+1. **Zero migration first, one-click deploy when wanted**: Meet teams where their production workloads already run, and support one-click multi-provider stack provisioning straight from GitHub (planned DAG across databases, APIs, frontends, and DNS).
+2. **Two-tier permission profiles (`Monitor` vs `Deploy`)**: Every provider connection uses either **Monitor** (scoped read telemetry, logs, release diffs, and spend) or **Deploy** (opted-in write scopes for provisioning, env wiring, and approval-gated rollbacks). Never default silently to broad admin scopes.
+3. **Correlate before alerting**: Tie every error, latency spike, and cost anomaly back to a concrete release, config change, or job.
+4. **Human authority & append-only auditability**: AI agents can inspect freely and propose changes, while mutating production passes through explicit permissions, approvals, and PostgreSQL trigger-guarded `audit.audit_events` rows (`BEFORE UPDATE/DELETE/TRUNCATE`).
+5. **Operational clarity over marketing theater**: Show realistic operational workflows, exact permission policies, and honest sample/planned labels.
 
 ## Accessibility & Inclusion
 

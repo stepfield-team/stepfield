@@ -209,7 +209,7 @@ function SentinelBentoStage() {
           sentinel · live tail
         </span>
         <span className="rounded-full bg-black/50 px-2.5 py-0.5 font-mono text-xs text-white/90 backdrop-blur-sm">
-          read-only
+          Monitor
         </span>
       </div>
 
@@ -271,8 +271,8 @@ const MCP_AGENTS: {
   {
     id: "cursor",
     name: "Cursor",
-    scope: "read-only telemetry",
-    mode: "Read-only",
+    scope: "monitor telemetry",
+    mode: "Monitor",
   },
 ];
 
@@ -410,13 +410,13 @@ const TRACE_STEPS: TraceStep[] = [
     surface: "Always-On Log Sentinel",
     heading: "Anomaly spotted before users file tickets",
     description:
-      "Runtime logs, status codes, and queue depths stream continuously in read-only scope. Transient blips are filtered out before anything wakes your team.",
+      "Runtime logs, status codes, and queue depths stream continuously under Monitor scope. Transient blips are filtered out before anything wakes your team.",
     payload: [
       `event:     "http.502_spike"`,
       `service:   "core-api (Railway)"`,
       `window:    "18 errors / 90s"`,
       `endpoint:  "POST /webhooks/stripe"`,
-      `scope:     "read-only · no mutation"`,
+      `profile:   "Monitor · no mutation"`,
     ],
   },
   {
@@ -486,7 +486,7 @@ const ENV_TABS: { id: EnvId; label: string; summary: string }[] = [
   {
     id: "prod",
     label: "Production",
-    summary: "Read-only by default. Every mutation waits for named human sign-off.",
+    summary: "Monitor scope by default. Deploy profile unlocks provisioning and gated production actions.",
   },
 ];
 
@@ -507,7 +507,7 @@ const ENV_POLICIES: {
     values: {
       dev: { label: "Allowed", tone: "ok" },
       preview: { label: "Allowed", tone: "ok" },
-      prod: { label: "Read-only", tone: "ok" },
+      prod: { label: "Monitor", tone: "ok" },
     },
   },
   {
@@ -1040,7 +1040,7 @@ export function PlatformView() {
               href="/integrations"
               className="group inline-flex items-center gap-1.5 text-sm font-medium text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
             >
-              Browse all 18 integrations
+              Browse all 17 integrations
               <ArrowRight
                 className="size-4 transition-transform duration-200 group-hover:translate-x-0.5"
                 aria-hidden="true"

@@ -14,12 +14,16 @@ const FAQS = [
     a: "No. Stepfield connects above your existing accounts via OAuth, scoped API tokens, webhooks, and GitHub MCP tools. Your apps stay on Vercel, Render, Railway, Fly.io, Netlify, Supabase, or Neon—with Cloudflare scoped strictly to DNS management.",
   },
   {
-    q: "What does the always-on log sentinel agent actually do?",
-    a: "It continuously streams logs, error spikes, latency shifts, and deploy events across your board. When something breaks, it correlates the anomaly to the exact commit or env change and notifies you with root cause and a ready-to-review fix.",
+    q: "What is the difference between Monitor and Deploy permission profiles?",
+    a: "Monitor connects scoped read credentials so Stepfield watches logs, deployments, DNS/SSL drift, and spend without touching live services. Deploy unlocks write scopes per provider so Stepfield can provision backends, frontends, and databases from GitHub, inject env vars, and execute approval-gated rollbacks.",
   },
   {
-    q: "How does Stepfield MCP keep AI coding agents safe in production?",
-    a: "Claude Code, Codex, and Cursor connect over Stepfield Remote MCP with environment-scoped policies. Agents read live logs and draft rollbacks freely, while every production write requires explicit human approval and is written to an immutable audit log.",
+    q: "Can Stepfield deploy a full stack across multiple providers in one click?",
+    a: "Yes — that orchestration workflow is planned on top of the Deploy profile. Pick your GitHub repo and target stack (for example Neon or MongoDB Atlas for data, Render or Railway for your API, Vercel or Netlify for your frontend, and optional Cloudflare DNS). Stepfield creates resources in dependency order and injects connection URLs server-side without returning secrets to the browser.",
+  },
+  {
+    q: "How is the audit log protected against tampering?",
+    a: "Every recorded event lands in a dedicated PostgreSQL audit.audit_events table guarded by BEFORE UPDATE, DELETE, and TRUNCATE triggers at the database layer. Events track actor type (user, agent, api_key, system), action, resource, organization, and request ID, and can only be read by authorized org members.",
   },
   {
     q: "How is the Live Infra Board different from a single-cloud canvas?",

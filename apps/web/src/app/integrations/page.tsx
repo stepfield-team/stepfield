@@ -4,7 +4,7 @@ import { IntegrationsView } from "@/components/integrations-view";
 export const metadata: Metadata = {
   title: "Integrations",
   description:
-    "Connect Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub MCP tools, Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, Vercel Analytics, Resend, and MCP coding agents with zero migration.",
+    "Connect Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub MCP tools, Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, Resend, and MCP coding agents with zero migration.",
 };
 
 export default function IntegrationsPage() {

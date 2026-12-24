@@ -300,7 +300,7 @@ function BoardFlowView({ reduced }: { reduced: boolean }) {
 function SentinelHarnessView({ reduced }: { reduced: boolean }) {
   const rows = [
     { icon: Radio, label: "Log streams attached", meta: "14 hosts · live" },
-    { icon: Lock, label: "Granted logs:read", meta: "read-only scope" },
+    { icon: Lock, label: "Granted logs:read", meta: "Monitor profile" },
     { icon: Activity, label: "Anomaly spike isolated", meta: "18× 502 / 60s" },
     { icon: GitBranch, label: "Correlated deploy SHA", meta: "9c4a12f · PR #418" },
     { icon: CodeFile, label: "Pool ceiling drift found", meta: "pool_max 64 → 40" },
@@ -420,10 +420,10 @@ function SentinelHarnessView({ reduced }: { reduced: boolean }) {
       >
         <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Power className="size-3.5 text-foreground/80" strokeWidth={1.7} aria-hidden="true" />
-          Read-only by default
+          Monitor or Deploy profiles
         </p>
         <p className="mt-1 text-muted-foreground text-xs/relaxed">
-          Sentinel never mutates production until a named engineer approves.
+          Stay read-only in Monitor mode, or opt into Deploy for gated writes and provisioning.
         </p>
       </motion.div>
     </div>
@@ -537,11 +537,11 @@ function ReleaseGraphView({ reduced }: { reduced: boolean }) {
 function McpCatalogView({ reduced }: { reduced: boolean }) {
   const tools = [
     { title: "Rollback deploy", sub: "Railway · core-api", meta: "Human-gated", active: true, Icon: Workflow },
-    { title: "Stream live logs", sub: "14 connected hosts", meta: "Read-only", active: false, Icon: TerminalSquare },
-    { title: "Check env parity", sub: "Vercel ↔ Railway", meta: "Read-only", active: false, Icon: ShieldCheck },
-    { title: "Inspect DB pooler", sub: "Supabase · PG 16", meta: "Read-only", active: false, Icon: Database },
+    { title: "Stream live logs", sub: "14 connected hosts", meta: "Monitor", active: false, Icon: TerminalSquare },
+    { title: "Check env parity", sub: "Vercel ↔ Railway", meta: "Monitor", active: false, Icon: ShieldCheck },
+    { title: "Inspect DB pooler", sub: "Supabase · PG 16", meta: "Monitor", active: false, Icon: Database },
     { title: "Replay failed jobs", sub: "Inngest durable", meta: "Human-gated", active: false, Icon: Refresh },
-    { title: "Read audit trail", sub: "Immutable stream", meta: "Read-only", active: false, Icon: Fingerprint },
+    { title: "Read audit trail", sub: "Append-only DB table", meta: "Monitor", active: false, Icon: Fingerprint },
   ];
 
   return (

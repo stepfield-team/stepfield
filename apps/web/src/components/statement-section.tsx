@@ -14,7 +14,7 @@ import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import { Reveal } from "./reveal";
 
 const STATEMENT =
-  "An AI-first operating layer watches every deploy, log stream, and cloud bill in one place. Your always-on sentinel catches regressions before users do—and every fix waits for your sign-off.";
+  "An AI-first operating layer to monitor, deploy, and govern every service across your stack. Start in Monitor mode for visibility, switch to Deploy to ship across providers from GitHub, and keep every action on an append-only audit log.";
 
 const WORDS = STATEMENT.split(" ");
 
@@ -31,8 +31,8 @@ const PILLARS = [
   },
   {
     icon: ShieldCheck,
-    title: "Governed over MCP",
-    body: "Claude Code, Codex, and Cursor inspect live production and draft fixes behind human approval gates and immutable audit logs.",
+    title: "Monitor or Deploy profiles",
+    body: "Choose read-only Monitor tokens or opt into Deploy permissions for one-click provisioning, env wiring, and gated rollbacks—every step recorded in audit.audit_events.",
   },
 ];
 

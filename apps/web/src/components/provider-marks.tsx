@@ -36,7 +36,6 @@ const SIMPLE_ICON_PATHS: Partial<Record<BrandMarkId, string>> = {
   "better-stack": siBetterstack.path,
   posthog: siPosthog.path,
   "google-analytics": siGoogleanalytics.path,
-  "vercel-analytics": siVercel.path,
   resend: siResend.path,
   claude: siClaude.path,
   cursor: siCursor.path,

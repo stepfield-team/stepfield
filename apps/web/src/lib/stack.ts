@@ -15,7 +15,6 @@ export type ProviderId =
   | "better-stack"
   | "posthog"
   | "google-analytics"
-  | "vercel-analytics"
   | "resend";
 
 export type ProviderCategory =
@@ -34,7 +33,7 @@ export interface Provider {
   signals: string;
 }
 
-/** 18 zero-migration connectors across deployment, DNS, GitHub MCP, data, jobs, observability, and analytics. */
+/** 17 zero-migration connectors across deployment, DNS, GitHub MCP, data, jobs, observability, and analytics. */
 export const PROVIDERS: Provider[] = [
   // Deployment
   {
@@ -43,7 +42,7 @@ export const PROVIDERS: Provider[] = [
     role: "Deployment",
     category: "deployment",
     method: "OAuth + Webhook",
-    signals: "Preview and production deployments, build output, and runtime logs.",
+    signals: "Preview and production deployments, build output, runtime logs, and Web Analytics.",
   },
   {
     id: "render",
@@ -170,16 +169,8 @@ export const PROVIDERS: Provider[] = [
     name: "Google Analytics",
     role: "Analytics",
     category: "observability",
-    method: "Read-only OAuth",
+    method: "OAuth (Monitor)",
     signals: "GA4 traffic shifts, landing-page drops, and conversion dips tied to deploys.",
-  },
-  {
-    id: "vercel-analytics",
-    name: "Vercel Analytics",
-    role: "Analytics",
-    category: "observability",
-    method: "OAuth + Webhook",
-    signals: "Real-user Core Web Vitals, page views, and route regressions per deployment.",
   },
   {
     id: "resend",

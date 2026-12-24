@@ -19,7 +19,7 @@ const ROW_ONE: MarqueeItem[] = [
 ];
 
 const ROW_TWO: MarqueeItem[] = [
-  ...PROVIDERS.slice(9, 18).map((p) => ({ id: p.id, name: p.name })),
+  ...PROVIDERS.slice(9).map((p) => ({ id: p.id, name: p.name })),
   { id: "codex", name: "OpenAI Codex" },
   { id: "cursor", name: "Cursor" },
 ];
@@ -94,7 +94,7 @@ export function StackHubSection() {
                     />
                   </Link>
                   <span className="rounded-full bg-black/50 px-2.5 py-0.5 font-mono text-xs text-foreground/90 backdrop-blur-sm">
-                    18+ integrations · Remote MCP
+                    17 integrations · Remote MCP
                   </span>
                 </div>
               </div>

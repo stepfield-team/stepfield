@@ -28,7 +28,7 @@ const PIPELINE_NODES: PipelineNode[] = [
     subtitle: "Streams 14 live hosts",
     rows: [
       { label: "Watches", value: "Logs & health" },
-      { label: "Scope", value: "Read-only" },
+      { label: "Profile", value: "Monitor" },
     ],
     icon: Radio,
   },

@@ -88,24 +88,24 @@ const CATALOG: CatalogItem[] = [
 ];
 
 const DEFINITION_TEXT =
-  "Stepfield connects natively to Vercel, Render, Railway, Fly.io, and Netlify for deployments, to Cloudflare strictly for DNS management, to GitHub through scoped MCP tools, and to your databases, job runners, observability, and analytics tools—while coding agents connect over Remote MCP with read-only defaults and zero migration.";
+  "Stepfield connects natively to Vercel, Render, Railway, Fly.io, and Netlify for deployments, to Cloudflare for DNS management, to GitHub for repositories and MCP tools, and to your databases, job runners, observability, and analytics tools. Start on a Monitor profile for visibility or opt into Deploy for one-click stack provisioning—with every action recorded in an append-only audit log.";
 const DEFINITION_WORDS = DEFINITION_TEXT.split(" ");
 
 const ACCESS_PRINCIPLES = [
   {
-    id: "read-only",
-    title: "Read-only by default",
-    summary: "Every connection starts read-only. Production writes stay off until you opt in.",
+    id: "permission-profiles",
+    title: "Monitor or Deploy profiles",
+    summary: "Pick read-only Monitor tokens for visibility, or opt into Deploy scopes per provider for provisioning and writes.",
     icon: Eye,
-    badge: "Default",
-    target: "All 18 connectors",
+    badge: "Two-tier",
+    target: "All 17 connectors",
     rows: [
-      { label: "Deployment logs & status", state: "Allowed", active: true },
-      { label: "Env key names & drift", state: "Allowed", active: true },
-      { label: "Analytics & error streams", state: "Allowed", active: true },
-      { label: "Direct production writes", state: "Blocked", active: false },
+      { label: "Deployment logs & status", state: "Monitor", active: true },
+      { label: "Env key names & drift", state: "Monitor", active: true },
+      { label: "One-click service provisioning", state: "Deploy", active: true },
+      { label: "Unapproved agent writes", state: "Blocked", active: false },
     ],
-    footer: "Mutations return policy_denied before touching any provider API.",
+    footer: "You choose per provider connection whether to grant Monitor or Deploy scopes.",
   },
   {
     id: "dns-scope",
@@ -237,7 +237,7 @@ const RUN_MATRIX: {
     label: "Observability & analytics",
     marks: ["sentry", "posthog", "google-analytics"],
     triggers: "Error bursts, uptime alerts, bounce spikes, traffic & Web Vitals drops",
-    reads: "Traces, uptime checks, GA4, PostHog & Vercel Analytics metrics, Resend delivery",
+    reads: "Traces, uptime checks, GA4 & PostHog metrics, Resend delivery",
     writes: "Read-only correlation; incident summaries posted to alert channels",
   },
   {
@@ -260,8 +260,8 @@ const INTEGRATION_FAQS = [
     a: "Strictly for DNS management. Stepfield uses a narrowly scoped DNS token to inspect records (A, AAAA, CNAME, TXT), SSL/TLS verification, and domain routing drift. It does not require Workers, R2, or broad Cloudflare account permissions.",
   },
   {
-    q: "Do analytics tools like Google Analytics and Vercel Analytics live under Observability?",
-    a: "Yes. Google Analytics (GA4), Vercel Analytics, and PostHog sit in Observability & analytics right beside Sentry, Better Stack, and Resend so traffic drops and Web Vitals regressions correlate directly to deploys.",
+    q: "Do analytics tools like Google Analytics and PostHog live under Observability?",
+    a: "Yes. Google Analytics (GA4) and PostHog sit in Observability & analytics right beside Sentry, Better Stack, and Resend so traffic drops correlate directly to deploys. Vercel Web Analytics is read directly through your Vercel connection.",
   },
   {
     q: "What do GitHub MCP tools handle inside Stepfield?",
@@ -380,9 +380,9 @@ export function IntegrationsView() {
             </h1>
 
             <p className="mt-5 max-w-155 animate-appear text-[16px] leading-[1.55] text-pretty text-[#4c4a45] [animation-delay:150ms] sm:text-[18px]">
-              Connect Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub MCP
-              tools, databases, background jobs, and analytics—zero migration, read-only by
-              default.
+              Connect Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub,
+              databases, background jobs, and analytics—choose Monitor or Deploy scopes
+              per provider with zero lock-in.
             </p>
 
             <div className="mt-8 flex animate-appear flex-wrap items-center justify-center gap-2 [animation-delay:220ms] sm:gap-3">
@@ -447,7 +447,7 @@ export function IntegrationsView() {
             </h2>
             <Reveal delay={0.05}>
               <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-[#55534e] sm:text-[17px]">
-                18 zero-migration connectors across deployment, DNS, GitHub MCP, data,
+                17 zero-migration connectors across deployment, DNS, GitHub MCP, data,
                 jobs, and analytics—plus 3 coding agents over Remote MCP.
               </p>
             </Reveal>
