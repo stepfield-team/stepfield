@@ -330,6 +330,23 @@ export const api = {
       { method: "POST", body: JSON.stringify(input) },
       orgId,
     ),
+  updateBoardEdge: (
+    projectId: string,
+    edgeId: string,
+    input: { edgeKind?: "deploys" | "connects" | "dns_route" | "observes"; reverse?: boolean },
+    orgId?: string,
+  ) =>
+    apiRequest<{
+      ok: boolean;
+      id: string;
+      edgeKind: string;
+      sourceServiceId: string;
+      targetServiceId: string;
+    }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/edges/${encodeURIComponent(edgeId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+      orgId,
+    ),
   deleteBoardEdge: (projectId: string, edgeId: string, orgId?: string) =>
     apiRequest<{ ok: boolean }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/board/edges/${encodeURIComponent(edgeId)}`,

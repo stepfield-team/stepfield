@@ -476,41 +476,127 @@ export function SpendChartSkeleton() {
   );
 }
 
-/** Skeleton matching Live Infra Board topology canvas. */
-export function TopologySkeleton() {
+/** Skeleton matching the full-bleed dotted Live Infra Board topology canvas. */
+export function TopologySkeleton({ fullBleed = false }: { fullBleed?: boolean }) {
+  const renderCard = (titleWidth: string, metaWidth: string, footerWidth: string) => (
+    <div className="w-56 rounded-xl border border-sf-line bg-sf-panel shadow-sm sm:w-60">
+      <div className="flex items-start justify-between gap-2.5 p-3.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Bar className="size-8 shrink-0 rounded-lg" />
+          <div className="space-y-1.5">
+            <Bar className={`h-3.5 ${titleWidth}`} />
+            <Bar className={`h-2.5 ${metaWidth}`} />
+          </div>
+        </div>
+        <Bar className="mt-1 size-2 shrink-0 rounded-full" />
+      </div>
+      <div className="flex items-center justify-between border-t border-sf-line bg-sf-inset/45 px-3.5 py-2">
+        <Bar className={`h-2.5 ${footerWidth}`} />
+        <Bar className="h-4 w-12 rounded-full" />
+      </div>
+    </div>
+  );
+
   return (
     <div
       role="status"
-      aria-label="Loading topology"
-      className="flex min-h-110 flex-1 flex-col items-center justify-center gap-8 rounded-xl border border-sf-line bg-sf-inset/60 p-8"
+      aria-label="Loading infra board"
+      style={{
+        backgroundImage:
+          "radial-gradient(circle, color-mix(in srgb, var(--foreground) 15%, transparent) 1.2px, transparent 1.2px)",
+        backgroundSize: "20px 20px",
+      }}
+      className={
+        fullBleed
+          ? "relative flex h-full min-h-0 w-full flex-1 items-center justify-center overflow-hidden bg-sf-inset p-6"
+          : "relative flex min-h-136 w-full flex-1 items-center justify-center overflow-hidden rounded-2xl border border-sf-line bg-sf-inset p-6"
+      }
     >
-      <div className="flex flex-wrap items-center justify-center gap-6">
-        {[0, 1, 2].map((i) => (
-          <div
-            key={i}
-            className="flex h-20 w-44 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <Bar className="h-3.5 w-20" />
-              <Bar className="size-2 rounded-full" />
-            </div>
-            <Bar className="h-3 w-28" />
-          </div>
-        ))}
+      {/* Top-right floating action bar skeleton */}
+      <div className="pointer-events-none absolute top-4 right-4 z-10 flex items-center gap-2">
+        <Bar className="h-8 w-20 rounded-lg border border-sf-line-strong bg-sf-panel" />
+        <Bar className="h-8 w-28 rounded-lg bg-sf-elevated" />
       </div>
-      <div className="flex flex-wrap items-center justify-center gap-6">
-        {[0, 1].map((i) => (
-          <div
-            key={i}
-            className="flex h-20 w-44 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <Bar className="h-3.5 w-24" />
-              <Bar className="size-2 rounded-full" />
+
+      {/* Bottom-left floating vertical rail skeleton */}
+      <div className="pointer-events-none absolute bottom-4 left-4 z-10 hidden flex-col gap-2 sm:flex">
+        <div className="size-8.5 rounded-xl border border-sf-line-strong bg-sf-panel p-2">
+          <Bar className="size-full rounded" />
+        </div>
+        <div className="flex flex-col divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex size-8.5 items-center justify-center">
+              <Bar className="size-3.5 rounded" />
             </div>
-            <Bar className="h-3 w-20" />
-          </div>
-        ))}
+          ))}
+        </div>
+        <div className="flex flex-col divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel">
+          {[0, 1].map((i) => (
+            <div key={i} className="flex size-8.5 items-center justify-center">
+              <Bar className="size-3.5 rounded" />
+            </div>
+          ))}
+        </div>
+        <div className="size-8.5 rounded-xl border border-sf-line-strong bg-sf-panel p-2">
+          <Bar className="size-full rounded" />
+        </div>
+      </div>
+
+      {/* Realistic 3-column topology graph with dashed bezier connectors */}
+      <div className="relative flex w-full max-w-4xl flex-col items-center justify-center gap-6 lg:flex-row lg:items-center lg:justify-between lg:gap-8">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 840 260"
+          fill="none"
+          className="pointer-events-none absolute inset-0 hidden h-full w-full lg:block"
+          preserveAspectRatio="none"
+        >
+          <path
+            d="M 225 130 C 275 130, 275 62, 315 62"
+            stroke="color-mix(in srgb, var(--foreground) 24%, transparent)"
+            strokeWidth="2"
+            strokeDasharray="2 7"
+            strokeLinecap="round"
+          />
+          <path
+            d="M 225 130 C 275 130, 275 198, 315 198"
+            stroke="color-mix(in srgb, var(--foreground) 24%, transparent)"
+            strokeWidth="2"
+            strokeDasharray="2 7"
+            strokeLinecap="round"
+          />
+          <path
+            d="M 525 62 C 570 62, 570 62, 615 62"
+            stroke="color-mix(in srgb, var(--foreground) 24%, transparent)"
+            strokeWidth="2"
+            strokeDasharray="2 7"
+            strokeLinecap="round"
+          />
+          <path
+            d="M 525 198 C 570 198, 570 198, 615 198"
+            stroke="color-mix(in srgb, var(--foreground) 24%, transparent)"
+            strokeWidth="2"
+            strokeDasharray="2 7"
+            strokeLinecap="round"
+          />
+        </svg>
+
+        {/* Column 1: Source repo */}
+        <div className="relative z-10 flex flex-col gap-5">
+          {renderCard("w-28", "w-16", "w-24")}
+        </div>
+
+        {/* Column 2: Compute services */}
+        <div className="relative z-10 flex flex-col gap-5">
+          {renderCard("w-24", "w-20", "w-32")}
+          {renderCard("w-20", "w-16", "w-28")}
+        </div>
+
+        {/* Column 3: Data & edge */}
+        <div className="relative z-10 hidden flex-col gap-5 sm:flex">
+          {renderCard("w-24", "w-18", "w-24")}
+          {renderCard("w-28", "w-16", "w-20")}
+        </div>
       </div>
     </div>
   );

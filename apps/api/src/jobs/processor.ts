@@ -83,29 +83,51 @@ async function upsertScopedDeployment(
   }
 
   const depId = randomUUID();
-  await api.db.insert(deployments).values({
-    id: depId,
-    organizationId,
-    projectId,
-    serviceId,
-    provider,
-    externalDeploymentId: dep.externalDeploymentId,
-    origin,
-    commitSha: dep.commitSha,
-    commitMessage: dep.commitMessage,
-    branch: dep.branch,
-    environment: dep.environment,
-    status: dep.status,
-    url: dep.url,
-    preview: dep.preview,
-    durationMs,
-    startedAt: dep.startedAt,
-    finishedAt: dep.finishedAt,
-    metadata: dep.metadata,
-  });
+  const [upserted] = await api.db
+    .insert(deployments)
+    .values({
+      id: depId,
+      organizationId,
+      projectId,
+      serviceId,
+      provider,
+      externalDeploymentId: dep.externalDeploymentId,
+      origin,
+      commitSha: dep.commitSha,
+      commitMessage: dep.commitMessage,
+      branch: dep.branch,
+      environment: dep.environment,
+      status: dep.status,
+      url: dep.url,
+      preview: dep.preview,
+      durationMs,
+      startedAt: dep.startedAt,
+      finishedAt: dep.finishedAt,
+      metadata: dep.metadata,
+    })
+    .onConflictDoUpdate({
+      target: [
+        deployments.organizationId,
+        deployments.provider,
+        deployments.externalDeploymentId,
+      ],
+      set: {
+        projectId,
+        serviceId,
+        origin,
+        status: dep.status,
+        url: dep.url,
+        finishedAt: dep.finishedAt,
+        durationMs,
+        metadata: dep.metadata,
+      },
+    })
+    .returning({ id: deployments.id });
 
-  // Open an incident automatically when a tracked production deployment errors.
-  if (dep.status === "error" && dep.environment === "production") {
+  const isNewlyInserted = upserted?.id === depId;
+
+  // Open an incident automatically when a newly tracked production deployment errors.
+  if (isNewlyInserted && dep.status === "error" && dep.environment === "production") {
     await api.db.insert(incidents).values({
       id: randomUUID(),
       organizationId,
@@ -260,21 +282,11 @@ export async function syncConnection(
           )
           .limit(1);
 
-        const svcId = existing?.id ?? randomUUID();
-        if (existing) {
-          await api.db
-            .update(services)
-            .set({
-              projectId: proj.id,
-              providerConnectionId: connectionId,
-              status: "healthy",
-              lastSeenAt: new Date(),
-              updatedAt: new Date(),
-            })
-            .where(eq(services.id, existing.id));
-        } else {
-          await api.db.insert(services).values({
-            id: svcId,
+        const now = new Date();
+        const [upsertedSvc] = await api.db
+          .insert(services)
+          .values({
+            id: existing?.id ?? randomUUID(),
             organizationId,
             projectId: proj.id,
             providerConnectionId: connectionId,
@@ -288,15 +300,41 @@ export async function syncConnection(
             positionX: 80,
             positionY: 220,
             metadata: { repo: repoKey, repoFullName: proj.repoFullName },
-            lastSeenAt: new Date(),
-          });
-        }
+            lastSeenAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [services.organizationId, services.provider, services.externalId],
+            set: {
+              projectId: proj.id,
+              providerConnectionId: connectionId,
+              status: "healthy",
+              lastSeenAt: now,
+              updatedAt: now,
+            },
+          })
+          .returning({ id: services.id });
+
+        const svcId = upsertedSvc?.id ?? existing?.id ?? randomUUID();
         servicesSynced++;
 
-        const repoDeps = await connector.listDeployments(creds, {
-          resourceId: proj.repoFullName,
-          limit: 20,
-        });
+        let repoDeps: SyncedDeployment[];
+        try {
+          repoDeps = await connector.listDeployments(creds, {
+            resourceId: proj.repoFullName,
+            limit: 20,
+          });
+        } catch (depErr) {
+          const msg = depErr instanceof Error ? depErr.message : String(depErr);
+          if (/\b401\b/.test(msg)) {
+            const refreshed = await getFreshCredentials(api, conn, { force: true });
+            repoDeps = await connector.listDeployments(refreshed, {
+              resourceId: proj.repoFullName,
+              limit: 20,
+            });
+          } else {
+            throw depErr;
+          }
+        }
         for (const dep of repoDeps) {
           await upsertScopedDeployment(api, {
             organizationId,
@@ -337,26 +375,11 @@ export async function syncConnection(
         const inferredProjectId =
           existing?.projectId ?? (repoHint ? (projectByRepo.get(repoHint)?.id ?? null) : null);
 
-        const id = existing?.id ?? randomUUID();
-        if (existing) {
-          await api.db
-            .update(services)
-            .set({
-              projectId: inferredProjectId,
-              providerConnectionId: connectionId,
-              name: svc.name,
-              kind: svc.kind,
-              url: svc.url,
-              region: svc.region,
-              status: svc.status,
-              metadata: svc.metadata,
-              lastSeenAt: new Date(),
-              updatedAt: new Date(),
-            })
-            .where(eq(services.id, existing.id));
-        } else {
-          await api.db.insert(services).values({
-            id,
+        const now = new Date();
+        const [upsertedSvc] = await api.db
+          .insert(services)
+          .values({
+            id: existing?.id ?? randomUUID(),
             organizationId,
             projectId: inferredProjectId,
             providerConnectionId: connectionId,
@@ -368,9 +391,26 @@ export async function syncConnection(
             region: svc.region,
             status: svc.status,
             metadata: svc.metadata,
-            lastSeenAt: new Date(),
-          });
-        }
+            lastSeenAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [services.organizationId, services.provider, services.externalId],
+            set: {
+              projectId: inferredProjectId,
+              providerConnectionId: connectionId,
+              name: svc.name,
+              kind: svc.kind,
+              url: svc.url,
+              region: svc.region,
+              status: svc.status,
+              metadata: svc.metadata,
+              lastSeenAt: now,
+              updatedAt: now,
+            },
+          })
+          .returning({ id: services.id });
+
+        const id = upsertedSvc?.id ?? existing?.id ?? randomUUID();
         servicesSynced++;
 
         if (inferredProjectId) {
@@ -478,10 +518,24 @@ export async function syncConnection(
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await api.db
-      .update(providerConnections)
-      .set({ status: "error", updatedAt: new Date() })
-      .where(eq(providerConnections.id, connectionId));
+    console.error("[syncConnection] provider sync failed", {
+      organizationId,
+      connectionId,
+      provider,
+      message,
+    });
+    // Only mark the connection as needing Attention on genuine auth/credential failures,
+    // not transient upstream 5xx, rate limits, network blips, or DB lock races.
+    const isAuthFailure =
+      /\b(401|403)\b|invalid_grant|unauthorized|bad credentials|token.*expired|installation token exchange failed \(40[134]\)|cannot decrypt/i.test(
+        message,
+      );
+    if (isAuthFailure) {
+      await api.db
+        .update(providerConnections)
+        .set({ status: "error", updatedAt: new Date() })
+        .where(eq(providerConnections.id, connectionId));
+    }
     return {
       connectionId,
       provider,

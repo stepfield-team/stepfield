@@ -1,4 +1,5 @@
 import type {
+  BoardEdge,
   BoardNode,
   Deployment,
   ProjectBoardResponse,
@@ -61,6 +62,7 @@ import {
   repairNodeOverlaps,
   type NodePositionItem,
 } from "./board-layout";
+import { EdgeQuickMenu } from "./edge-quick-menu";
 import { InfraDotConnectorEdge, type InfraDotEdge } from "./infra-dot-edge";
 import { InfraServiceNode, type InfraFlowNode } from "./infra-service-node";
 import { NodeQuickMenu, type InspectorInitialTab } from "./node-quick-menu";
@@ -146,6 +148,12 @@ function InfraCanvasInner({
     x: number;
     y: number;
   } | null>(null);
+  const [edgeMenu, setEdgeMenu] = useState<{
+    edgeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [visibleEdgeLabels, setVisibleEdgeLabels] = useState<Set<string>>(() => new Set());
   const [hideConnections, setHideConnections] = useState(false);
   const [showDeployEdges, setShowDeployEdges] = useState(true);
   const [showServiceLinks, setShowServiceLinks] = useState(true);
@@ -300,7 +308,7 @@ function InfraCanvasInner({
           data: {
             edgeKind: e.edgeKind,
             label: e.label,
-            showLabel: false,
+            showLabel: visibleEdgeLabels.has(e.id),
             animatedFlow: showDeployEdges,
           },
         };
@@ -310,6 +318,7 @@ function InfraCanvasInner({
     hideConnections,
     showDeployEdges,
     showServiceLinks,
+    visibleEdgeLabels,
     layoutRevision,
     smartFallbackPositions,
   ]);
@@ -346,6 +355,49 @@ function InfraCanvasInner({
       } else {
         onNotice({ kind: "ok", text: "Mapped service relationship on Infra Board." });
       }
+    },
+  });
+
+  const updateEdgeMutation = useMutation({
+    mutationFn: (args: {
+      edge: BoardEdge;
+      edgeKind?: BoardEdge["edgeKind"];
+      reverse?: boolean;
+    }) =>
+      api.updateBoardEdge(
+        projectId,
+        args.edge.id,
+        { edgeKind: args.edgeKind, reverse: args.reverse },
+        orgId,
+      ),
+    onSuccess: (_res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      onNotice({
+        kind: "ok",
+        text: vars.reverse
+          ? "Reversed connection direction."
+          : `Updated connection type to ${vars.edgeKind}.`,
+      });
+    },
+    onError: (err) => {
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not update connection.",
+      });
+    },
+  });
+
+  const deleteEdgeMutation = useMutation({
+    mutationFn: (edge: BoardEdge) => api.deleteBoardEdge(projectId, edge.id, orgId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      onNotice({ kind: "ok", text: "Connection removed from Infra Board." });
+    },
+    onError: (err) => {
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not remove connection.",
+      });
     },
   });
 
@@ -530,6 +582,7 @@ function InfraCanvasInner({
   const handleNodeClick = useCallback((ev: ReactMouseEvent, n: InfraFlowNode) => {
     if (ev.detail >= 2) return;
     setQuickMenu(null);
+    setEdgeMenu(null);
     if (clickTimerRef.current !== null) {
       window.clearTimeout(clickTimerRef.current);
     }
@@ -546,6 +599,7 @@ function InfraCanvasInner({
       window.clearTimeout(clickTimerRef.current);
       clickTimerRef.current = null;
     }
+    setEdgeMenu(null);
     setQuickMenu({
       nodeId: n.id,
       x: ev.clientX,
@@ -560,8 +614,31 @@ function InfraCanvasInner({
       window.clearTimeout(clickTimerRef.current);
       clickTimerRef.current = null;
     }
+    setEdgeMenu(null);
     setQuickMenu({
       nodeId: n.id,
+      x: ev.clientX,
+      y: ev.clientY,
+    });
+  }, []);
+
+  const handleEdgeDoubleClick = useCallback((ev: ReactMouseEvent, edge: InfraDotEdge) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    setQuickMenu(null);
+    setEdgeMenu({
+      edgeId: edge.id,
+      x: ev.clientX,
+      y: ev.clientY,
+    });
+  }, []);
+
+  const handleEdgeContextMenu = useCallback((ev: ReactMouseEvent, edge: InfraDotEdge) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    setQuickMenu(null);
+    setEdgeMenu({
+      edgeId: edge.id,
       x: ev.clientX,
       y: ev.clientY,
     });
@@ -573,6 +650,7 @@ function InfraCanvasInner({
       clickTimerRef.current = null;
     }
     setQuickMenu(null);
+    setEdgeMenu(null);
     setSelectedNodeId(null);
   }, []);
 
@@ -595,6 +673,20 @@ function InfraCanvasInner({
   const quickMenuNode = useMemo(
     () => (quickMenu ? board.nodes.find((n) => n.id === quickMenu.nodeId) ?? null : null),
     [board.nodes, quickMenu],
+  );
+  const edgeMenuEdge = useMemo(
+    () => (edgeMenu ? board.edges.find((e) => e.id === edgeMenu.edgeId) ?? null : null),
+    [board.edges, edgeMenu],
+  );
+  const edgeMenuSourceNode = useMemo(
+    () =>
+      edgeMenuEdge ? board.nodes.find((n) => n.id === edgeMenuEdge.source) ?? null : null,
+    [board.nodes, edgeMenuEdge],
+  );
+  const edgeMenuTargetNode = useMemo(
+    () =>
+      edgeMenuEdge ? board.nodes.find((n) => n.id === edgeMenuEdge.target) ?? null : null,
+    [board.nodes, edgeMenuEdge],
   );
   const lastDrawerNodeRef = useRef<BoardNode | null>(null);
   if (selectedNode) {
@@ -636,6 +728,8 @@ function InfraCanvasInner({
           onNodeClick={handleNodeClick}
           onNodeDoubleClick={handleNodeDoubleClick}
           onNodeContextMenu={handleNodeContextMenu}
+          onEdgeDoubleClick={handleEdgeDoubleClick}
+          onEdgeContextMenu={handleEdgeContextMenu}
           onPaneClick={handlePaneClick}
           onConnect={handleConnect}
           onMoveStart={handleMoveStart}
@@ -1021,6 +1115,42 @@ function InfraCanvasInner({
         onUnlink={(target) => {
           setQuickMenu(null);
           unlinkQuickNodeMutation.mutate(target);
+        }}
+      />
+
+      <EdgeQuickMenu
+        edge={edgeMenuEdge}
+        sourceNode={edgeMenuSourceNode}
+        targetNode={edgeMenuTargetNode}
+        position={edgeMenu ? { x: edgeMenu.x, y: edgeMenu.y } : null}
+        labelVisible={edgeMenuEdge ? visibleEdgeLabels.has(edgeMenuEdge.id) : false}
+        onOpenChange={(open) => {
+          if (!open) setEdgeMenu(null);
+        }}
+        onChangeKind={(edge, nextKind) => {
+          setEdgeMenu(null);
+          updateEdgeMutation.mutate({ edge, edgeKind: nextKind });
+        }}
+        onReverse={(edge) => {
+          setEdgeMenu(null);
+          updateEdgeMutation.mutate({ edge, reverse: true });
+        }}
+        onToggleLabel={(edgeId) => {
+          setEdgeMenu(null);
+          setVisibleEdgeLabels((prev) => {
+            const next = new Set(prev);
+            if (next.has(edgeId)) next.delete(edgeId);
+            else next.add(edgeId);
+            return next;
+          });
+        }}
+        onInspectNode={(nodeId) => {
+          setEdgeMenu(null);
+          setSelectedNodeId(nodeId);
+        }}
+        onBreakEdge={(edge) => {
+          setEdgeMenu(null);
+          deleteEdgeMutation.mutate(edge);
         }}
       />
 

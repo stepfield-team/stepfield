@@ -29,6 +29,15 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip as RechartsTooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { InfraCanvas } from "~/components/infra-board/infra-canvas";
 import { notifyBoardAction } from "~/components/infra-board/notify";
 import { ProjectAnalyticsPanel } from "~/components/project-analytics-panel";
@@ -37,6 +46,7 @@ import {
   CardListSkeleton,
   DataTableSkeleton,
   ProjectDetailSkeleton,
+  SpendChartSkeleton,
   TopologySkeleton,
 } from "~/components/section-skeletons";
 import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
@@ -45,7 +55,7 @@ import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 
-type ProjectTab = "board" | "analytics" | "deployments" | "incidents" | "settings";
+type ProjectTab = "board" | "analytics" | "deployments" | "incidents" | "spend" | "settings";
 
 function parseInitialTab(searchStr: string): ProjectTab {
   const raw = new URLSearchParams(searchStr).get("tab");
@@ -54,6 +64,7 @@ function parseInitialTab(searchStr: string): ProjectTab {
     raw === "analytics" ||
     raw === "deployments" ||
     raw === "incidents" ||
+    raw === "spend" ||
     raw === "settings"
   ) {
     return raw;
@@ -126,6 +137,12 @@ export function ProjectDetailPage({
     queryKey: ["logs", orgId, project?.id],
     queryFn: () => api.listLogs(orgId, project!.id),
     enabled: Boolean(orgId && project?.id && tab === "incidents"),
+  });
+
+  const spendQuery = useQuery({
+    queryKey: ["spend", orgId, project?.id],
+    queryFn: () => api.listSpend(orgId, project!.id),
+    enabled: Boolean(orgId && project?.id && tab === "spend"),
   });
 
   // Editable settings form synced to loaded project
@@ -217,15 +234,7 @@ export function ProjectDetailPage({
   });
 
   if (projectQuery.isLoading) {
-    return tab === "board" ? (
-      <div className="flex h-full min-h-0 w-full items-center justify-center p-6">
-        <div className="w-full max-w-5xl">
-          <TopologySkeleton />
-        </div>
-      </div>
-    ) : (
-      <ProjectDetailSkeleton />
-    );
+    return tab === "board" ? <TopologySkeleton fullBleed /> : <ProjectDetailSkeleton />;
   }
 
   if (!project) {
@@ -259,11 +268,7 @@ export function ProjectDetailPage({
   // Full-bleed Infra Board fills the entire fixed parent workspace frame edge-to-edge
   if (tab === "board") {
     return boardQuery.isLoading || !boardQuery.data || !orgId ? (
-      <div className="flex h-full min-h-0 w-full items-center justify-center p-6">
-        <div className="w-full max-w-5xl">
-          <TopologySkeleton />
-        </div>
-      </div>
+      <TopologySkeleton fullBleed />
     ) : (
       <InfraCanvas
         fullBleed
@@ -692,6 +697,94 @@ export function ProjectDetailPage({
           </div>
         </div>
       ) : null}
+
+      {/* Project-Scoped Spend */}
+      {tab === "spend" ? (() => {
+        const spendRows = spendQuery.data?.items ?? [];
+        const totalUsd = spendRows.reduce((sum, r) => sum + r.amountCents, 0) / 100;
+        const byProvider = new Map<string, number>();
+        for (const r of spendRows) {
+          byProvider.set(r.provider, (byProvider.get(r.provider) ?? 0) + r.amountCents);
+        }
+        const chartData = Array.from(byProvider.entries()).map(([provider, cents]) => ({
+          provider,
+          usd: Number((cents / 100).toFixed(2)),
+        }));
+
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
+              <div>
+                <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
+                  Spend
+                </h1>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Infrastructure billing snapshots attributed to {project.name}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                {spendRows.length > 0 ? (
+                  <span className="font-mono text-sm font-medium tabular-nums text-foreground">
+                    ${totalUsd.toFixed(2)}
+                  </span>
+                ) : null}
+                <Button asChild variant="secondary" size="sm">
+                  <WorkspaceLink href={buildWorkspacePath(orgSlug, "spend")}>
+                    All workspace spend
+                  </WorkspaceLink>
+                </Button>
+              </div>
+            </div>
+
+            {spendQuery.isLoading ? (
+              <SpendChartSkeleton />
+            ) : spendRows.length === 0 ? (
+              <EmptyState
+                title="No spend snapshots for this project yet"
+                description="Link Neon, Upstash, or billing-enabled services onto this project's Infra Board and refresh analytics to attribute provider spend here."
+                action={
+                  <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
+                    <Plus className="size-3.5" aria-hidden />
+                    Map services
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="rounded-xl border border-sf-line bg-sf-panel p-5">
+                <p className="text-xs text-muted-foreground">
+                  {project.name} recorded total
+                </p>
+                <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-foreground">
+                  ${totalUsd.toFixed(2)}
+                </p>
+                <div className="mt-6 h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData}>
+                      <CartesianGrid stroke="var(--sf-line)" vertical={false} />
+                      <XAxis dataKey="provider" stroke="var(--muted-foreground)" fontSize={12} />
+                      <YAxis
+                        stroke="var(--muted-foreground)"
+                        fontSize={12}
+                        tickFormatter={(v) => `$${v}`}
+                      />
+                      <RechartsTooltip
+                        contentStyle={{
+                          background: "var(--sf-popover)",
+                          border: "1px solid var(--sf-line-strong)",
+                          borderRadius: 10,
+                          color: "var(--foreground)",
+                          fontSize: 12,
+                        }}
+                      />
+                      <Bar dataKey="usd" fill="var(--accent)" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })() : null}
 
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent className="max-w-sm">

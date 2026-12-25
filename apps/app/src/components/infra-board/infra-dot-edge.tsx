@@ -57,8 +57,8 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
         d={edgePath}
         fill="none"
         stroke="transparent"
-        strokeWidth={16}
-        className="react-flow__edge-interaction"
+        strokeWidth={18}
+        className="react-flow__edge-interaction cursor-pointer"
       />
 
       <BaseEdge

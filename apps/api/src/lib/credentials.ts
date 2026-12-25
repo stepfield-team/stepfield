@@ -38,14 +38,21 @@ export function loadDecryptedCredentials(
   return JSON.parse(json) as ConnectorCredentials;
 }
 
-function needsRefresh(creds: ConnectorCredentials): boolean {
-  if (!creds.expiresAt) return false;
-  const hasRefreshMechanism =
+function hasRefreshMechanism(creds: ConnectorCredentials): boolean {
+  return (
     Boolean(creds.refreshToken) ||
-    (creds.authMethod === "github_app" && Boolean(creds.installationId));
-  if (!hasRefreshMechanism) return false;
+    (creds.authMethod === "github_app" && Boolean(creds.installationId))
+  );
+}
+
+function needsRefresh(creds: ConnectorCredentials): boolean {
+  if (!hasRefreshMechanism(creds)) return false;
+  if (!creds.expiresAt) {
+    // GitHub App installation tokens are strictly 1h; refresh if expiry wasn't persisted.
+    return creds.authMethod === "github_app";
+  }
   const expMs = Date.parse(creds.expiresAt);
-  if (!Number.isFinite(expMs)) return false;
+  if (!Number.isFinite(expMs)) return creds.authMethod === "github_app";
   return expMs - Date.now() <= REFRESH_SKEW_MS;
 }
 
@@ -57,9 +64,13 @@ function needsRefresh(creds: ConnectorCredentials): boolean {
 export async function getFreshCredentials(
   api: ApiServices,
   row: typeof providerConnections.$inferSelect,
+  options?: { force?: boolean },
 ): Promise<ConnectorCredentials> {
   const current = loadDecryptedCredentials(api, row);
-  if (!needsRefresh(current) || !isOAuthProviderId(row.provider) || !api.kekRing) {
+  const shouldRefresh = options?.force
+    ? hasRefreshMechanism(current)
+    : needsRefresh(current);
+  if (!shouldRefresh || !isOAuthProviderId(row.provider) || !api.kekRing) {
     return current;
   }
 

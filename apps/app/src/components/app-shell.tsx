@@ -44,7 +44,6 @@ import Menu from "reicon-react/icons/Menu";
 import Monitor from "reicon-react/icons/Monitor";
 import Moon from "reicon-react/icons/Moon";
 import Plug from "reicon-react/icons/Plug";
-import Pulse from "reicon-react/icons/Pulse";
 import Rocket from "reicon-react/icons/Rocket";
 import Search from "reicon-react/icons/Search";
 import Settings from "reicon-react/icons/Settings";
@@ -52,7 +51,6 @@ import SidebarLeft from "reicon-react/icons/SidebarLeft";
 import SidebarRight from "reicon-react/icons/SidebarRight";
 import Sort from "reicon-react/icons/Sort";
 import Sun from "reicon-react/icons/Sun";
-import TerminalSquare from "reicon-react/icons/TerminalSquare";
 import User from "reicon-react/icons/User";
 import Users from "reicon-react/icons/Users";
 import Warning from "reicon-react/icons/Warning";
@@ -95,7 +93,7 @@ const NAV_GROUPS: ReadonlyArray<{
     id: "operations",
     label: "Operations",
     items: [
-      { section: "deployments", label: "Deployments", icon: Pulse },
+      { section: "deployments", label: "Deployments", icon: Rocket },
       { section: "incidents", label: "Incidents", icon: Warning },
       { section: "logs", label: "Logs", icon: DocumentText },
     ],
@@ -120,7 +118,7 @@ const BOTTOM_MCP_ITEM: { section: string; label: string; icon: IconComponent } =
   icon: McpAgent,
 };
 
-type ProjectTabId = "board" | "analytics" | "deployments" | "incidents" | "settings";
+type ProjectTabId = "board" | "analytics" | "deployments" | "incidents" | "spend" | "settings";
 
 const PROJECT_NAV_ITEMS: ReadonlyArray<{
   id: ProjectTabId;
@@ -131,7 +129,7 @@ const PROJECT_NAV_ITEMS: ReadonlyArray<{
   { id: "board", label: "Infra Board", icon: Layers },
   { id: "analytics", label: "Analytics", icon: Chart4, filledIcon: Chart2 },
   { id: "deployments", label: "Deployments", icon: Rocket },
-  { id: "incidents", label: "Logs & Incidents", icon: TerminalSquare },
+  { id: "incidents", label: "Logs & Incidents", icon: Warning },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -140,6 +138,7 @@ const PROJECT_TAB_LABELS: Record<ProjectTabId, string> = {
   analytics: "Analytics",
   deployments: "Deployments",
   incidents: "Logs & Incidents",
+  spend: "Spend",
   settings: "Settings",
 };
 
@@ -149,6 +148,7 @@ function parseProjectTab(searchStr: string): ProjectTabId {
     raw === "analytics" ||
     raw === "deployments" ||
     raw === "incidents" ||
+    raw === "spend" ||
     raw === "settings"
   ) {
     return raw;
@@ -276,8 +276,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [projectsSort, setProjectsSort] = useState<ProjectSortMode>("recent");
   const [projectsSortOpen, setProjectsSortOpen] = useState(false);
+  const [mobileProjectsSortOpen, setMobileProjectsSortOpen] = useState(false);
+  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
+  const [mobileProjectSwitcherOpen, setMobileProjectSwitcherOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
   const [appearanceMenuOpen, setAppearanceMenuOpen] = useState(false);
+  const [mobileAppearanceMenuOpen, setMobileAppearanceMenuOpen] = useState(false);
   const [switchingOrg, setSwitchingOrg] = useState<{ name: string; slug: string } | null>(null);
   const [themeMode, setThemeMode] = useThemePreference();
   const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "offline">(
@@ -307,6 +312,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const updateProjectsSort = (next: ProjectSortMode) => {
     setProjectsSort(next);
     setProjectsSortOpen(false);
+    setMobileProjectsSortOpen(false);
     if (typeof window !== "undefined") {
       window.localStorage.setItem(PROJECTS_SORT_KEY, next);
     }
@@ -321,10 +327,31 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const openSettings = (nextTab: SettingsTab) => {
     setAccountOpen(false);
+    setMobileAccountOpen(false);
+    setAppearanceMenuOpen(false);
+    setMobileAppearanceMenuOpen(false);
     setMobileOpen(false);
     setSettingsTab(nextTab);
     setSettingsOpen(true);
   };
+
+  // Close mobile drawer cleanly on Escape and reset mobile popover state when closed
+  useEffect(() => {
+    if (!mobileOpen) {
+      setMobileAccountOpen(false);
+      setMobileAppearanceMenuOpen(false);
+      setMobileProjectSwitcherOpen(false);
+      setMobileProjectsSortOpen(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen]);
 
   const activeOrgId = session?.session?.activeOrganizationId ?? "";
   const orgList = orgs ?? [];
@@ -621,6 +648,18 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   function renderSidebar(isMobileDrawer: boolean) {
     const isNarrow = !isMobileDrawer && collapsed;
+    const isAccountOpen = isMobileDrawer ? mobileAccountOpen : accountOpen;
+    const setIsAccountOpen = isMobileDrawer ? setMobileAccountOpen : setAccountOpen;
+    const isAppearanceOpen = isMobileDrawer ? mobileAppearanceMenuOpen : appearanceMenuOpen;
+    const setIsAppearanceOpen = isMobileDrawer
+      ? setMobileAppearanceMenuOpen
+      : setAppearanceMenuOpen;
+    const isSwitcherOpen = isMobileDrawer ? mobileProjectSwitcherOpen : projectSwitcherOpen;
+    const setIsSwitcherOpen = isMobileDrawer
+      ? setMobileProjectSwitcherOpen
+      : setProjectSwitcherOpen;
+    const isSortOpen = isMobileDrawer ? mobileProjectsSortOpen : projectsSortOpen;
+    const setIsSortOpen = isMobileDrawer ? setMobileProjectsSortOpen : setProjectsSortOpen;
 
     return (
       <div className="flex h-full flex-col bg-background text-foreground">
@@ -722,7 +761,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           {isProjectView ? (
             isNarrow ? (
               <div className="flex flex-col items-center">
-                {/* Distinct vertical pill capsule (Back to Overview + Projects) */}
+                {/* Distinct vertical pill capsule (Back to Overview + Projects switcher) */}
                 <div className="mb-2 flex flex-col items-center gap-1 rounded-[18px] border border-sf-line-strong bg-sf-control p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
                   <RailTooltip enabled label="Back to overview">
                     <a
@@ -737,19 +776,100 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <NavIcon icon={ArrowLeft} size={17} active={false} />
                     </a>
                   </RailTooltip>
-                  <RailTooltip enabled label="All projects">
-                    <a
-                      href={buildWorkspacePath(resolvedSlug, "projects")}
-                      aria-label="All projects"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigateTo("projects");
-                      }}
-                      className="group flex size-9 items-center justify-center rounded-[13px] text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                    >
-                      <NavIcon icon={Folder} size={19} active={false} />
-                    </a>
-                  </RailTooltip>
+                  <Popover open={projectSwitcherOpen} onOpenChange={setProjectSwitcherOpen}>
+                    <RailTooltip enabled={!projectSwitcherOpen} label="Switch project">
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Switch project"
+                          aria-expanded={projectSwitcherOpen}
+                          className={`group flex size-9 cursor-pointer items-center justify-center rounded-[13px] transition-colors ${
+                            projectSwitcherOpen
+                              ? "bg-sf-elevated text-foreground ring-1 ring-sf-line"
+                              : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                          }`}
+                        >
+                          <NavIcon icon={Folder} size={19} active={projectSwitcherOpen} />
+                        </button>
+                      </PopoverTrigger>
+                    </RailTooltip>
+                    <PopoverContent side="right" align="start" sideOffset={10} className="w-60 p-1.5">
+                      <div className="flex items-center justify-between px-2 py-1">
+                        <p className="text-xs font-medium text-muted-foreground">Projects</p>
+                        <span className="font-mono text-xs tabular-nums text-muted-foreground/75">
+                          {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 max-h-60 space-y-0.5 overflow-y-auto">
+                        {projectList.map((proj) => {
+                          const isCurrent = proj.slug === projectSlug;
+                          const dotTone =
+                            proj.latestDeploymentStatus === "error" ||
+                            (proj.counts?.openIncidents ?? 0) > 0
+                              ? "bg-accent"
+                              : proj.latestDeploymentStatus === "ready"
+                                ? "bg-status-ok"
+                                : "bg-muted-foreground/40";
+                          return (
+                            <button
+                              key={proj.id}
+                              type="button"
+                              onClick={() => {
+                                setProjectSwitcherOpen(false);
+                                navigateTo(`projects/${proj.slug}`);
+                              }}
+                              className={`flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] transition-colors hover:bg-sf-hover ${
+                                isCurrent
+                                  ? "bg-sf-elevated font-medium text-foreground"
+                                  : "text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`size-1.5 shrink-0 rounded-full ${dotTone}`}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">{proj.name}</span>
+                              </span>
+                              {isCurrent ? (
+                                <Check size={13} className="shrink-0 text-accent" aria-hidden />
+                              ) : (proj.counts?.deployments ?? 0) > 0 ? (
+                                <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground/75">
+                                  {proj.counts?.deployments}
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="mt-1 border-t border-sf-line pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProjectSwitcherOpen(false);
+                            setMobileOpen(false);
+                            setCreateProjectOpen(true);
+                          }}
+                          className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                        >
+                          <Add size={13} aria-hidden />
+                          <span>New project</span>
+                        </button>
+                        <a
+                          href={buildWorkspacePath(resolvedSlug, "projects")}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setProjectSwitcherOpen(false);
+                            navigateTo("projects");
+                          }}
+                          className="flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                        >
+                          <Folder size={13} aria-hidden />
+                          <span>View all projects</span>
+                        </a>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 </div>
 
                 <div className="my-1.5 h-px w-5 bg-sf-line" aria-hidden="true" />
@@ -806,36 +926,21 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div>
                 {/* Distinct Back & Project Context Capsule */}
                 <div className="mb-4 rounded-2xl border border-sf-line-strong bg-sf-control p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-                  <div className="flex items-center gap-1">
-                    <a
-                      href={buildWorkspacePath(resolvedSlug, "")}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigateTo("");
-                      }}
-                      className="group flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-xl bg-sf-elevated px-2.5 text-[13px] font-medium text-foreground ring-1 ring-sf-line transition-colors hover:bg-sf-panel"
-                    >
-                      <span className="inline-flex shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5">
-                        <NavIcon icon={ArrowLeft} size={15} active={false} />
-                      </span>
-                      <span className="truncate">Back</span>
-                    </a>
-                    <RailTooltip enabled side="bottom" label="All projects">
-                      <a
-                        href={buildWorkspacePath(resolvedSlug, "projects")}
-                        aria-label="All projects"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigateTo("projects");
-                        }}
-                        className="group flex size-8.5 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                      >
-                        <NavIcon icon={Folder} size={16} active={false} />
-                      </a>
-                    </RailTooltip>
-                  </div>
+                  <a
+                    href={buildWorkspacePath(resolvedSlug, "")}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateTo("");
+                    }}
+                    className="group flex h-8 w-full items-center gap-2 rounded-xl bg-sf-elevated px-2.5 text-[13px] font-medium text-foreground ring-1 ring-sf-line transition-colors hover:bg-sf-panel"
+                  >
+                    <span className="inline-flex shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5">
+                      <NavIcon icon={ArrowLeft} size={15} active={false} />
+                    </span>
+                    <span className="truncate">Back</span>
+                  </a>
 
-                  <div className="mt-1.5 px-2 pt-1 pb-1">
+                  <div className="mt-2 px-2 pb-1">
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate text-[13px] font-semibold tracking-[-0.015em] text-foreground">
                         {activeProject?.name ?? projectSlug}
@@ -852,6 +957,115 @@ export function AppShell({ children }: { children: ReactNode }) {
                         <span className="truncate">{activeProject.repoFullName}</span>
                       </p>
                     ) : null}
+                  </div>
+
+                  {/* Projects switcher directly beneath project name */}
+                  <div className="mt-1 border-t border-sf-line pt-1">
+                    <Popover open={isSwitcherOpen} onOpenChange={setIsSwitcherOpen}>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-expanded={isSwitcherOpen}
+                          className={`group flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2 text-xs font-medium transition-colors ${
+                            isSwitcherOpen
+                              ? "bg-sf-elevated text-foreground ring-1 ring-sf-line"
+                              : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                          }`}
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <NavIcon icon={Folder} size={15} active={isSwitcherOpen} />
+                            <span className="truncate">Projects</span>
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground/75">
+                            <span className="font-mono text-xs tabular-nums">
+                              {projectList.length}
+                            </span>
+                            <ChevronExpandY size={12} aria-hidden />
+                          </span>
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side={isMobileDrawer ? "bottom" : "right"}
+                        align="start"
+                        sideOffset={isMobileDrawer ? 6 : 10}
+                        className="w-60 p-1.5"
+                      >
+                        <div className="flex items-center justify-between px-2 py-1">
+                          <p className="text-xs font-medium text-muted-foreground">Switch project</p>
+                          <span className="font-mono text-xs tabular-nums text-muted-foreground/75">
+                            {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 max-h-60 space-y-0.5 overflow-y-auto">
+                          {projectList.map((proj) => {
+                            const isCurrent = proj.slug === projectSlug;
+                            const dotTone =
+                              proj.latestDeploymentStatus === "error" ||
+                              (proj.counts?.openIncidents ?? 0) > 0
+                                ? "bg-accent"
+                                : proj.latestDeploymentStatus === "ready"
+                                  ? "bg-status-ok"
+                                  : "bg-muted-foreground/40";
+                            return (
+                              <button
+                                key={proj.id}
+                                type="button"
+                                onClick={() => {
+                                  setIsSwitcherOpen(false);
+                                  navigateTo(`projects/${proj.slug}`);
+                                }}
+                                className={`flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] transition-colors hover:bg-sf-hover ${
+                                  isCurrent
+                                    ? "bg-sf-elevated font-medium text-foreground"
+                                    : "text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                <span className="inline-flex min-w-0 items-center gap-2">
+                                  <span
+                                    className={`size-1.5 shrink-0 rounded-full ${dotTone}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">{proj.name}</span>
+                                </span>
+                                {isCurrent ? (
+                                  <Check size={13} className="shrink-0 text-accent" aria-hidden />
+                                ) : (proj.counts?.deployments ?? 0) > 0 ? (
+                                  <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground/75">
+                                    {proj.counts?.deployments}
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="mt-1 border-t border-sf-line pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsSwitcherOpen(false);
+                              setMobileOpen(false);
+                              setCreateProjectOpen(true);
+                            }}
+                            className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                          >
+                            <Add size={13} aria-hidden />
+                            <span>New project</span>
+                          </button>
+                          <a
+                            href={buildWorkspacePath(resolvedSlug, "projects")}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              setIsSwitcherOpen(false);
+                              navigateTo("projects");
+                            }}
+                            className="flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                          >
+                            <Folder size={13} aria-hidden />
+                            <span>View all projects</span>
+                          </a>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
                   </div>
                 </div>
 
@@ -990,8 +1204,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <span className="font-mono text-xs tabular-nums text-muted-foreground/75">
                         {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
                       </span>
-                      <Popover open={projectsSortOpen} onOpenChange={setProjectsSortOpen}>
-                        <RailTooltip enabled={!projectsSortOpen} side="top" label="Sort projects">
+                      <Popover open={isSortOpen} onOpenChange={setIsSortOpen}>
+                        <RailTooltip enabled={!isSortOpen} side="top" label="Sort projects">
                           <PopoverTrigger asChild>
                             <button
                               type="button"
@@ -1002,7 +1216,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                             </button>
                           </PopoverTrigger>
                         </RailTooltip>
-                        <PopoverContent side="right" align="start" sideOffset={8} className="w-46 p-1.5">
+                        <PopoverContent
+                          side={isMobileDrawer ? "bottom" : "right"}
+                          align="start"
+                          sideOffset={8}
+                          className="w-46 p-1.5"
+                        >
                           <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
                             Sort projects
                           </p>
@@ -1094,83 +1313,89 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         </nav>
 
-        {/* Bottom utility links (workspace mode only) + rich Org-aware Profile popover */}
+        {/* Bottom utility links (Spend is project-scoped in Project Mode) + rich Org-aware Profile popover */}
         <div className={`shrink-0 border-t border-sf-line ${isNarrow ? "px-2 py-2" : "px-2.5 py-2"}`}>
-          {!isProjectView ? (
-            <>
-              {!isNarrow ? (
-                <p className="mb-1 px-2.5 text-xs font-medium text-muted-foreground/75">
-                  Usage &amp; audit
-                </p>
-              ) : null}
-              <div className={`flex flex-col gap-0.5 pb-2 ${isNarrow ? "items-center" : ""}`}>
-                {SECONDARY_NAV.map((item) => {
-                  const Icon = item.icon;
-                  const active = currentSection === item.section;
-                  return (
-                    <RailTooltip key={item.section} enabled={isNarrow} label={item.label}>
-                      <a
-                        href={buildWorkspacePath(resolvedSlug, item.section)}
-                        aria-label={isNarrow ? item.label : undefined}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigateTo(item.section);
-                        }}
-                        className={`group flex items-center rounded-xl text-[13px] transition-colors ${
-                          isNarrow ? "size-9.5 justify-center" : "h-8 gap-2.5 px-2.5"
-                        } ${
-                          active
-                            ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
-                            : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                        }`}
-                      >
-                        <NavIcon icon={Icon} size={isNarrow ? 19 : 16} active={active} />
-                        {!isNarrow ? <span className="truncate">{item.label}</span> : null}
-                      </a>
-                    </RailTooltip>
-                  );
-                })}
-
-                {(() => {
-                  const McpIcon = BOTTOM_MCP_ITEM.icon;
-                  const active = currentSection === BOTTOM_MCP_ITEM.section;
-                  return (
-                    <RailTooltip enabled={isNarrow} label={BOTTOM_MCP_ITEM.label}>
-                      <a
-                        href={buildWorkspacePath(resolvedSlug, BOTTOM_MCP_ITEM.section)}
-                        aria-label={isNarrow ? BOTTOM_MCP_ITEM.label : undefined}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigateTo(BOTTOM_MCP_ITEM.section);
-                        }}
-                        className={`group flex items-center rounded-xl text-[13px] transition-colors ${
-                          isNarrow ? "size-9.5 justify-center" : "h-8 gap-2.5 px-2.5"
-                        } ${
-                          active
-                            ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
-                            : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                        }`}
-                      >
-                        <NavIcon icon={McpIcon} size={isNarrow ? 19 : 16} active={active} />
-                        {!isNarrow ? <span className="truncate">{BOTTOM_MCP_ITEM.label}</span> : null}
-                      </a>
-                    </RailTooltip>
-                  );
-                })()}
-              </div>
-            </>
+          {!isNarrow ? (
+            <p className="mb-1 px-2.5 text-xs font-medium text-muted-foreground/75">
+              Usage &amp; audit
+            </p>
           ) : null}
+          <div className={`flex flex-col gap-0.5 pb-2 ${isNarrow ? "items-center" : ""}`}>
+            {SECONDARY_NAV.map((item) => {
+              const Icon = item.icon;
+              const isProjectSpend = isProjectView && item.section === "spend";
+              const active = isProjectSpend
+                ? activeProjectTab === "spend"
+                : currentSection === item.section;
+              const href = isProjectSpend
+                ? `${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=spend`
+                : buildWorkspacePath(resolvedSlug, item.section);
+              return (
+                <RailTooltip key={item.section} enabled={isNarrow} label={item.label}>
+                  <a
+                    href={href}
+                    aria-label={isNarrow ? item.label : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (isProjectSpend) {
+                        navigateProjectTab("spend");
+                      } else {
+                        navigateTo(item.section);
+                      }
+                    }}
+                    className={`group flex items-center rounded-xl text-[13px] transition-colors ${
+                      isNarrow ? "size-9.5 justify-center" : "h-8 gap-2.5 px-2.5"
+                    } ${
+                      active
+                        ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
+                        : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                    }`}
+                  >
+                    <NavIcon icon={Icon} size={isNarrow ? 19 : 16} active={active} />
+                    {!isNarrow ? <span className="truncate">{item.label}</span> : null}
+                  </a>
+                </RailTooltip>
+              );
+            })}
 
-          {/* Portaled Radix Popover — animated open/close, never clipped */}
+            {(() => {
+              const McpIcon = BOTTOM_MCP_ITEM.icon;
+              const active = currentSection === BOTTOM_MCP_ITEM.section;
+              return (
+                <RailTooltip enabled={isNarrow} label={BOTTOM_MCP_ITEM.label}>
+                  <a
+                    href={buildWorkspacePath(resolvedSlug, BOTTOM_MCP_ITEM.section)}
+                    aria-label={isNarrow ? BOTTOM_MCP_ITEM.label : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateTo(BOTTOM_MCP_ITEM.section);
+                    }}
+                    className={`group flex items-center rounded-xl text-[13px] transition-colors ${
+                      isNarrow ? "size-9.5 justify-center" : "h-8 gap-2.5 px-2.5"
+                    } ${
+                      active
+                        ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
+                        : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                    }`}
+                  >
+                    <NavIcon icon={McpIcon} size={isNarrow ? 19 : 16} active={active} />
+                    {!isNarrow ? <span className="truncate">{BOTTOM_MCP_ITEM.label}</span> : null}
+                  </a>
+                </RailTooltip>
+              );
+            })()}
+          </div>
+
+          {/* Portaled Radix Popover — isolated state per desktop/mobile instance */}
           <Popover
-            open={accountOpen}
+            open={isAccountOpen}
             onOpenChange={(next) => {
-              setAccountOpen(next);
-              if (!next) setAppearanceMenuOpen(false);
+              setIsAccountOpen(next);
+              if (!next) setIsAppearanceOpen(false);
             }}
           >
             <RailTooltip
-              enabled={isNarrow && !accountOpen}
+              enabled={isNarrow && !isAccountOpen}
               label={`${userDisplay} · ${planName} plan`}
             >
               <PopoverTrigger asChild>
@@ -1279,19 +1504,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span>Profile</span>
                 </button>
 
-                {/* Appearance flyout submenu opening smoothly on the right */}
+                {/* Appearance submenu — flyout on desktop, inline accordion on mobile */}
                 <div
                   className="relative"
                   onMouseEnter={() => {
+                    if (isMobileDrawer) return;
                     if (appearanceTimerRef.current) {
                       window.clearTimeout(appearanceTimerRef.current);
                       appearanceTimerRef.current = null;
                     }
-                    setAppearanceMenuOpen(true);
+                    setIsAppearanceOpen(true);
                   }}
                   onMouseLeave={() => {
+                    if (isMobileDrawer) return;
                     appearanceTimerRef.current = window.setTimeout(
-                      () => setAppearanceMenuOpen(false),
+                      () => setIsAppearanceOpen(false),
                       120,
                     );
                   }}
@@ -1299,10 +1526,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     aria-haspopup="menu"
-                    aria-expanded={appearanceMenuOpen}
-                    onClick={() => setAppearanceMenuOpen((v) => !v)}
+                    aria-expanded={isAppearanceOpen}
+                    onClick={() => setIsAppearanceOpen((v) => !v)}
                     className={`flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 text-left text-[13px] text-foreground/90 transition-colors hover:bg-sf-hover ${
-                      appearanceMenuOpen ? "bg-sf-hover" : ""
+                      isAppearanceOpen ? "bg-sf-hover" : ""
                     }`}
                   >
                     <span className="inline-flex items-center gap-3">
@@ -1317,17 +1544,33 @@ export function AppShell({ children }: { children: ReactNode }) {
                     </span>
                     <span className="inline-flex items-center gap-1 text-xs text-muted-foreground capitalize">
                       {themeMode}
-                      <ChevronRight size={13} aria-hidden />
+                      <ChevronRight
+                        size={13}
+                        className={`transition-transform duration-150 ${
+                          isMobileDrawer && isAppearanceOpen ? "rotate-90" : ""
+                        }`}
+                        aria-hidden
+                      />
                     </span>
                   </button>
 
-                  {appearanceMenuOpen ? (
-                    <div className="absolute -bottom-1 left-full z-100 pl-2.5">
+                  {isAppearanceOpen ? (
+                    <div
+                      className={
+                        isMobileDrawer
+                          ? "mt-1 pl-2"
+                          : "absolute -bottom-1 left-full z-100 pl-2.5"
+                      }
+                    >
                       <div
                         role="menu"
                         aria-label="Theme mode"
                         data-state="open"
-                        className="sf-submenu-content w-44 rounded-xl border border-sf-line-strong bg-sf-popover p-1.5 shadow-[0_20px_50px_-14px_rgba(0,0,0,0.45)]"
+                        className={
+                          isMobileDrawer
+                            ? "rounded-xl border border-sf-line bg-sf-inset/75 p-1"
+                            : "sf-submenu-content w-44 rounded-xl border border-sf-line-strong bg-sf-popover p-1.5 shadow-[0_20px_50px_-14px_rgba(0,0,0,0.45)]"
+                        }
                       >
                         {(
                           [
@@ -1346,7 +1589,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                               aria-checked={active}
                               onClick={() => {
                                 setThemeMode(opt.id);
-                                setAppearanceMenuOpen(false);
+                                setIsAppearanceOpen(false);
                               }}
                               className={`flex h-8.5 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 text-left text-[13px] transition-colors hover:bg-sf-hover ${
                                 active ? "font-medium text-foreground" : "text-foreground/85"
@@ -1371,7 +1614,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                         <button
                           type="button"
                           onClick={() => {
-                            setAppearanceMenuOpen(false);
+                            setIsAppearanceOpen(false);
                             openSettings("appearance");
                           }}
                           className="flex h-8 w-full cursor-pointer items-center rounded-lg px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
@@ -1446,20 +1689,29 @@ export function AppShell({ children }: { children: ReactNode }) {
           {renderSidebar(false)}
         </aside>
 
-        {/* Mobile drawer */}
-        {mobileOpen ? (
+        {/* Animated mobile slide-over drawer */}
+        <div
+          aria-hidden={!mobileOpen}
+          className={`fixed inset-0 z-40 flex lg:hidden transition-[visibility] duration-300 ${
+            mobileOpen ? "visible pointer-events-auto" : "invisible pointer-events-none"
+          }`}
+        >
           <div
-            className="fixed inset-0 z-40 flex bg-black/70 lg:hidden"
             onClick={() => setMobileOpen(false)}
+            className={`fixed inset-0 bg-black/65 backdrop-blur-xs transition-opacity duration-300 ease-sf motion-reduce:transition-none ${
+              mobileOpen ? "opacity-100" : "opacity-0"
+            }`}
+          />
+          <aside
+            aria-label="Mobile navigation"
+            className={`relative z-10 h-dvh w-72 max-w-[85vw] border-r border-sf-line-strong bg-background shadow-[20px_0_50px_-15px_rgba(0,0,0,0.65)] transition-transform duration-300 ease-sf will-change-transform motion-reduce:transition-none ${
+              mobileOpen ? "translate-x-0" : "-translate-x-full"
+            }`}
+            onClick={(e) => e.stopPropagation()}
           >
-            <div
-              className="h-dvh w-68 border-r border-white/8"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {renderSidebar(true)}
-            </div>
-          </div>
-        ) : null}
+            {renderSidebar(true)}
+          </aside>
+        </div>
 
         {/* Fixed inset rounded main workspace container */}
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:p-2 lg:pl-0">

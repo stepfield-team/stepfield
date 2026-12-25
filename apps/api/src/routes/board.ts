@@ -564,6 +564,76 @@ export function createBoardRouter(api: ApiServices) {
     },
   );
 
+  router.patch(
+    "/:projectId/board/edges/:edgeId",
+    requireOrgAuth(api, { project: ["update"] }),
+    async (c) => {
+      const actor = c.get("actor");
+      const requestId = c.get("requestId");
+      const proj = await resolveProject(api, actor.organizationId, c.req.param("projectId"));
+      if (!proj) {
+        return c.json(
+          { error: { code: "not_found", message: "Project not found.", requestId } },
+          404,
+        );
+      }
+
+      const edgeId = c.req.param("edgeId");
+      const [existing] = await api.db
+        .select()
+        .from(serviceEdges)
+        .where(
+          and(
+            eq(serviceEdges.id, edgeId),
+            eq(serviceEdges.organizationId, actor.organizationId),
+            eq(serviceEdges.projectId, proj.id),
+          ),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return c.json(
+          { error: { code: "not_found", message: "Connection edge not found.", requestId } },
+          404,
+        );
+      }
+
+      const body = (await c.req.json().catch(() => null)) as {
+        edgeKind?: string;
+        reverse?: boolean;
+      } | null;
+
+      const allowedKinds = new Set(["deploys", "connects", "dns_route", "observes"]);
+      const nextKind =
+        body?.edgeKind && allowedKinds.has(body.edgeKind)
+          ? body.edgeKind
+          : existing.edgeKind;
+      const nextSource = body?.reverse ? existing.targetServiceId : existing.sourceServiceId;
+      const nextTarget = body?.reverse ? existing.sourceServiceId : existing.targetServiceId;
+
+      await api.db
+        .update(serviceEdges)
+        .set({
+          edgeKind: nextKind,
+          sourceServiceId: nextSource,
+          targetServiceId: nextTarget,
+        })
+        .where(eq(serviceEdges.id, existing.id));
+
+      api.events.publish(
+        makeStreamEvent(actor.organizationId, "topology.updated", { projectId: proj.id }),
+      );
+
+      return c.json({
+        ok: true,
+        id: existing.id,
+        edgeKind: nextKind,
+        sourceServiceId: nextSource,
+        targetServiceId: nextTarget,
+      });
+    },
+  );
+
   router.delete(
     "/:projectId/board/edges/:edgeId",
     requireOrgAuth(api, { project: ["update"] }),

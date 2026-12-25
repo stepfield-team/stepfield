@@ -5,6 +5,10 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import "./globals.css";
 
+const GTM_INIT_SCRIPT = `window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());`;
+
 const INTRO_BOOT_SCRIPT = `(function(){try{var r=document.documentElement;if(!sessionStorage.getItem("sf_intro_seen")&&!window.matchMedia("(prefers-reduced-motion: reduce)").matches){r.dataset.intro="active";setTimeout(function(){if(r.dataset.intro==="active"){try{sessionStorage.setItem("sf_intro_seen","1");}catch(e){}r.dataset.intro="exiting";setTimeout(function(){delete r.dataset.intro;},680);}},2600);}}catch(e){}})();`;
 
 const schibsted = Schibsted_Grotesk({
@@ -54,6 +58,8 @@ export default function RootLayout({
       className={`${schibsted.variable} ${jetbrainsMono.variable}`}
     >
       <head>
+        <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-KNS6WQLG" />
+        <script dangerouslySetInnerHTML={{ __html: GTM_INIT_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: INTRO_BOOT_SCRIPT }} />
       </head>
       <body
