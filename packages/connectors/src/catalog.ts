@@ -136,7 +136,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authKind: "token",
     leastPrivilegeScopes: ["runs:read", "events:read"],
     tokenLabel: "Inngest read-only API key",
-    tokenHint: "API key (`sk-inn-api-...`) or signing key (`signkey-...`).",
+    tokenHint: "API key (`inngest_api_...` / `sk-inn-api-...`) or signing key (`signkey-...`).",
     note: "Durable function runs, failures, and queue backlog analytics.",
   },
   {

@@ -446,6 +446,60 @@ function mapJobStatus(raw: string | undefined): SyncedDeployment["status"] {
 export function createInngestConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
+  function inngestHeaders(token: string, envName?: string): Record<string, string> {
+    const base = bearerHeaders(token);
+    return envName ? { ...base, "X-Inngest-Env": envName } : base;
+  }
+
+  async function resolveEnvName(creds: ConnectorCredentials): Promise<string | undefined> {
+    const explicit = creds.projectRef?.trim() || creds.orgSlug?.trim();
+    if (explicit) return explicit;
+    try {
+      const res = await providerFetch(fetchImpl, `${INNGEST_API}/envs`, {
+        headers: bearerHeaders(creds.token),
+      });
+      if (!res.ok) return undefined;
+      const payload = (await res.json()) as {
+        data?: Array<{
+          id?: string;
+          name?: string;
+          type?: string;
+          isArchived?: boolean;
+        }>;
+      };
+      const envs = (Array.isArray(payload.data) ? payload.data : []).filter(
+        (env) => !env.isArchived && typeof env.name === "string" && env.name.trim().length > 0,
+      );
+      if (envs.length === 0) return undefined;
+      const prod = envs.find(
+        (env) =>
+          env.type?.toUpperCase() === "PRODUCTION" ||
+          env.name?.toLowerCase() === "production",
+      );
+      return (prod ?? envs[0])?.name?.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function fetchInngestEnvEndpoint(
+    creds: ConnectorCredentials,
+    path: string,
+    resolvedEnv?: string,
+  ): Promise<{ res: Response; envName: string | undefined }> {
+    const envName = resolvedEnv ?? (await resolveEnvName(creds));
+    let res = await providerFetch(fetchImpl, `${INNGEST_API}${path}`, {
+      headers: inngestHeaders(creds.token, envName),
+    });
+    if (!res.ok && res.status === 400 && !envName) {
+      res = await providerFetch(fetchImpl, `${INNGEST_API}${path}`, {
+        headers: inngestHeaders(creds.token, "production"),
+      });
+      return { res, envName: "production" };
+    }
+    return { res, envName };
+  }
+
   return {
     provider: "inngest",
     fetchImpl,
@@ -455,48 +509,105 @@ export function createInngestConnector(
     },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
-      const res = await providerFetch(fetchImpl, `${INNGEST_API}/apps`, {
-        headers: bearerHeaders(creds.token),
-      });
+      const { res } = await fetchInngestEnvEndpoint(creds, "/apps");
       if (!res.ok) {
-        return { ok: false, message: `Inngest API v2 returned ${res.status}` };
+        let detail = "";
+        try {
+          const errBody = (await res.json()) as {
+            errors?: Array<{ message?: string }>;
+            error?: string;
+          };
+          const msg = errBody.errors?.[0]?.message ?? errBody.error;
+          if (msg) detail = `: ${msg}`;
+        } catch {
+          // Non-JSON error response.
+        }
+        return { ok: false, message: `Inngest API v2 returned ${res.status}${detail}` };
       }
       const payload = (await res.json()) as {
         data?: Array<{ id?: string; name?: string }>;
       };
-      const apps = [...(payload.data ?? [])].sort((a, b) =>
+      const apps = [...(Array.isArray(payload.data) ? payload.data : [])].sort((a, b) =>
         (a.id ?? "").localeCompare(b.id ?? ""),
       );
+
+      let externalAccountId = apps[0]?.id ?? undefined;
+      let accountLabel = `${apps.length} app${apps.length === 1 ? "" : "s"}`;
+
+      try {
+        const acctRes = await providerFetch(fetchImpl, `${INNGEST_API}/account`, {
+          headers: bearerHeaders(creds.token),
+        });
+        if (acctRes.ok) {
+          const acctPayload = (await acctRes.json()) as {
+            data?: { id?: string; name?: string; email?: string };
+          };
+          const acct =
+            acctPayload.data && !Array.isArray(acctPayload.data)
+              ? acctPayload.data
+              : undefined;
+          if (acct?.id?.trim()) {
+            externalAccountId = acct.id.trim();
+          }
+          const acctName = acct?.name?.trim() || acct?.email?.trim();
+          if (acctName) {
+            accountLabel = acctName;
+          }
+        }
+      } catch {
+        // Non-fatal: environment-scoped keys may not have /v2/account access.
+      }
+
       return {
         ok: true,
-        externalAccountId: apps[0]?.id ?? undefined,
-        accountLabel: `${apps.length} app${apps.length === 1 ? "" : "s"}`,
+        externalAccountId,
+        accountLabel,
       };
     },
 
     async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {
-      const res = await providerFetch(fetchImpl, `${INNGEST_API}/apps`, {
-        headers: bearerHeaders(creds.token),
-      });
+      const { res, envName } = await fetchInngestEnvEndpoint(creds, "/apps?limit=100");
       if (!res.ok) throw new Error(`Inngest listResources failed (${res.status})`);
       const payload = (await res.json()) as {
         data?: Array<{
           id: string;
           name: string;
           url?: string;
+          isArchived?: boolean;
           is_archived?: boolean;
           sdk_language?: string;
+          functionCount?: number;
+          method?: string;
+          latestSync?: {
+            url?: string;
+            sdkLanguage?: string;
+            sdkVersion?: string;
+            framework?: string;
+            status?: string;
+            syncedAt?: string;
+          };
         }>;
       };
-      return (payload.data ?? []).map((app) => ({
-        externalId: app.id,
-        name: app.name,
-        kind: "queue",
-        url: app.url ?? null,
-        region: null,
-        status: app.is_archived ? "unknown" : "healthy",
-        metadata: { sdkLanguage: app.sdk_language ?? null },
-      }));
+      return (Array.isArray(payload.data) ? payload.data : []).map((app) => {
+        const archived = app.isArchived ?? app.is_archived ?? false;
+        const syncStatus = app.latestSync?.status?.toLowerCase();
+        return {
+          externalId: app.id,
+          name: app.name,
+          kind: "queue",
+          url: app.latestSync?.url ?? app.url ?? null,
+          region: envName ?? null,
+          status: archived ? "unknown" : syncStatus === "error" ? "degraded" : "healthy",
+          metadata: {
+            sdkLanguage: app.latestSync?.sdkLanguage ?? app.sdk_language ?? null,
+            sdkVersion: app.latestSync?.sdkVersion ?? null,
+            framework: app.latestSync?.framework ?? null,
+            functionCount: app.functionCount ?? null,
+            method: app.method ?? null,
+            environment: envName ?? "production",
+          },
+        };
+      });
     },
 
     async listDeployments(
@@ -504,34 +615,59 @@ export function createInngestConnector(
       options,
     ): Promise<SyncedDeployment[]> {
       const limit = Math.min(options?.limit ?? 20, 50);
-      const res = await providerFetch(fetchImpl, `${INNGEST_API}/runs?limit=${limit}`, {
-        headers: bearerHeaders(creds.token),
-      });
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (options?.resourceId) {
+        params.set("appId", options.resourceId);
+      }
+      const { res, envName } = await fetchInngestEnvEndpoint(
+        creds,
+        `/runs?${params.toString()}`,
+      );
       if (!res.ok) return [];
       const payload = (await res.json()) as {
         data?: Array<{
-          run_id?: string;
           id?: string;
+          run_id?: string;
+          app?: { id?: string };
+          function?: {
+            id?: string;
+            name?: string;
+            slug?: string;
+            app?: { id?: string };
+          };
           function_id?: string;
           status?: string;
+          queuedAt?: string;
+          startedAt?: string;
+          endedAt?: string;
+          durationMs?: string | number;
           run_started_at?: string;
           ended_at?: string;
         }>;
       };
-      return (payload.data ?? []).map((run) => ({
-        externalDeploymentId: run.run_id ?? run.id ?? "run",
-        serviceExternalId: run.function_id,
-        commitSha: null,
-        commitMessage: run.function_id ? `Run ${run.function_id}` : "Inngest run",
-        branch: null,
-        environment: "production",
-        status: mapJobStatus(run.status),
-        url: null,
-        preview: false,
-        startedAt: safeIsoDate(run.run_started_at),
-        finishedAt: run.ended_at ? safeIsoDate(run.ended_at) : null,
-        metadata: { rawStatus: run.status ?? null },
-      }));
+      return (Array.isArray(payload.data) ? payload.data : []).map((run) => {
+        const fnLabel = run.function?.name ?? run.function?.slug ?? run.function?.id ?? run.function_id;
+        const finishedRaw = run.endedAt ?? run.ended_at;
+        return {
+          externalDeploymentId: run.id ?? run.run_id ?? "run",
+          serviceExternalId:
+            run.app?.id ?? run.function?.app?.id ?? run.function?.id ?? run.function_id,
+          commitSha: null,
+          commitMessage: fnLabel ? `Run ${fnLabel}` : "Inngest run",
+          branch: null,
+          environment: envName ?? "production",
+          status: mapJobStatus(run.status),
+          url: null,
+          preview: false,
+          startedAt: safeIsoDate(run.startedAt ?? run.queuedAt ?? run.run_started_at),
+          finishedAt: finishedRaw ? safeIsoDate(finishedRaw) : null,
+          metadata: {
+            rawStatus: run.status ?? null,
+            functionId: run.function?.id ?? run.function_id ?? null,
+            durationMs: run.durationMs ?? null,
+          },
+        };
+      });
     },
 
     async tailLogs() {

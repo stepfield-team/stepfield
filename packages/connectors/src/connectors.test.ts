@@ -630,6 +630,117 @@ describe("canonical externalAccountId uniqueness hygiene", () => {
     assert.equal(res.externalAccountId, undefined);
   });
 
+  it("resolves Inngest v2 environment via /v2/envs and passes X-Inngest-Env to /v2/apps and /v2/runs", async () => {
+    const seenHeaders: Array<{ url: string; envHeader: string | null }> = [];
+    const inngest = getConnector("inngest", async (url, init) => {
+      const target = String(url);
+      const headers = new Headers(init?.headers);
+      const envHeader = headers.get("X-Inngest-Env");
+      seenHeaders.push({ url: target, envHeader });
+
+      if (target.endsWith("/v2/envs")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "branch-1", name: "branch", type: "BRANCH" },
+              { id: "prod-1", name: "production" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/v2/account")) {
+        return new Response(
+          JSON.stringify({
+            data: { id: "acct_123", name: "Acme", email: "ops@acme.dev" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/v2/apps")) {
+        if (!envHeader) {
+          return new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  code: "missing_field",
+                  message: "Environment required: use the X-Inngest-Env header.",
+                },
+              ],
+            }),
+            { status: 400 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "my-app",
+                name: "my-app",
+                functionCount: 4,
+                method: "SERVE",
+                latestSync: {
+                  url: "https://example.com/api/inngest",
+                  sdkLanguage: "js",
+                  sdkVersion: "3.48.0",
+                  framework: "nextjs",
+                  status: "success",
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/v2/runs")) {
+        if (!envHeader) return new Response("missing env", { status: 400 });
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "run_01",
+                app: { id: "my-app" },
+                function: { id: "fn_1", name: "sync-billing", slug: "sync-billing" },
+                status: "COMPLETED",
+                startedAt: "2026-12-25T10:00:00Z",
+                endedAt: "2026-12-25T10:00:05Z",
+                durationMs: "5000",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const verify = await inngest.verify({ token: "inngest_api_test" });
+    assert.equal(verify.ok, true);
+    assert.equal(verify.externalAccountId, "acct_123");
+    assert.equal(verify.accountLabel, "Acme");
+
+    const resources = await inngest.listResources({ token: "inngest_api_test" });
+    assert.equal(resources.length, 1);
+    assert.equal(resources[0]?.externalId, "my-app");
+    assert.equal(resources[0]?.url, "https://example.com/api/inngest");
+    assert.equal(resources[0]?.status, "healthy");
+    assert.equal(resources[0]?.metadata.sdkLanguage, "js");
+
+    const runs = await inngest.listDeployments({ token: "inngest_api_test" }, { resourceId: "my-app" });
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0]?.externalDeploymentId, "run_01");
+    assert.equal(runs[0]?.serviceExternalId, "my-app");
+    assert.equal(runs[0]?.status, "ready");
+    assert.equal(runs[0]?.commitMessage, "Run sync-billing");
+
+    assert.ok(
+      seenHeaders.some((h) => h.url.includes("/v2/apps") && h.envHeader === "production"),
+    );
+    assert.ok(
+      seenHeaders.some((h) => h.url.includes("/v2/runs") && h.envHeader === "production"),
+    );
+  });
+
   it("never emits generic placeholder IDs when providers return empty resource lists", async () => {
     const emptyFetch = async () =>
       new Response(JSON.stringify({ data: [], projects: [], results: [], accountSummaries: [] }), {

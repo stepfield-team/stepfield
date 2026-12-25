@@ -329,10 +329,10 @@ export const CONNECT_MANIFESTS: readonly ConnectManifest[] = [
     note: "Durable function runs, retries, and queue backlog visibility.",
     tokenForm: {
       title: "Use an Inngest read-only API or signing key",
-      description: "Provide an environment-scoped API key (sk-inn-api-...) or signing key (signkey-...).",
+      description: "Provide an Inngest API key (inngest_api_... or sk-inn-api-...) or environment signing key (signkey-...).",
       tokenLabel: "Inngest API or signing key",
-      tokenPlaceholder: "sk-inn-api-... or signkey-...",
-      tokenHint: "API keys target v2 endpoints; signing keys work on both v1 and v2.",
+      tokenPlaceholder: "inngest_api_... or signkey-...",
+      tokenHint: "Stepfield automatically discovers your production environment via the Inngest v2 API.",
       guideTitle: "How to find your Inngest key",
       portalLabel: "Inngest API Keys",
       portalUrl: "https://app.inngest.com/settings/api-keys",
