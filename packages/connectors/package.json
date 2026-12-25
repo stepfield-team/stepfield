@@ -11,6 +11,7 @@
     "./http": "./src/http.ts",
     "./oauth": "./src/oauth.ts",
     "./github": "./src/github.ts",
+    "./repo-detector": "./src/repo-detector.ts",
     "./vercel": "./src/vercel.ts",
     "./cloudflare-dns": "./src/cloudflare-dns.ts"
   },

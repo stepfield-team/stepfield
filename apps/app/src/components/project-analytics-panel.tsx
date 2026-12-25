@@ -1,5 +1,5 @@
 import type { AnalyticsRange, Service } from "@stepfield/contracts";
-import { Button, Card } from "@stepfield/ui";
+import { Button, Card, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -53,6 +53,14 @@ export function ProjectAnalyticsPanel({
     mutationFn: () => api.refreshAnalytics(range, projectId, orgId),
     onSuccess: (res) => {
       queryClient.setQueryData(["analytics", orgId, projectId, range], res.summary);
+      toast.success(`${projectName} analytics synced`, {
+        description: `Refreshed metrics for the last ${range}.`,
+      });
+    },
+    onError: (err) => {
+      toast.error("Could not refresh analytics", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     },
   });
 

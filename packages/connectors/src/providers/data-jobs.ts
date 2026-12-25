@@ -49,6 +49,7 @@ export function createSupabaseConnector(
       canProvision: true,
       canDeploy: false,
       canSyncEnv: false,
+      canDestroy: true,
       canRollback: false,
       canFetchAnalytics: false,
       canFetchSpend: false,
@@ -69,20 +70,25 @@ export function createSupabaseConnector(
       const first = projects[0];
       let externalAccountId = first?.organization_id ?? first?.id;
       let label = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
-      if (!externalAccountId) {
-        try {
-          const orgRes = await providerFetch(fetchImpl, `${SUPABASE_API}/organizations`, {
-            headers: bearerHeaders(creds.token),
-          });
-          if (orgRes.ok) {
-            const orgs = (await orgRes.json()) as Array<{ id?: string; slug?: string; name?: string }>;
-            const firstOrg = orgs[0];
-            externalAccountId = firstOrg?.id ?? firstOrg?.slug;
-            if (firstOrg?.name) label = firstOrg.name;
+      try {
+        const orgRes = await providerFetch(fetchImpl, `${SUPABASE_API}/organizations`, {
+          headers: bearerHeaders(creds.token),
+        });
+        if (orgRes.ok) {
+          const orgs = (await orgRes.json()) as Array<{ id?: string; slug?: string; name?: string }>;
+          const matchedOrg =
+            (first?.organization_id
+              ? orgs.find((o) => o.id === first.organization_id || o.slug === first.organization_id)
+              : undefined) ?? orgs[0];
+          if (!externalAccountId) {
+            externalAccountId = matchedOrg?.id ?? matchedOrg?.slug;
           }
-        } catch {
-          // Leave undefined rather than emitting a shared placeholder ID.
+          if (matchedOrg?.name?.trim()) {
+            label = matchedOrg.name.trim();
+          }
         }
+      } catch {
+        // Non-fatal: keep project count label if /organizations scope isn't granted.
       }
       return {
         ok: true,
@@ -221,6 +227,27 @@ export function createSupabaseConnector(
     async execute(_creds, action) {
       return executeStub("Supabase", action);
     },
+    async destroy(creds, externalId) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, summary: "Removed draft Supabase database." };
+      }
+      const res = await providerFetch(
+        fetchImpl,
+        `${SUPABASE_API}/projects/${encodeURIComponent(externalId)}`,
+        {
+          method: "DELETE",
+          headers: bearerHeaders(creds.token),
+        },
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Supabase project deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, summary: `Deleted Supabase project ${externalId}.` };
+    },
     verifyWebhook() {
       return false;
     },
@@ -244,6 +271,7 @@ export function createNeonConnector(
       canProvision: true,
       canDeploy: false,
       canSyncEnv: false,
+      canDestroy: true,
       canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: true,
@@ -264,19 +292,23 @@ export function createNeonConnector(
       let label = first?.name
         ? `${first.name} (+${Math.max(0, (data.projects?.length ?? 1) - 1)})`
         : "Neon workspace";
-      if (!externalAccountId) {
-        try {
-          const meRes = await providerFetch(fetchImpl, `${NEON_API}/users/me`, {
-            headers: bearerHeaders(creds.token),
-          });
-          if (meRes.ok) {
-            const me = (await meRes.json()) as { id?: string; name?: string; email?: string };
-            externalAccountId = me.id;
-            label = me.name ?? me.email ?? label;
-          }
-        } catch {
-          // Leave undefined rather than emitting a shared placeholder ID.
+      try {
+        const meRes = await providerFetch(fetchImpl, `${NEON_API}/users/me`, {
+          headers: bearerHeaders(creds.token),
+        });
+        if (meRes.ok) {
+          const me = (await meRes.json()) as {
+            id?: string;
+            name?: string;
+            email?: string;
+            login?: string;
+          };
+          if (!externalAccountId && me.id) externalAccountId = me.id;
+          const fullName = me.name?.trim() || me.login?.trim() || me.email?.trim();
+          if (fullName) label = fullName;
         }
+      } catch {
+        // Non-fatal: fall back to project name label.
       }
       return {
         ok: true,
@@ -449,6 +481,27 @@ export function createNeonConnector(
     async execute(_creds, action) {
       return executeStub("Neon", action);
     },
+    async destroy(creds, externalId) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, summary: "Removed draft Neon database." };
+      }
+      const res = await providerFetch(
+        fetchImpl,
+        neonUrl(`/projects/${encodeURIComponent(externalId)}`, creds),
+        {
+          method: "DELETE",
+          headers: bearerHeaders(creds.token),
+        },
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Neon project deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, summary: `Deleted Neon Postgres project ${externalId}.` };
+    },
     verifyWebhook() {
       return false;
     },
@@ -465,6 +518,7 @@ export function createUpstashConnector(
       canProvision: true,
       canDeploy: false,
       canSyncEnv: false,
+      canDestroy: true,
       canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: true,
@@ -648,6 +702,33 @@ export function createUpstashConnector(
 
     async execute(_creds, action) {
       return executeStub("Upstash", action);
+    },
+    async destroy(creds, externalId) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, summary: "Removed draft Upstash Redis database." };
+      }
+      if (!creds.email?.trim()) {
+        return {
+          ok: false,
+          summary: "Upstash deletion requires your Upstash account email alongside the API key.",
+        };
+      }
+      const res = await providerFetch(
+        fetchImpl,
+        `${UPSTASH_API}/redis/database/${encodeURIComponent(externalId)}`,
+        {
+          method: "DELETE",
+          headers: basicAuthHeaders(creds.email.trim(), creds.token),
+        },
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Upstash Redis deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, summary: `Deleted Upstash Redis database ${externalId}.` };
     },
     verifyWebhook() {
       return false;

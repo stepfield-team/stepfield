@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import {
   computeTopologicalStages,
   hasDeployProfileScopes,
+  resolveAutoWireEdge,
+  resolveDeployStepAction,
 } from "./stack-deployer";
 
 describe("stack-deployer DAG topological planner", () => {
@@ -55,5 +57,81 @@ describe("stack-deployer DAG topological planner", () => {
     assert.equal(hasDeployProfileScopes(["profile:monitor", "projects:read"]), false);
     assert.equal(hasDeployProfileScopes(["profile:deploy", "projects:read"]), true);
     assert.equal(hasDeployProfileScopes(["dns.write"]), true);
+  });
+
+  it("retries failed unprovisioned draft services as provision instead of deploy", () => {
+    assert.equal(
+      resolveDeployStepAction({
+        kind: "frontend",
+        provisionState: "failed",
+        externalId: "draft:27dc7262-1983-4193-a0f8-2f9a08990352",
+      }),
+      "provision",
+    );
+    assert.equal(
+      resolveDeployStepAction({
+        kind: "frontend",
+        provisionState: "failed",
+        externalId: "prj_live_123",
+      }),
+      "deploy",
+    );
+    assert.equal(
+      resolveDeployStepAction({
+        kind: "dns",
+        provisionState: "failed",
+        externalId: "draft:dns-1",
+      }),
+      "dns_record",
+    );
+  });
+
+  it("auto-wires DATABASE_URL and REDIS_URL identically whether dragging Hosting -> DB or DB -> Hosting", () => {
+    const apiSvc = { id: "api-1", name: "stepfield-api", provider: "railway", kind: "api" };
+    const neonDb = { id: "db-1", name: "stepfield-postgres", provider: "neon", kind: "database" };
+    const rwPg = {
+      id: "rw-pg",
+      name: "vibrant-perception / Postgres",
+      provider: "railway",
+      kind: "api",
+    };
+    const viteWeb = {
+      id: "web-1",
+      name: "dashboard",
+      provider: "vercel",
+      kind: "frontend",
+      config: { framework: "vite" },
+    };
+
+    // Dragging Hosting -> DB automatically normalizes to DB -> Hosting with DATABASE_URL
+    const hostingToDb = resolveAutoWireEdge(apiSvc, neonDb);
+    assert.equal(hostingToDb.source.id, neonDb.id);
+    assert.equal(hostingToDb.target.id, apiSvc.id);
+    assert.equal(hostingToDb.edgeKind, "env_wire");
+    assert.deepEqual(hostingToDb.envMappings, [
+      { targetKey: "DATABASE_URL", sourceOutput: "DATABASE_URL" },
+    ]);
+
+    // Dragging DB -> Hosting gives the exact same result
+    const dbToHosting = resolveAutoWireEdge(neonDb, apiSvc);
+    assert.equal(dbToHosting.source.id, neonDb.id);
+    assert.equal(dbToHosting.target.id, apiSvc.id);
+    assert.deepEqual(dbToHosting.envMappings, hostingToDb.envMappings);
+
+    // Linked Railway Postgres (imported with kind "api") is still recognized as a database
+    const hostingToRwPg = resolveAutoWireEdge(apiSvc, rwPg);
+    assert.equal(hostingToRwPg.source.id, rwPg.id);
+    assert.equal(hostingToRwPg.target.id, apiSvc.id);
+    assert.deepEqual(hostingToRwPg.envMappings, [
+      { targetKey: "DATABASE_URL", sourceOutput: "DATABASE_URL" },
+    ]);
+
+    // Frontend -> API auto-wires VITE_API_URL for Vite frontends
+    const frontToApi = resolveAutoWireEdge(viteWeb, apiSvc);
+    assert.equal(frontToApi.source.id, apiSvc.id);
+    assert.equal(frontToApi.target.id, viteWeb.id);
+    assert.deepEqual(frontToApi.envMappings, [
+      { targetKey: "VITE_API_URL", sourceOutput: "PUBLIC_URL" },
+    ]);
   });
 });

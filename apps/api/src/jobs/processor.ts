@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
-import { getConnector, type SyncedDeployment } from "@stepfield/connectors";
+import {
+  getConnector,
+  getProviderCatalogEntry,
+  type SyncedDeployment,
+} from "@stepfield/connectors";
 import type { ProviderId, SyncConnectionResult } from "@stepfield/contracts";
 import {
   analyticsSnapshots,
@@ -134,6 +138,48 @@ async function upsertScopedDeployment(
  *  - Job runners (Inngest / Trigger.dev): records run health metrics in analytics_snapshots
  *    instead of polluting the deployments table.
  */
+const RAW_ID_DISPLAY_NAME_RE =
+  /(?:team:[a-z0-9_-]+|\bteam_[a-z0-9]{6,}\b|\bTeam\s+\d+\b|\(OAuth\)|\(scoped(?:\s+key|\s+token)?\))/i;
+
+function formatCleanDisplayName(provider: ProviderId, accountLabel: string): string {
+  const providerName = getProviderCatalogEntry(provider)?.name ?? provider;
+  const trimmed = accountLabel.trim();
+  if (!trimmed) return providerName;
+  if (trimmed.toLowerCase().startsWith(providerName.toLowerCase())) return trimmed;
+  return `${providerName} (${trimmed})`;
+}
+
+const labelRefreshAttemptedAt = new Map<string, number>();
+
+export async function refreshLegacyDisplayNameIfNeeded(
+  api: ApiServices,
+  conn: typeof providerConnections.$inferSelect,
+  creds?: Awaited<ReturnType<typeof getFreshCredentials>>,
+): Promise<string | null> {
+  if (!RAW_ID_DISPLAY_NAME_RE.test(conn.displayName)) return null;
+  const lastTry = labelRefreshAttemptedAt.get(conn.id) ?? 0;
+  if (!creds && Date.now() - lastTry < 5 * 60_000) return null;
+  labelRefreshAttemptedAt.set(conn.id, Date.now());
+  const connector = getConnector(conn.provider as ProviderId);
+  if (!connector) return null;
+  try {
+    const resolvedCreds = creds ?? (await getFreshCredentials(api, conn));
+    const verify = await connector.verify(resolvedCreds);
+    if (!verify.ok || !verify.accountLabel) return null;
+    const nextName = formatCleanDisplayName(conn.provider as ProviderId, verify.accountLabel);
+    if (nextName !== conn.displayName && !RAW_ID_DISPLAY_NAME_RE.test(nextName)) {
+      await api.db
+        .update(providerConnections)
+        .set({ displayName: nextName, updatedAt: new Date() })
+        .where(eq(providerConnections.id, conn.id));
+      return nextName;
+    }
+  } catch {
+    // Non-fatal: keep existing label if verify fails.
+  }
+  return null;
+}
+
 export async function syncConnection(
   api: ApiServices,
   organizationId: string,
@@ -169,11 +215,13 @@ export async function syncConnection(
 
   try {
     const creds = await getFreshCredentials(api, conn);
+    await refreshLegacyDisplayNameIfNeeded(api, conn, creds);
     const orgProjects = await api.db
       .select({
         id: projects.id,
         repoFullName: projects.repoFullName,
         defaultBranch: projects.defaultBranch,
+        repositories: projects.repositories,
       })
       .from(projects)
       .where(
@@ -182,9 +230,20 @@ export async function syncConnection(
 
     const projectByRepo = new Map<string, { id: string; repoFullName: string }>();
     for (const p of orgProjects) {
-      const normalized = normalizeRepo(p.repoFullName);
-      if (normalized) {
-        projectByRepo.set(normalized, { id: p.id, repoFullName: p.repoFullName!.trim() });
+      const repoEntries =
+        Array.isArray(p.repositories) && p.repositories.length > 0
+          ? p.repositories
+          : p.repoFullName
+            ? [{ repoFullName: p.repoFullName, defaultBranch: p.defaultBranch ?? "main" }]
+            : [];
+      for (const entry of repoEntries) {
+        const normalized = normalizeRepo(entry.repoFullName);
+        if (normalized) {
+          projectByRepo.set(normalized, {
+            id: p.id,
+            repoFullName: entry.repoFullName.trim(),
+          });
+        }
       }
     }
 

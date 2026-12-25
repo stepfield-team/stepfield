@@ -1,4 +1,4 @@
-import { Badge, Button } from "@stepfield/ui";
+import { Badge, Button, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -33,7 +33,6 @@ export function DeploymentsPage() {
   const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<DepStatusFilter>("all");
-  const [notice, setNotice] = useState("");
 
   const deps = useQuery({
     queryKey: ["deployments", orgId, projectId, originFilter],
@@ -99,8 +98,15 @@ export function DeploymentsPage() {
         orgId,
       ),
     onSuccess: (created) => {
-      setNotice(`Queued rollback proposal ${created.id.slice(0, 8)} for human approval.`);
+      toast.success("Rollback proposal queued", {
+        description: `Proposal ${created.id.slice(0, 8)} is waiting for human sign-off in Approvals.`,
+      });
       void queryClient.invalidateQueries({ queryKey: ["approvals"] });
+    },
+    onError: (err) => {
+      toast.error("Could not queue rollback", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     },
   });
 
@@ -211,12 +217,6 @@ export function DeploymentsPage() {
         deployments triggered from your Project Infra Boards—never cluttered with
         unrelated repos in your accounts.
       </p>
-
-      {notice ? (
-        <div className="rounded-xl border border-status-ok/30 bg-status-ok/10 px-3.5 py-2.5 text-xs text-status-ok">
-          {notice}
-        </div>
-      ) : null}
 
       {deps.isLoading ? (
         <DataTableSkeleton rows={7} cols={8} />

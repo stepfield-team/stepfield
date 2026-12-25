@@ -16,6 +16,37 @@ import { syncOrgProjectConnections } from "../jobs/processor";
 import { getOrgPlanContext } from "../lib/billing";
 import { requireOrgAuth } from "../middleware/auth";
 
+export function normalizeProjectRepositories(
+  rawList: ReadonlyArray<{ repoFullName: string; defaultBranch?: string | null }> | null | undefined,
+  fallbackRepo?: string | null,
+  fallbackBranch?: string | null,
+): Array<{ repoFullName: string; defaultBranch: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ repoFullName: string; defaultBranch: string }> = [];
+
+  for (const item of rawList ?? []) {
+    const clean = item.repoFullName?.trim();
+    if (!clean || !clean.includes("/")) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      repoFullName: clean,
+      defaultBranch: item.defaultBranch?.trim() || "main",
+    });
+  }
+
+  const fb = fallbackRepo?.trim();
+  if (out.length === 0 && fb && fb.includes("/")) {
+    out.push({
+      repoFullName: fb,
+      defaultBranch: fallbackBranch?.trim() || "main",
+    });
+  }
+
+  return out;
+}
+
 function serializeProject(
   row: typeof projects.$inferSelect,
   stats?: {
@@ -26,6 +57,11 @@ function serializeProject(
     latestDeploymentAt: string | null;
   },
 ) {
+  const repositories = normalizeProjectRepositories(
+    row.repositories,
+    row.repoFullName,
+    row.defaultBranch,
+  );
   return {
     id: row.id,
     organizationId: row.organizationId,
@@ -33,8 +69,9 @@ function serializeProject(
     slug: row.slug,
     environment: row.environment,
     description: row.description,
-    repoFullName: row.repoFullName,
-    defaultBranch: row.defaultBranch,
+    repoFullName: repositories[0]?.repoFullName ?? row.repoFullName,
+    defaultBranch: repositories[0]?.defaultBranch ?? row.defaultBranch,
+    repositories,
     status: (row.status === "archived" ? "archived" : "active") as "active" | "archived",
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -277,9 +314,28 @@ export function createProjectsRouter(api: ApiServices) {
     }
 
     const id = randomUUID();
-    const repoClean = parsed.data.repoFullName.trim();
+    const resolvedRepos = normalizeProjectRepositories(
+      parsed.data.repositories,
+      parsed.data.repoFullName,
+      parsed.data.defaultBranch,
+    );
+    const primaryRepo = resolvedRepos[0];
+    if (!primaryRepo) {
+      return c.json(
+        {
+          error: {
+            code: "validation_error",
+            message: "Select at least one GitHub repository (owner/repo).",
+            requestId,
+          },
+        },
+        400,
+      );
+    }
+
+    const repoClean = primaryRepo.repoFullName;
     const descClean = parsed.data.description?.trim() || null;
-    const branchClean = parsed.data.defaultBranch?.trim() || "main";
+    const branchClean = primaryRepo.defaultBranch;
 
     const [created] = await api.db
       .insert(projects)
@@ -292,6 +348,7 @@ export function createProjectsRouter(api: ApiServices) {
         description: descClean,
         repoFullName: repoClean,
         defaultBranch: branchClean,
+        repositories: resolvedRepos,
         status: "active",
       })
       .returning();
@@ -303,55 +360,64 @@ export function createProjectsRouter(api: ApiServices) {
       );
     }
 
-    // Ensure the project's primary GitHub repo node exists on its Infra Board
-    const repoLower = repoClean.toLowerCase();
-    const [existingRepoSvc] = await api.db
-      .select({ id: services.id })
-      .from(services)
-      .where(
-        and(
-          eq(services.organizationId, actor.organizationId),
-          eq(services.provider, "github"),
-          sql`lower(${services.externalId}) = ${repoLower}`,
-        ),
-      )
-      .limit(1);
+    // Ensure every attached GitHub repo has a source node on the project's Infra Board
+    const repoLowers: string[] = [];
+    for (let idx = 0; idx < resolvedRepos.length; idx++) {
+      const repoEntry = resolvedRepos[idx]!;
+      const lower = repoEntry.repoFullName.toLowerCase();
+      repoLowers.push(lower);
 
-    if (!existingRepoSvc) {
-      await api.db.insert(services).values({
-        id: randomUUID(),
-        organizationId: actor.organizationId,
-        projectId: created.id,
-        providerConnectionId: activeGitHub.id,
-        provider: "github",
-        externalId: repoClean,
-        name: repoClean,
-        kind: "repo",
-        url: `https://github.com/${repoClean}`,
-        region: null,
-        status: "healthy",
-        provisionState: "live",
-        positionX: 80,
-        positionY: 220,
-        metadata: { repo: repoLower, repoFullName: repoClean, defaultBranch: branchClean },
-        lastSeenAt: new Date(),
-      });
+      const [existingRepoSvc] = await api.db
+        .select({ id: services.id })
+        .from(services)
+        .where(
+          and(
+            eq(services.organizationId, actor.organizationId),
+            eq(services.provider, "github"),
+            sql`lower(${services.externalId}) = ${lower}`,
+          ),
+        )
+        .limit(1);
+
+      if (!existingRepoSvc) {
+        await api.db.insert(services).values({
+          id: randomUUID(),
+          organizationId: actor.organizationId,
+          projectId: created.id,
+          providerConnectionId: activeGitHub.id,
+          provider: "github",
+          externalId: repoEntry.repoFullName,
+          name: repoEntry.repoFullName,
+          kind: "repo",
+          url: `https://github.com/${repoEntry.repoFullName}`,
+          region: null,
+          status: "healthy",
+          provisionState: "live",
+          positionX: 80,
+          positionY: 140 + idx * 170,
+          metadata: {
+            repo: lower,
+            repoFullName: repoEntry.repoFullName,
+            defaultBranch: repoEntry.defaultBranch,
+          },
+          lastSeenAt: new Date(),
+        });
+      }
     }
 
-    // Auto-link any previously synced services/deployments/incidents matching this repo
-    const matchingServices = await api.db
-      .select({ id: services.id })
-      .from(services)
-      .where(
-        and(
-          eq(services.organizationId, actor.organizationId),
-          or(
-            sql`lower(${services.externalId}) = ${repoLower}`,
-            sql`lower(${services.metadata}->>'repo') = ${repoLower}`,
-            sql`lower(${services.metadata}->>'repoFullName') = ${repoLower}`,
-          ),
-        ),
-      );
+    // Auto-link any previously synced services/deployments/incidents matching ANY attached repo
+    const repoMatchClauses = repoLowers.flatMap((lower) => [
+      sql`lower(${services.externalId}) = ${lower}`,
+      sql`lower(${services.metadata}->>'repo') = ${lower}`,
+      sql`lower(${services.metadata}->>'repoFullName') = ${lower}`,
+    ]);
+    const matchingServices =
+      repoMatchClauses.length > 0
+        ? await api.db
+            .select({ id: services.id })
+            .from(services)
+            .where(and(eq(services.organizationId, actor.organizationId), or(...repoMatchClauses)))
+        : [];
 
     let linkedServicesCount = 0;
     let linkedDeploymentsCount = 0;
@@ -445,12 +511,26 @@ export function createProjectsRouter(api: ApiServices) {
     if (parsed.data.description !== undefined) {
       patch.description = parsed.data.description?.trim() || null;
     }
-    if (parsed.data.repoFullName !== undefined) {
-      patch.repoFullName = parsed.data.repoFullName?.trim() || null;
-    }
-    if (parsed.data.defaultBranch !== undefined) {
+
+    let nextRepositories: Array<{ repoFullName: string; defaultBranch: string }> | null = null;
+    if (parsed.data.repositories !== undefined) {
+      nextRepositories = normalizeProjectRepositories(parsed.data.repositories);
+      patch.repositories = nextRepositories;
+      patch.repoFullName = nextRepositories[0]?.repoFullName ?? null;
+      patch.defaultBranch = nextRepositories[0]?.defaultBranch ?? null;
+    } else if (parsed.data.repoFullName !== undefined) {
+      const cleanRepo = parsed.data.repoFullName?.trim() || null;
+      const cleanBranch = parsed.data.defaultBranch?.trim() || "main";
+      patch.repoFullName = cleanRepo;
+      patch.defaultBranch = cleanRepo ? cleanBranch : null;
+      if (cleanRepo) {
+        nextRepositories = [{ repoFullName: cleanRepo, defaultBranch: cleanBranch }];
+        patch.repositories = nextRepositories;
+      }
+    } else if (parsed.data.defaultBranch !== undefined) {
       patch.defaultBranch = parsed.data.defaultBranch?.trim() || null;
     }
+
     if (parsed.data.status !== undefined) patch.status = parsed.data.status;
 
     const [updated] = await api.db
@@ -464,6 +544,68 @@ export function createProjectsRouter(api: ApiServices) {
         { error: { code: "not_found", message: "Project not found.", requestId } },
         404,
       );
+    }
+
+    // Ensure newly attached repositories appear as source nodes on the Infra Board
+    if (nextRepositories && nextRepositories.length > 0) {
+      const [activeGitHub] = await api.db
+        .select({ id: providerConnections.id })
+        .from(providerConnections)
+        .where(
+          and(
+            eq(providerConnections.organizationId, actor.organizationId),
+            eq(providerConnections.provider, "github"),
+            eq(providerConnections.status, "active"),
+          ),
+        )
+        .limit(1);
+
+      for (let idx = 0; idx < nextRepositories.length; idx++) {
+        const repoEntry = nextRepositories[idx]!;
+        const lower = repoEntry.repoFullName.toLowerCase();
+        const [existingRepoSvc] = await api.db
+          .select({ id: services.id })
+          .from(services)
+          .where(
+            and(
+              eq(services.organizationId, actor.organizationId),
+              eq(services.provider, "github"),
+              sql`lower(${services.externalId}) = ${lower}`,
+            ),
+          )
+          .limit(1);
+
+        if (existingRepoSvc) {
+          await api.db
+            .update(services)
+            .set({ projectId: updated.id, updatedAt: new Date() })
+            .where(eq(services.id, existingRepoSvc.id));
+        } else {
+          await api.db.insert(services).values({
+            id: randomUUID(),
+            organizationId: actor.organizationId,
+            projectId: updated.id,
+            providerConnectionId: activeGitHub?.id ?? null,
+            provider: "github",
+            externalId: repoEntry.repoFullName,
+            name: repoEntry.repoFullName,
+            kind: "repo",
+            url: `https://github.com/${repoEntry.repoFullName}`,
+            region: null,
+            status: "healthy",
+            provisionState: "live",
+            positionX: 80,
+            positionY: 140 + idx * 170,
+            metadata: {
+              repo: lower,
+              repoFullName: repoEntry.repoFullName,
+              defaultBranch: repoEntry.defaultBranch,
+            },
+            lastSeenAt: new Date(),
+          });
+        }
+      }
+      void syncOrgProjectConnections(api, actor.organizationId);
     }
 
     await recordAuditEvent(api.db, {

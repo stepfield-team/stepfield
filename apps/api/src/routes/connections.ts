@@ -37,7 +37,10 @@ import { and, count, desc, eq, inArray } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
-import { syncConnection } from "../jobs/processor";
+import {
+  refreshLegacyDisplayNameIfNeeded,
+  syncConnection,
+} from "../jobs/processor";
 import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
 import {
@@ -296,8 +299,11 @@ async function finalizeOAuthConnection(
   }
 
   const providerLabel = getProviderDisplayLabel(ctx.provider);
-  const displayName = verify.accountLabel
-    ? `${providerLabel} (${verify.accountLabel})`
+  const rawLabel = verify.accountLabel?.trim();
+  const displayName = rawLabel
+    ? rawLabel.toLowerCase().startsWith(providerLabel.toLowerCase())
+      ? rawLabel
+      : `${providerLabel} (${rawLabel})`
     : (exchanged.displayNameHint ?? providerLabel);
   const authTag =
     exchanged.credentials.authMethod === "github_app"
@@ -1174,7 +1180,19 @@ export function createConnectionsRouter(api: ApiServices) {
       .where(eq(providerConnections.organizationId, actor.organizationId))
       .orderBy(desc(providerConnections.createdAt));
 
-    return c.json({ items: rows.map(toSummary) });
+    // Self-heal legacy raw team-code labels (e.g. "Vercel (team:team_...)") in place.
+    const updatedNames = await Promise.all(
+      rows.map((row) =>
+        row.status === "active"
+          ? refreshLegacyDisplayNameIfNeeded(api, row).catch(() => null)
+          : Promise.resolve(null),
+      ),
+    );
+    const items = rows.map((row, idx) =>
+      updatedNames[idx] ? toSummary({ ...row, displayName: updatedNames[idx]! }) : toSummary(row),
+    );
+
+    return c.json({ items });
   });
 
   router.post("/", requireOrgAuth(api, { connection: ["create"] }), async (c) => {

@@ -1,4 +1,4 @@
-import { Button } from "@stepfield/ui";
+import { Button, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -26,7 +26,6 @@ export function ApprovalsPage() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<ApprovalFilter>("all");
-  const [message, setMessage] = useState("");
 
   const approvals = useQuery({
     queryKey: ["approvals", orgId],
@@ -38,14 +37,20 @@ export function ApprovalsPage() {
     mutationFn: (args: { id: string; decision: "approve" | "reject" }) =>
       api.decideApproval(args.id, { decision: args.decision }, orgId),
     onSuccess: (res) => {
-      setMessage(
-        res.execution
-          ? res.execution.summary
-          : `Approval marked ${res.approval.status}.`,
-      );
+      const title =
+        res.approval.status === "rejected" ? "Proposal rejected" : "Approval executed";
+      const description = res.execution
+        ? res.execution.summary
+        : `Approval marked ${res.approval.status}.`;
+      toast.success(title, { description });
       void queryClient.invalidateQueries({ queryKey: ["approvals"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       void queryClient.invalidateQueries({ queryKey: ["audit"] });
+    },
+    onError: (err) => {
+      toast.error("Could not process approval", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     },
   });
 
@@ -146,12 +151,6 @@ export function ApprovalsPage() {
         Human-in-the-loop gate for every mutating action proposed by AI coding agents or
         teammates.
       </p>
-
-      {message ? (
-        <div className="rounded-xl border border-sf-line-strong bg-sf-panel px-3.5 py-2.5 text-xs text-foreground">
-          {message}
-        </div>
-      ) : null}
 
       {approvals.isLoading ? (
         <CardListSkeleton rows={4} withPayload />

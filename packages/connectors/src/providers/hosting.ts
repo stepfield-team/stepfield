@@ -1,8 +1,9 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { bearerHeaders, providerFetch, safeIsoDate } from "../http";
 import type {
   ConnectorCredentials,
   ConnectorDryRunResult,
+  ConnectorEnvVar,
   ConnectorExecuteResult,
   ConnectorLogEntry,
   ConnectorVerifyResult,
@@ -92,9 +93,171 @@ function defaultExecute(providerName: string, action: string): ConnectorExecuteR
   };
 }
 
+function inferRailwayKind(serviceName: string): SyncedService["kind"] {
+  const lower = serviceName.toLowerCase();
+  if (/(?:^|[\s/_-])(?:postgres|postgresql|pg|mysql|mariadb|mongo|mongodb)(?:$|[\s/_-])/.test(lower)) {
+    return "database";
+  }
+  if (/(?:^|[\s/_-])(?:redis|valkey|memcached|keydb)(?:$|[\s/_-])/.test(lower)) {
+    return "cache";
+  }
+  if (/(?:^|[\s/_-])(?:worker|cron|queue|job)(?:$|[\s/_-])/.test(lower)) {
+    return "worker";
+  }
+  if (/(?:^|[\s/_-])(?:web|frontend|site|app|docs|landing)(?:$|[\s/_-])/.test(lower)) {
+    return "frontend";
+  }
+  return "api";
+}
+
+const RAILWAY_SYSTEM_VAR_PREFIXES = [
+  "RAILWAY_PROJECT_",
+  "RAILWAY_ENVIRONMENT_",
+  "RAILWAY_SERVICE_",
+  "RAILWAY_DEPLOYMENT_",
+  "RAILWAY_REPLICA_",
+  "RAILWAY_SNAPSHOT_",
+  "RAILWAY_GIT_",
+  "RAILWAY_VOLUME_",
+  "RAILWAY_PRIVATE_DOMAIN",
+  "RAILWAY_PUBLIC_DOMAIN",
+  "RAILWAY_STATIC_URL",
+  "RAILWAY_TCP_PROXY_",
+] as const;
+
+function isRailwayPlatformVar(key: string): boolean {
+  return RAILWAY_SYSTEM_VAR_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+function isLikelySecretKey(key: string): boolean {
+  if (/^(?:NEXT_PUBLIC_|VITE_|PUBLIC_|PORT$|NODE_ENV$|HOST$|TZ$|PGPORT$|PGDATABASE$|PGUSER$|REDISPORT$|REDISUSER$)/.test(key)) {
+    return false;
+  }
+  return true;
+}
+
 export function createRenderConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
+  async function resolveOrCreateRenderEnvironment(
+    token: string,
+    ownerId: string,
+    projectName: string,
+    extra?: Record<string, unknown>,
+  ): Promise<{ renderProjectId?: string; renderEnvironmentId?: string }> {
+    const existingEnvId =
+      typeof extra?.renderEnvironmentId === "string" && extra.renderEnvironmentId.trim()
+        ? extra.renderEnvironmentId.trim()
+        : undefined;
+    const existingProjId =
+      typeof extra?.renderProjectId === "string" && extra.renderProjectId.trim()
+        ? extra.renderProjectId.trim()
+        : undefined;
+    if (existingEnvId) {
+      return {
+        renderProjectId: existingProjId,
+        renderEnvironmentId: existingEnvId,
+      };
+    }
+
+    // Check if an existing Render project already matches this Stepfield project name
+    try {
+      const listRes = await providerFetch(
+        fetchImpl,
+        `${RENDER_API}/projects?ownerId=${encodeURIComponent(ownerId)}&limit=50`,
+        { headers: bearerHeaders(token) },
+      );
+      if (listRes.ok) {
+        const rows = (await listRes.json().catch(() => [])) as Array<{
+          project?: { id?: string; name?: string; environmentIds?: string[] };
+          id?: string;
+          name?: string;
+          environmentIds?: string[];
+        }>;
+        for (const row of rows) {
+          const proj = row.project ?? row;
+          if (
+            proj?.id &&
+            proj.name &&
+            proj.name.toLowerCase() === projectName.toLowerCase()
+          ) {
+            let envId = proj.environmentIds?.[0];
+            if (!envId) {
+              const envListRes = await providerFetch(
+                fetchImpl,
+                `${RENDER_API}/environments?projectId=${encodeURIComponent(proj.id)}&limit=10`,
+                { headers: bearerHeaders(token) },
+              ).catch(() => null);
+              if (envListRes?.ok) {
+                const envRows = (await envListRes.json().catch(() => [])) as Array<{
+                  environment?: { id?: string; name?: string };
+                  id?: string;
+                  name?: string;
+                }>;
+                const envList = envRows
+                  .map((r) => r.environment ?? r)
+                  .filter((e): e is { id: string; name?: string } => Boolean(e?.id));
+                envId =
+                  envList.find((e) => (e.name ?? "").toLowerCase() === "production")?.id ??
+                  envList[0]?.id;
+              }
+            }
+            if (envId) {
+              return { renderProjectId: proj.id, renderEnvironmentId: envId };
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: continue to create or omit project grouping
+    }
+
+    // Create a shared Render project with a Production environment so all Render
+    // services, Postgres databases, and Key Value instances live together.
+    try {
+      const createRes = await providerFetch(fetchImpl, `${RENDER_API}/projects`, {
+        method: "POST",
+        headers: bearerHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          name: projectName,
+          ownerId,
+          environments: [{ name: "Production" }],
+        }),
+      });
+      if (createRes.ok) {
+        const created = (await createRes.json().catch(() => null)) as {
+          id?: string;
+          environmentIds?: string[];
+          environments?: Array<{ id?: string; name?: string }>;
+        } | null;
+        const projId = created?.id;
+        let envId =
+          created?.environments?.[0]?.id ?? created?.environmentIds?.[0];
+        if (projId && !envId) {
+          const envRes = await providerFetch(fetchImpl, `${RENDER_API}/environments`, {
+            method: "POST",
+            headers: bearerHeaders(token, { "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              name: "Production",
+              projectId: projId,
+            }),
+          }).catch(() => null);
+          if (envRes?.ok) {
+            const envObj = (await envRes.json().catch(() => null)) as { id?: string } | null;
+            envId = envObj?.id;
+          }
+        }
+        if (projId && envId) {
+          return { renderProjectId: projId, renderEnvironmentId: envId };
+        }
+      }
+    } catch {
+      // Scoped keys without /projects permission can still provision standalone services cleanly.
+    }
+
+    return {};
+  }
+
   return {
     provider: "render",
     fetchImpl,
@@ -102,6 +265,8 @@ export function createRenderConnector(
       canProvision: true,
       canDeploy: true,
       canSyncEnv: true,
+      canReadEnv: true,
+      canDestroy: true,
       canRollback: true,
       canFetchAnalytics: false,
       canFetchSpend: false,
@@ -152,12 +317,13 @@ export function createRenderConnector(
           type?: string;
           suspended?: string;
           ownerId?: string;
+          environmentId?: string;
           repo?: string;
           serviceDetails?: { url?: string; region?: string };
         };
       }>;
 
-      return rows
+      const out: SyncedService[] = rows
         .map((r) => r.service)
         .filter((s): s is NonNullable<typeof s> => Boolean(s?.id))
         .map((svc) => ({
@@ -174,10 +340,99 @@ export function createRenderConnector(
           status: svc.suspended === "suspended" ? "down" : "healthy",
           metadata: {
             type: svc.type ?? null,
+            resourceType: "service",
             ownerId: svc.ownerId ?? null,
+            renderEnvironmentId: svc.environmentId ?? null,
             repo: svc.repo ?? null,
           },
         }));
+
+      // Also discover Render Managed Postgres and Render Key Value (Redis) instances (best-effort)
+      const [pgRes, kvRes] = await Promise.allSettled([
+        providerFetch(fetchImpl, `${RENDER_API}/postgres?limit=50`, {
+          headers: bearerHeaders(creds.token),
+        }),
+        providerFetch(fetchImpl, `${RENDER_API}/key-value?limit=50`, {
+          headers: bearerHeaders(creds.token),
+        }),
+      ]);
+
+      if (pgRes.status === "fulfilled" && pgRes.value.ok) {
+        const pgRows = (await pgRes.value.json().catch(() => [])) as Array<{
+          postgres?: {
+            id?: string;
+            name?: string;
+            region?: string;
+            status?: string;
+            ownerId?: string;
+            environmentId?: string;
+            version?: string;
+          };
+          id?: string;
+          name?: string;
+          region?: string;
+          status?: string;
+          ownerId?: string;
+          environmentId?: string;
+          version?: string;
+        }>;
+        for (const r of pgRows) {
+          const pg = r.postgres ?? r;
+          if (!pg?.id) continue;
+          out.push({
+            externalId: pg.id,
+            name: pg.name ?? pg.id,
+            kind: "database",
+            url: `https://dashboard.render.com/d/${pg.id}`,
+            region: pg.region ?? null,
+            status: pg.status === "available" ? "healthy" : pg.status === "suspended" ? "down" : "unknown",
+            metadata: {
+              resourceType: "postgres",
+              ownerId: pg.ownerId ?? null,
+              renderEnvironmentId: pg.environmentId ?? null,
+              pgVersion: pg.version ?? null,
+            },
+          });
+        }
+      }
+
+      if (kvRes.status === "fulfilled" && kvRes.value.ok) {
+        const kvRows = (await kvRes.value.json().catch(() => [])) as Array<{
+          keyValue?: {
+            id?: string;
+            name?: string;
+            region?: string;
+            status?: string;
+            ownerId?: string;
+            environmentId?: string;
+          };
+          id?: string;
+          name?: string;
+          region?: string;
+          status?: string;
+          ownerId?: string;
+          environmentId?: string;
+        }>;
+        for (const r of kvRows) {
+          const kv = r.keyValue ?? r;
+          if (!kv?.id) continue;
+          out.push({
+            externalId: kv.id,
+            name: kv.name ?? kv.id,
+            kind: "cache",
+            url: `https://dashboard.render.com/r/${kv.id}`,
+            region: kv.region ?? null,
+            status: kv.status === "available" ? "healthy" : kv.status === "suspended" ? "down" : "unknown",
+            metadata: {
+              resourceType: "key_value",
+              ownerId: kv.ownerId ?? null,
+              renderEnvironmentId: kv.environmentId ?? null,
+            },
+          });
+        }
+      }
+
+      return out;
     },
 
     async listDeployments(
@@ -263,31 +518,197 @@ export function createRenderConnector(
       });
     },
 
+    async getDeploymentStatus(creds, options) {
+      if (!options.resourceId) return null;
+      const res = await providerFetch(
+        fetchImpl,
+        `${RENDER_API}/services/${encodeURIComponent(options.resourceId)}/deploys?limit=1`,
+        { headers: bearerHeaders(creds.token) },
+      );
+      if (!res.ok) return null;
+      const rows = (await res.json().catch(() => [])) as Array<{
+        deploy?: { id?: string; status?: string };
+      }>;
+      const latest = rows[0]?.deploy;
+      if (!latest?.id) return null;
+      return {
+        deploymentId: latest.id,
+        status: mapRenderStatus(latest.status),
+        rawStatus: latest.status ?? null,
+      };
+    },
+
     async dryRun(_creds, action, payload) {
       return defaultDryRun("Render", action, payload);
     },
 
     async syncEnvVars(creds, externalId, vars) {
-      const entries = Object.entries(vars).map(([key, value]) => ({ key, value }));
+      const entries = Object.entries(vars);
       if (entries.length === 0) return { ok: true, syncedCount: 0 };
+      // Upsert per-key via PUT /v1/services/:id/env-vars/:key so unrelated live env vars are preserved.
+      for (const [key, value] of entries) {
+        const res = await providerFetch(
+          fetchImpl,
+          `${RENDER_API}/services/${encodeURIComponent(externalId)}/env-vars/${encodeURIComponent(key)}`,
+          {
+            method: "PUT",
+            headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+            body: JSON.stringify({ value }),
+          },
+        );
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          return {
+            ok: false,
+            syncedCount: 0,
+            message: `Render env sync failed for ${key} (${res.status}): ${text.slice(0, 180)}`,
+          };
+        }
+      }
+      return { ok: true, syncedCount: entries.length };
+    },
+
+    async listEnvVars(creds, externalId, metadata) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, items: [] };
+      }
+      const resourceType =
+        typeof metadata?.resourceType === "string"
+          ? metadata.resourceType
+          : externalId.startsWith("dpg-")
+            ? "postgres"
+            : externalId.startsWith("red-") || externalId.startsWith("kv-")
+              ? "key_value"
+              : "service";
+
+      if (resourceType === "postgres") {
+        const res = await providerFetch(
+          fetchImpl,
+          `${RENDER_API}/postgres/${encodeURIComponent(externalId)}/connection-info`,
+          { headers: bearerHeaders(creds.token) },
+        );
+        if (!res.ok) {
+          return { ok: false, items: [], message: `Render Postgres connection-info failed (${res.status}).` };
+        }
+        const info = (await res.json().catch(() => ({}))) as {
+          externalConnectionString?: string;
+          internalConnectionString?: string;
+        };
+        const items: ConnectorEnvVar[] = [];
+        if (info.externalConnectionString) {
+          items.push({ key: "DATABASE_URL", value: info.externalConnectionString, isSecret: true, readOnly: true });
+        }
+        if (info.internalConnectionString) {
+          items.push({ key: "DATABASE_INTERNAL_URL", value: info.internalConnectionString, isSecret: true, readOnly: true });
+        }
+        return { ok: true, items };
+      }
+
+      if (resourceType === "key_value") {
+        const res = await providerFetch(
+          fetchImpl,
+          `${RENDER_API}/key-value/${encodeURIComponent(externalId)}/connection-info`,
+          { headers: bearerHeaders(creds.token) },
+        );
+        if (!res.ok) {
+          return { ok: false, items: [], message: `Render Key Value connection-info failed (${res.status}).` };
+        }
+        const info = (await res.json().catch(() => ({}))) as {
+          externalConnectionString?: string;
+          internalConnectionString?: string;
+        };
+        const items: ConnectorEnvVar[] = [];
+        if (info.externalConnectionString) {
+          items.push({ key: "REDIS_URL", value: info.externalConnectionString, isSecret: true, readOnly: true });
+        }
+        if (info.internalConnectionString) {
+          items.push({ key: "REDIS_INTERNAL_URL", value: info.internalConnectionString, isSecret: true, readOnly: true });
+        }
+        return { ok: true, items };
+      }
+
       const res = await providerFetch(
         fetchImpl,
-        `${RENDER_API}/services/${encodeURIComponent(externalId)}/env-vars`,
-        {
-          method: "PUT",
-          headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
-          body: JSON.stringify(entries),
-        },
+        `${RENDER_API}/services/${encodeURIComponent(externalId)}/env-vars?limit=100`,
+        { headers: bearerHeaders(creds.token) },
       );
       if (!res.ok) {
         const text = await res.text().catch(() => "");
         return {
           ok: false,
-          syncedCount: 0,
-          message: `Render env sync failed (${res.status}): ${text.slice(0, 180)}`,
+          items: [],
+          message: `Render env var read failed (${res.status}): ${text.slice(0, 180)}`,
         };
       }
-      return { ok: true, syncedCount: entries.length };
+      const rows = (await res.json().catch(() => [])) as Array<{
+        envVar?: { key?: string; value?: string };
+        key?: string;
+        value?: string;
+      }>;
+      const items: ConnectorEnvVar[] = rows
+        .map((r) => r.envVar ?? r)
+        .filter((e): e is { key: string; value?: string } => Boolean(e?.key))
+        .map((e) => ({
+          key: e.key,
+          value: typeof e.value === "string" ? e.value : "",
+          isSecret: isLikelySecretKey(e.key),
+        }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+      return { ok: true, items };
+    },
+
+    async deleteEnvVar(creds, externalId, key) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true };
+      }
+      const res = await providerFetch(
+        fetchImpl,
+        `${RENDER_API}/services/${encodeURIComponent(externalId)}/env-vars/${encodeURIComponent(key)}`,
+        {
+          method: "DELETE",
+          headers: bearerHeaders(creds.token),
+        },
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          message: `Render env var deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true };
+    },
+
+    async destroy(creds, externalId, metadata) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, summary: "Removed draft Render resource." };
+      }
+      const resourceType =
+        typeof metadata?.resourceType === "string"
+          ? metadata.resourceType
+          : externalId.startsWith("dpg-")
+            ? "postgres"
+            : externalId.startsWith("red-") || externalId.startsWith("kv-")
+              ? "key_value"
+              : "service";
+      const path =
+        resourceType === "postgres"
+          ? `/postgres/${encodeURIComponent(externalId)}`
+          : resourceType === "key_value"
+            ? `/key-value/${encodeURIComponent(externalId)}`
+            : `/services/${encodeURIComponent(externalId)}`;
+      const res = await providerFetch(fetchImpl, `${RENDER_API}${path}`, {
+        method: "DELETE",
+        headers: bearerHeaders(creds.token),
+      });
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Render resource deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, summary: `Deleted Render ${resourceType.replace("_", " ")} ${externalId}.` };
     },
 
     async deploy(creds, input) {
@@ -323,13 +744,6 @@ export function createRenderConnector(
     },
 
     async provision(creds, input) {
-      if (!input.repoFullName || !input.repoFullName.includes("/")) {
-        return {
-          ok: false,
-          message: "Render provisioning requires a GitHub repository (owner/repo).",
-        };
-      }
-
       let ownerId = typeof input.extra?.ownerId === "string" ? input.extra.ownerId : undefined;
       if (!ownerId) {
         const ownRes = await providerFetch(fetchImpl, `${RENDER_API}/owners?limit=1`, {
@@ -347,6 +761,178 @@ export function createRenderConnector(
         };
       }
 
+      const desiredProjectName =
+        (typeof input.extra?.projectName === "string" && input.extra.projectName.trim()) ||
+        input.name;
+      const { renderProjectId, renderEnvironmentId } =
+        await resolveOrCreateRenderEnvironment(
+          creds.token,
+          ownerId,
+          desiredProjectName,
+          input.extra,
+        );
+
+      // Managed Render PostgreSQL inside the shared Render project environment
+      if (input.kind === "database") {
+        const createPg = (plan: string) =>
+          providerFetch(fetchImpl, `${RENDER_API}/postgres`, {
+            method: "POST",
+            headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              name: input.name,
+              ownerId,
+              version: "16",
+              plan,
+              region: input.region || "oregon",
+              ...(renderEnvironmentId ? { environmentId: renderEnvironmentId } : {}),
+            }),
+          });
+
+        let pgRes = await createPg("free");
+        if (!pgRes.ok && pgRes.status === 400) {
+          pgRes = await createPg("basic_256mb");
+        }
+        if (!pgRes.ok) {
+          const text = await pgRes.text().catch(() => "");
+          return {
+            ok: false,
+            message: `Render Postgres creation failed (${pgRes.status}): ${text.slice(0, 220)}`,
+          };
+        }
+        const pg = (await pgRes.json()) as {
+          id?: string;
+          name?: string;
+          region?: string;
+          version?: string;
+        };
+        if (!pg?.id) {
+          return { ok: false, message: "Render Postgres API returned an unexpected payload." };
+        }
+
+        const outputs: Record<string, string> = {};
+        try {
+          const connRes = await providerFetch(
+            fetchImpl,
+            `${RENDER_API}/postgres/${encodeURIComponent(pg.id)}/connection-info`,
+            { headers: bearerHeaders(creds.token) },
+          );
+          if (connRes.ok) {
+            const info = (await connRes.json().catch(() => ({}))) as {
+              externalConnectionString?: string;
+              internalConnectionString?: string;
+            };
+            const primary =
+              info.externalConnectionString ?? info.internalConnectionString ?? "";
+            if (primary) {
+              outputs.DATABASE_URL = primary;
+              outputs.DIRECT_URL = primary;
+            }
+            if (info.internalConnectionString) {
+              outputs.DATABASE_INTERNAL_URL = info.internalConnectionString;
+            }
+          }
+        } catch {
+          // Connection info may become available shortly after Postgres finishes booting
+        }
+
+        return {
+          ok: true,
+          externalId: pg.id,
+          name: pg.name ?? input.name,
+          url: `https://dashboard.render.com/d/${pg.id}`,
+          region: pg.region ?? input.region ?? "oregon",
+          outputs,
+          metadata: {
+            resourceType: "postgres",
+            ownerId,
+            pgVersion: pg.version ?? "16",
+            ...(renderProjectId ? { renderProjectId } : {}),
+            ...(renderEnvironmentId ? { renderEnvironmentId } : {}),
+          },
+        };
+      }
+
+      // Managed Render Key Value (Valkey / Redis) inside the shared Render project environment
+      if (input.kind === "cache") {
+        const createKv = (plan: string) =>
+          providerFetch(fetchImpl, `${RENDER_API}/key-value`, {
+            method: "POST",
+            headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              name: input.name,
+              ownerId,
+              plan,
+              region: input.region || "oregon",
+              ...(renderEnvironmentId ? { environmentId: renderEnvironmentId } : {}),
+            }),
+          });
+
+        let kvRes = await createKv("free");
+        if (!kvRes.ok && kvRes.status === 400) {
+          kvRes = await createKv("starter");
+        }
+        if (!kvRes.ok) {
+          const text = await kvRes.text().catch(() => "");
+          return {
+            ok: false,
+            message: `Render Key Value creation failed (${kvRes.status}): ${text.slice(0, 220)}`,
+          };
+        }
+        const kv = (await kvRes.json()) as {
+          id?: string;
+          name?: string;
+          region?: string;
+        };
+        if (!kv?.id) {
+          return { ok: false, message: "Render Key Value API returned an unexpected payload." };
+        }
+
+        const outputs: Record<string, string> = {};
+        try {
+          const connRes = await providerFetch(
+            fetchImpl,
+            `${RENDER_API}/key-value/${encodeURIComponent(kv.id)}/connection-info`,
+            { headers: bearerHeaders(creds.token) },
+          );
+          if (connRes.ok) {
+            const info = (await connRes.json().catch(() => ({}))) as {
+              externalConnectionString?: string;
+              internalConnectionString?: string;
+            };
+            const primary =
+              info.externalConnectionString ?? info.internalConnectionString ?? "";
+            if (primary) outputs.REDIS_URL = primary;
+            if (info.internalConnectionString) {
+              outputs.REDIS_INTERNAL_URL = info.internalConnectionString;
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+
+        return {
+          ok: true,
+          externalId: kv.id,
+          name: kv.name ?? input.name,
+          url: `https://dashboard.render.com/r/${kv.id}`,
+          region: kv.region ?? input.region ?? "oregon",
+          outputs,
+          metadata: {
+            resourceType: "key_value",
+            ownerId,
+            ...(renderProjectId ? { renderProjectId } : {}),
+            ...(renderEnvironmentId ? { renderEnvironmentId } : {}),
+          },
+        };
+      }
+
+      if (!input.repoFullName || !input.repoFullName.includes("/")) {
+        return {
+          ok: false,
+          message: "Render provisioning requires a GitHub repository (owner/repo).",
+        };
+      }
+
       const renderType =
         input.kind === "worker"
           ? "background_worker"
@@ -359,15 +945,29 @@ export function createRenderConnector(
         value,
       }));
 
-      const serviceDetails: Record<string, unknown> = {
-        runtime: "node",
-        region: input.region || "oregon",
-        plan: "starter",
-        envSpecificDetails: {
-          buildCommand: input.buildCommand || "npm install && npm run build",
-          startCommand: input.startCommand || "npm start",
-        },
-      };
+      const combinedBuildCommand =
+        input.installCommand && input.buildCommand
+          ? input.buildCommand.includes(input.installCommand)
+            ? input.buildCommand
+            : `${input.installCommand} && ${input.buildCommand}`
+          : input.buildCommand ||
+            (input.installCommand ? `${input.installCommand} && npm run build` : "npm install && npm run build");
+
+      const serviceDetails: Record<string, unknown> =
+        renderType === "static_site"
+          ? {
+              buildCommand: combinedBuildCommand,
+              publishPath: input.outputDirectory || "dist",
+            }
+          : {
+              runtime: "node",
+              region: input.region || "oregon",
+              plan: "starter",
+              envSpecificDetails: {
+                buildCommand: combinedBuildCommand,
+                startCommand: input.startCommand || "npm start",
+              },
+            };
 
       const res = await providerFetch(fetchImpl, `${RENDER_API}/services`, {
         method: "POST",
@@ -376,9 +976,13 @@ export function createRenderConnector(
           type: renderType,
           name: input.name,
           ownerId,
+          ...(renderEnvironmentId ? { environmentId: renderEnvironmentId } : {}),
           repo: `https://github.com/${input.repoFullName}`,
           branch: input.branch || "main",
-          rootDir: input.rootDirectory || undefined,
+          rootDir:
+            input.rootDirectory && input.rootDirectory !== "."
+              ? input.rootDirectory
+              : undefined,
           autoDeploy: "yes",
           envVars,
           serviceDetails,
@@ -432,8 +1036,11 @@ export function createRenderConnector(
           : undefined,
         metadata: {
           type: renderType,
+          resourceType: "service",
           ownerId,
           repo: input.repoFullName,
+          ...(renderProjectId ? { renderProjectId } : {}),
+          ...(renderEnvironmentId ? { renderEnvironmentId } : {}),
         },
       };
     },
@@ -529,11 +1136,15 @@ export function createRailwayConnector(
       out.set(sEdge.node.id, {
         externalId: sEdge.node.id,
         name: `${project.name} / ${sEdge.node.name}`,
-        kind: "api",
+        kind: inferRailwayKind(sEdge.node.name),
         url: null,
         region: null,
         status: "healthy",
-        metadata: { projectId: project.id, projectName: project.name },
+        metadata: {
+          projectId: project.id,
+          projectName: project.name,
+          serviceName: sEdge.node.name,
+        },
       });
     }
   }
@@ -645,6 +1256,8 @@ export function createRailwayConnector(
       canProvision: true,
       canDeploy: true,
       canSyncEnv: true,
+      canReadEnv: true,
+      canDestroy: true,
       canRollback: true,
       canFetchAnalytics: false,
       canFetchSpend: false,
@@ -766,20 +1379,281 @@ export function createRailwayConnector(
       }
     },
 
-    async tailLogs() {
-      return [];
+    async tailLogs(
+      creds: ConnectorCredentials,
+      options,
+    ): Promise<ConnectorLogEntry[]> {
+      const limit = Math.min(options?.limit ?? 40, 100);
+      const mapSeverity = (sev?: string | null): "info" | "warn" | "error" => {
+        const s = (sev ?? "").toUpperCase();
+        if (s.includes("ERR") || s.includes("FATAL") || s.includes("CRIT")) return "error";
+        if (s.includes("WARN")) return "warn";
+        return "info";
+      };
+
+      const fetchLogsForDeployment = async (
+        deploymentId: string,
+        serviceLabel: string,
+      ): Promise<ConnectorLogEntry[]> => {
+        const out: ConnectorLogEntry[] = [];
+        const half = Math.max(10, Math.ceil(limit / 2));
+
+        const [buildRes, runtimeRes] = await Promise.allSettled([
+          gql<{
+            buildLogs?: Array<{
+              timestamp?: string;
+              message?: string;
+              severity?: string | null;
+            }>;
+          }>(
+            creds.token,
+            "query ($deploymentId: String!, $limit: Int) { buildLogs(deploymentId: $deploymentId, limit: $limit) { timestamp message severity } }",
+            { deploymentId, limit: half },
+          ),
+          gql<{
+            deploymentLogs?: Array<{
+              timestamp?: string;
+              message?: string;
+              severity?: string | null;
+            }>;
+          }>(
+            creds.token,
+            "query ($deploymentId: String!, $limit: Int) { deploymentLogs(deploymentId: $deploymentId, limit: $limit) { timestamp message severity } }",
+            { deploymentId, limit: half },
+          ),
+        ]);
+
+        if (buildRes.status === "fulfilled") {
+          for (const [idx, row] of (buildRes.value.buildLogs ?? []).entries()) {
+            const msg = (row.message ?? "").trim();
+            if (!msg) continue;
+            out.push({
+              id: `rw-build-${deploymentId}-${idx}`,
+              timestamp: row.timestamp ?? new Date().toISOString(),
+              level: mapSeverity(row.severity),
+              serviceName: serviceLabel,
+              deploymentId,
+              message: `[build] ${msg}`,
+            });
+          }
+        }
+
+        if (runtimeRes.status === "fulfilled") {
+          for (const [idx, row] of (runtimeRes.value.deploymentLogs ?? []).entries()) {
+            const msg = (row.message ?? "").trim();
+            if (!msg) continue;
+            out.push({
+              id: `rw-run-${deploymentId}-${idx}`,
+              timestamp: row.timestamp ?? new Date().toISOString(),
+              level: mapSeverity(row.severity),
+              serviceName: serviceLabel,
+              deploymentId,
+              message: `[runtime] ${msg}`,
+            });
+          }
+        }
+
+        return out;
+      };
+
+      const isRealDeploymentId = (id?: string | null): id is string =>
+        Boolean(id && !id.startsWith("rw-init-") && !id.startsWith("rw-") && !id.startsWith("sf-"));
+
+      try {
+        if (isRealDeploymentId(options?.deploymentId)) {
+          return await fetchLogsForDeployment(
+            options.deploymentId,
+            options.resourceId ?? "railway",
+          );
+        }
+
+        if (options?.resourceId && !options.resourceId.startsWith("draft:")) {
+          const depData = await gql<{
+            deployments?: {
+              edges?: Array<{ node: { id: string; status?: string } }>;
+            };
+          }>(
+            creds.token,
+            "query ($serviceId: String!) { deployments(input: { serviceId: $serviceId }, first: 2) { edges { node { id status } } } }",
+            { serviceId: options.resourceId },
+          );
+          const latestDep = depData.deployments?.edges?.[0]?.node;
+          if (latestDep?.id) {
+            return await fetchLogsForDeployment(latestDep.id, options.resourceId);
+          }
+          return [];
+        }
+
+        // Workspace-wide fallback: fetch latest deployment logs from up to 3 Railway projects
+        const { projects } = await discoverProjects(creds.token);
+        const allLogs: ConnectorLogEntry[] = [];
+        for (const proj of projects.slice(0, 3)) {
+          try {
+            const data = await gql<{
+              project?: {
+                deployments?: {
+                  edges?: Array<{
+                    node: { id: string; serviceId?: string | null };
+                  }>;
+                };
+              };
+            }>(
+              creds.token,
+              "query ($id: String!) { project(id: $id) { deployments(first: 1) { edges { node { id serviceId } } } } }",
+              { id: proj.id },
+            );
+            const firstDep = data.project?.deployments?.edges?.[0]?.node;
+            if (firstDep?.id) {
+              const svcMatch = proj.services?.edges?.find(
+                (e) => e.node.id === firstDep.serviceId,
+              )?.node;
+              const label = svcMatch ? `${proj.name} / ${svcMatch.name}` : proj.name;
+              const batch = await fetchLogsForDeployment(
+                firstDep.id,
+                label,
+              );
+              allLogs.push(...batch);
+            }
+          } catch {
+            // Skip unreadable projects cleanly
+          }
+        }
+        return allLogs.slice(-limit);
+      } catch {
+        return [];
+      }
     },
 
-    async dryRun(_creds, action, payload) {
+    async getDeploymentStatus(creds, options) {
+      const isRealDeploymentId = (id?: string | null): id is string =>
+        Boolean(
+          id &&
+            !id.startsWith("rw-init-") &&
+            !id.startsWith("rw-") &&
+            !id.startsWith("sf-"),
+        );
+
+      try {
+        if (isRealDeploymentId(options.deploymentId)) {
+          const data = await gql<{
+            deployment?: { id: string; status?: string; staticUrl?: string | null };
+          }>(
+            creds.token,
+            "query ($id: String!) { deployment(id: $id) { id status staticUrl } }",
+            { id: options.deploymentId },
+          );
+          if (data.deployment?.id) {
+            return {
+              deploymentId: data.deployment.id,
+              status: mapRailwayStatus(data.deployment.status),
+              url: data.deployment.staticUrl ? `https://${data.deployment.staticUrl}` : null,
+              rawStatus: data.deployment.status ?? null,
+            };
+          }
+        }
+
+        if (options.resourceId && !options.resourceId.startsWith("draft:")) {
+          const depData = await gql<{
+            deployments?: {
+              edges?: Array<{
+                node: { id: string; status?: string; staticUrl?: string | null };
+              }>;
+            };
+          }>(
+            creds.token,
+            "query ($serviceId: String!) { deployments(input: { serviceId: $serviceId }, first: 1) { edges { node { id status staticUrl } } } }",
+            { serviceId: options.resourceId },
+          );
+          const latest = depData.deployments?.edges?.[0]?.node;
+          if (latest?.id) {
+            return {
+              deploymentId: latest.id,
+              status: mapRailwayStatus(latest.status),
+              url: latest.staticUrl ? `https://${latest.staticUrl}` : null,
+              rawStatus: latest.status ?? null,
+            };
+          }
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+
+    async dryRun(creds, action, payload) {
+      if (action === "deployment:rollback") {
+        const targetDeploymentId = String(payload.targetDeploymentId ?? "");
+        if (!targetDeploymentId || targetDeploymentId.startsWith("rw-")) {
+          return {
+            ok: false,
+            action,
+            summary: "Missing real Railway deploymentId for rollback dry-run.",
+            diff: payload,
+            warnings: ["Select a completed Railway deployment with a valid deployment ID."],
+          };
+        }
+        try {
+          const data = await gql<{
+            deployment?: { id: string; status?: string; staticUrl?: string | null };
+          }>(
+            creds.token,
+            "query ($id: String!) { deployment(id: $id) { id status staticUrl } }",
+            { id: targetDeploymentId },
+          );
+          const ready = data.deployment?.status?.toUpperCase() === "SUCCESS";
+          return {
+            ok: Boolean(data.deployment?.id),
+            action,
+            summary: data.deployment?.id
+              ? `Railway deployment ${targetDeploymentId} is in state ${data.deployment.status ?? "UNKNOWN"}.`
+              : `Railway deployment ${targetDeploymentId} was not found.`,
+            diff: { targetDeploymentId, status: data.deployment?.status ?? null },
+            warnings: ready ? [] : ["Only SUCCESS deployments are safe rollback targets."],
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            action,
+            summary: err instanceof Error ? err.message : "Could not inspect Railway deployment.",
+            diff: payload,
+            warnings: ["Confirm your Railway connection has project access."],
+          };
+        }
+      }
       return defaultDryRun("Railway", action, payload);
     },
 
     async syncEnvVars(creds, externalId, vars, metadata) {
       const entries = Object.entries(vars);
       if (entries.length === 0) return { ok: true, syncedCount: 0 };
-      const projectId = typeof metadata?.projectId === "string" ? metadata.projectId : "";
-      const environmentId =
+      let projectId = typeof metadata?.projectId === "string" ? metadata.projectId : "";
+      let environmentId =
         typeof metadata?.environmentId === "string" ? metadata.environmentId : "";
+      if (!projectId) {
+        const { projects } = await discoverProjects(creds.token);
+        const ownerProj = projects.find((p) =>
+          p.services?.edges?.some((e) => e.node.id === externalId),
+        );
+        if (ownerProj?.id) projectId = ownerProj.id;
+      }
+      if (!environmentId && projectId) {
+        try {
+          const detail = await gql<{
+            project?: {
+              environments?: { edges?: Array<{ node: { id: string; name: string } }> };
+            };
+          }>(
+            creds.token,
+            "query ($id: String!) { project(id: $id) { environments { edges { node { id name } } } } }",
+            { id: projectId },
+          );
+          const envs = detail.project?.environments?.edges?.map((e) => e.node) ?? [];
+          environmentId =
+            envs.find((e) => e.name.toLowerCase() === "production")?.id ?? envs[0]?.id ?? "";
+        } catch {
+          // Handled below
+        }
+      }
       if (!projectId || !environmentId) {
         return {
           ok: false,
@@ -810,15 +1684,178 @@ export function createRailwayConnector(
       }
     },
 
+    async listEnvVars(creds, externalId, metadata) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, items: [] };
+      }
+      let projectId = typeof metadata?.projectId === "string" ? metadata.projectId : "";
+      let environmentId =
+        typeof metadata?.environmentId === "string" ? metadata.environmentId : "";
+
+      if (!projectId) {
+        const { projects } = await discoverProjects(creds.token);
+        const ownerProj = projects.find((p) =>
+          p.services?.edges?.some((e) => e.node.id === externalId),
+        );
+        if (ownerProj?.id) projectId = ownerProj.id;
+      }
+      if (!environmentId && projectId) {
+        try {
+          const detail = await gql<{
+            project?: {
+              environments?: { edges?: Array<{ node: { id: string; name: string } }> };
+            };
+          }>(
+            creds.token,
+            "query ($id: String!) { project(id: $id) { environments { edges { node { id name } } } } }",
+            { id: projectId },
+          );
+          const envs = detail.project?.environments?.edges?.map((e) => e.node) ?? [];
+          environmentId =
+            envs.find((e) => e.name.toLowerCase() === "production")?.id ?? envs[0]?.id ?? "";
+        } catch {
+          // Handled below
+        }
+      }
+
+      if (!projectId || !environmentId) {
+        return {
+          ok: false,
+          items: [],
+          message: "Could not resolve Railway project or environment for this service.",
+        };
+      }
+
+      try {
+        const data = await gql<{ variables?: Record<string, unknown> }>(
+          creds.token,
+          "query ($projectId: String!, $environmentId: String!, $serviceId: String) { variables(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId) }",
+          { projectId, environmentId, serviceId: externalId },
+        );
+        const rawVars = data.variables ?? {};
+        const items: ConnectorEnvVar[] = Object.entries(rawVars)
+          .filter(([key]) => !isRailwayPlatformVar(key))
+          .map(([key, val]) => ({
+            key,
+            value: typeof val === "string" ? val : val == null ? "" : String(val),
+            isSecret: isLikelySecretKey(key),
+          }))
+          .sort((a, b) => a.key.localeCompare(b.key));
+        return { ok: true, items };
+      } catch (err) {
+        return {
+          ok: false,
+          items: [],
+          message: err instanceof Error ? err.message : "Railway variable lookup failed.",
+        };
+      }
+    },
+
+    async deleteEnvVar(creds, externalId, key, metadata) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true };
+      }
+      let projectId = typeof metadata?.projectId === "string" ? metadata.projectId : "";
+      let environmentId =
+        typeof metadata?.environmentId === "string" ? metadata.environmentId : "";
+      if (!projectId) {
+        const { projects } = await discoverProjects(creds.token);
+        const ownerProj = projects.find((p) =>
+          p.services?.edges?.some((e) => e.node.id === externalId),
+        );
+        if (ownerProj?.id) projectId = ownerProj.id;
+      }
+      if (!environmentId && projectId) {
+        try {
+          const detail = await gql<{
+            project?: {
+              environments?: { edges?: Array<{ node: { id: string; name: string } }> };
+            };
+          }>(
+            creds.token,
+            "query ($id: String!) { project(id: $id) { environments { edges { node { id name } } } } }",
+            { id: projectId },
+          );
+          const envs = detail.project?.environments?.edges?.map((e) => e.node) ?? [];
+          environmentId =
+            envs.find((e) => e.name.toLowerCase() === "production")?.id ?? envs[0]?.id ?? "";
+        } catch {
+          // Handled below
+        }
+      }
+      if (!projectId || !environmentId) {
+        return { ok: false, message: "Could not resolve Railway project/environment to delete variable." };
+      }
+      try {
+        await gql(
+          creds.token,
+          "mutation ($input: VariableDeleteInput!) { variableDelete(input: $input) }",
+          {
+            input: {
+              projectId,
+              environmentId,
+              serviceId: externalId,
+              name: key,
+            },
+          },
+        );
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : "Railway variable deletion failed.",
+        };
+      }
+    },
+
+    async destroy(creds, externalId) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, summary: "Removed draft Railway service." };
+      }
+      try {
+        await gql(
+          creds.token,
+          "mutation ($id: String!) { serviceDelete(id: $id) }",
+          { id: externalId },
+        );
+        return { ok: true, summary: `Deleted Railway service ${externalId}.` };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Railway service deletion failed.";
+        if (/not found/i.test(msg)) {
+          return { ok: true, summary: `Railway service ${externalId} was already deleted.` };
+        }
+        return { ok: false, summary: msg };
+      }
+    },
+
     async deploy(creds, input) {
       const projectId =
         typeof input.metadata?.projectId === "string" ? input.metadata.projectId : "";
-      const environmentId =
+      let environmentId =
         typeof input.metadata?.environmentId === "string" ? input.metadata.environmentId : "";
+      if (!environmentId && projectId) {
+        try {
+          const detail = await gql<{
+            project?: {
+              environments?: { edges?: Array<{ node: { id: string; name: string } }> };
+            };
+          }>(
+            creds.token,
+            "query ($id: String!) { project(id: $id) { environments { edges { node { id name } } } } }",
+            { id: projectId },
+          );
+          const envs = detail.project?.environments?.edges?.map((e) => e.node) ?? [];
+          environmentId =
+            envs.find((e) => e.name.toLowerCase() === "production")?.id ?? envs[0]?.id ?? "";
+        } catch {
+          // Fall through to missing environmentId check below
+        }
+      }
       if (!environmentId) {
         return {
           ok: false,
-          summary: "Railway deploy trigger requires environmentId on the service.",
+          summary:
+            "Railway deploy trigger could not resolve environmentId for this service. Re-sync Railway in Connections and retry.",
         };
       }
       if (input.envVars && Object.keys(input.envVars).length > 0 && projectId && this.syncEnvVars) {
@@ -831,16 +1868,39 @@ export function createRailwayConnector(
         }
       }
       try {
-        await gql(
+        const deployRes = await gql<{ serviceInstanceDeployV2?: string | boolean }>(
           creds.token,
           "mutation ($serviceId: String!, $environmentId: String!) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId) }",
           { serviceId: input.externalId, environmentId },
         );
+        let realDeploymentId =
+          typeof deployRes.serviceInstanceDeployV2 === "string" &&
+          deployRes.serviceInstanceDeployV2
+            ? deployRes.serviceInstanceDeployV2
+            : null;
+        if (!realDeploymentId) {
+          try {
+            const latestDep = await gql<{
+              deployments?: { edges?: Array<{ node: { id: string } }> };
+            }>(
+              creds.token,
+              "query ($serviceId: String!, $environmentId: String!) { deployments(input: { serviceId: $serviceId, environmentId: $environmentId }, first: 1) { edges { node { id } } } }",
+              { serviceId: input.externalId, environmentId },
+            );
+            realDeploymentId = latestDep.deployments?.edges?.[0]?.node?.id ?? null;
+          } catch {
+            // Non-fatal
+          }
+        }
         return {
           ok: true,
-          externalDeploymentId: `rw-${input.externalId}-${Date.now()}`,
+          externalDeploymentId: realDeploymentId ?? `rw-${input.externalId}-${Date.now()}`,
           status: "building",
           summary: `Triggered Railway deploy for ${input.name}.`,
+          metadata: {
+            ...(projectId ? { projectId } : {}),
+            environmentId,
+          },
         };
       } catch (err) {
         return {
@@ -851,40 +1911,423 @@ export function createRailwayConnector(
     },
 
     async provision(creds, input) {
+      const dockerImage =
+        input.dockerImage?.trim() ||
+        (typeof input.extra?.dockerImage === "string" ? input.extra.dockerImage.trim() : "");
+
       try {
-        const projRes = await gql<{
-          projectCreate?: {
-            id: string;
-            name: string;
-            environments?: { edges?: Array<{ node: { id: string; name: string } }> };
-          };
-        }>(
-          creds.token,
-          "mutation ($input: ProjectCreateInput!) { projectCreate(input: $input) { id name environments { edges { node { id name } } } } }",
-          { input: { name: input.name } },
-        );
-        const project = projRes.projectCreate;
+        // 1. Resolve authorized workspaceId for Railway OAuth / workspace-scoped tokens.
+        // Calling projectCreate without workspaceId returns "Not Authorized" on OAuth grants.
+        let workspaceId = creds.teamId?.trim() || undefined;
+        let workspaceName: string | undefined;
+        let hasWorkspaceScope = Boolean(workspaceId);
+        let externalProjects: Array<{ id: string; name: string; workspaceId: string }> = [];
+
+        if (!workspaceId) {
+          try {
+            const meWs = await gql<{
+              me?: { workspaces?: Array<{ id: string; name?: string }> };
+            }>(creds.token, "query { me { workspaces { id name } } }");
+            const firstWs = meWs.me?.workspaces?.[0];
+            if (firstWs?.id) {
+              workspaceId = firstWs.id;
+              workspaceName = firstWs.name;
+              hasWorkspaceScope = true;
+            }
+          } catch {
+            // Fall through to externalWorkspaces lookup.
+          }
+        }
+
+        if (!workspaceId) {
+          try {
+            const extWs = await gql<{
+              externalWorkspaces?: Array<{
+                id: string;
+                name?: string;
+                projects?: Array<{ id: string; name: string }>;
+              }>;
+            }>(creds.token, "query { externalWorkspaces { id name projects { id name } } }");
+            for (const ws of extWs.externalWorkspaces ?? []) {
+              if (!workspaceId && ws.id) {
+                workspaceId = ws.id;
+                workspaceName = ws.name;
+              }
+              for (const p of ws.projects ?? []) {
+                externalProjects.push({ id: p.id, name: p.name, workspaceId: ws.id });
+              }
+            }
+          } catch {
+            // Legacy personal API tokens may still succeed without explicit workspaceId.
+          }
+        }
+
+        // 2. Create or reuse an existing Railway project inside the authorized workspace.
+        type RailwayProjectDetail = {
+          id: string;
+          name: string;
+          environments?: { edges?: Array<{ node: { id: string; name: string } }> };
+          services?: { edges?: Array<{ node: { id: string; name: string } }> };
+        };
+
+        const loadProjectDetail = async (projectId: string): Promise<RailwayProjectDetail | undefined> => {
+          try {
+            const detail = await gql<{ project?: RailwayProjectDetail }>(
+              creds.token,
+              "query ($id: String!) { project(id: $id) { id name environments { edges { node { id name } } } services(first: 30) { edges { node { id name } } } } }",
+              { id: projectId },
+            );
+            return detail.project;
+          } catch {
+            return undefined;
+          }
+        };
+
+        let project: RailwayProjectDetail | undefined;
+
+        // First: if a sibling service in this Stepfield project already lives in a Railway project,
+        // reuse that same Railway project (keeps related services together & preserves Free-plan project slots).
+        const preferredProjectId =
+          typeof input.extra?.railwayProjectId === "string"
+            ? input.extra.railwayProjectId.trim()
+            : "";
+        if (preferredProjectId) {
+          project = await loadProjectDetail(preferredProjectId);
+        }
+
+        // Second: check if an existing Railway project already matches the Stepfield project or service name.
+        const desiredProjectName =
+          (typeof input.extra?.projectName === "string" && input.extra.projectName.trim()) ||
+          input.name;
+        if (!project) {
+          const { projects: discovered } = await discoverProjects(creds.token);
+          for (const dp of discovered) {
+            if (!externalProjects.some((p) => p.id === dp.id)) {
+              externalProjects.push({ id: dp.id, name: dp.name, workspaceId: workspaceId ?? "" });
+            }
+          }
+          const exactMatch = externalProjects.find(
+            (p) =>
+              p.name.toLowerCase() === desiredProjectName.toLowerCase() ||
+              p.name.toLowerCase() === input.name.toLowerCase(),
+          );
+          if (exactMatch) {
+            project = await loadProjectDetail(exactMatch.id);
+          }
+        }
+
+        const createProject = (wsId?: string) =>
+          gql<{ projectCreate?: RailwayProjectDetail }>(
+            creds.token,
+            "mutation ($input: ProjectCreateInput!) { projectCreate(input: $input) { id name environments { edges { node { id name } } } services(first: 30) { edges { node { id name } } } } }",
+            {
+              input: {
+                name: desiredProjectName,
+                ...(wsId ? { workspaceId: wsId } : {}),
+              },
+            },
+          );
+
+        if (!project) {
+          try {
+            const projRes = await createProject(workspaceId);
+            project = projRes.projectCreate;
+          } catch (projErr) {
+            const projMsg = projErr instanceof Error ? projErr.message : String(projErr);
+            const isAuthErr = /not authorized|unauthorized|forbidden/i.test(projMsg);
+            const isPlanLimitErr = /limit exceeded|free plan|upgrade/i.test(projMsg);
+
+            // Some personal API tokens reject an inferred external workspaceId; retry once without it.
+            if (workspaceId && isAuthErr) {
+              try {
+                const retryRes = await createProject(undefined);
+                project = retryRes.projectCreate;
+              } catch {
+                // Keep original auth error handling below.
+              }
+            }
+
+            // If Railway's Free plan rejected creating a brand-new project, reuse an existing
+            // project in the workspace instead of failing outright.
+            if (!project && isPlanLimitErr && externalProjects.length > 0) {
+              for (const candidate of externalProjects) {
+                const loaded = await loadProjectDetail(candidate.id);
+                if (loaded?.id) {
+                  project = loaded;
+                  break;
+                }
+              }
+            }
+
+            if (!project) {
+              if (isAuthErr) {
+                const detail = !hasWorkspaceScope
+                  ? "Your Railway OAuth connection only has project-level access, so it cannot create new Railway projects. Reconnect Railway in Connections and grant Workspace access, or connect with a Railway Account/Workspace token (https://railway.com/account/tokens)."
+                  : `Railway denied creating a project in ${workspaceName ? `workspace "${workspaceName}"` : "your workspace"} (Not Authorized). Reconnect Railway in Connections with Workspace deploy access, or paste a Railway Account/Workspace token (https://railway.com/account/tokens).`;
+                return { ok: false, message: detail };
+              }
+              if (isPlanLimitErr) {
+                return {
+                  ok: false,
+                  message: `Railway Free plan resource limit reached (${projMsg}). Delete unused Railway projects/services or upgrade at https://railway.com/account/plans.`,
+                };
+              }
+              return { ok: false, message: `Railway project creation failed: ${projMsg}` };
+            }
+          }
+        }
+
         if (!project?.id) {
           return { ok: false, message: "Railway projectCreate did not return a project id." };
         }
         const envId = project.environments?.edges?.[0]?.node?.id ?? "";
 
-        const svcRes = await gql<{ serviceCreate?: { id: string; name: string } }>(
-          creds.token,
-          "mutation ($input: ServiceCreateInput!) { serviceCreate(input: $input) { id name } }",
-          {
-            input: {
-              projectId: project.id,
-              name: input.name,
-              ...(input.repoFullName
-                ? { source: { repo: input.repoFullName }, branch: input.branch || "main" }
-                : {}),
-            },
-          },
-        );
-        const svc = svcRes.serviceCreate;
+        // 3. Adopt matching service inside this Railway project if present, or create a new one.
+        const isManagedPostgres = input.kind === "database";
+        const isManagedRedis = input.kind === "cache";
+        const effectiveImage =
+          dockerImage ||
+          (isManagedPostgres
+            ? "ghcr.io/railwayapp-templates/postgres-ssl:16"
+            : isManagedRedis
+              ? "redis:7-alpine"
+              : "");
+
+        let svc: { id: string; name: string } | undefined =
+          project.services?.edges?.find(
+            (e) => e.node.name.toLowerCase() === input.name.toLowerCase(),
+          )?.node;
+
+        if (!svc) {
+          const serviceInput: Record<string, unknown> = {
+            projectId: project.id,
+            name: input.name,
+          };
+          if (effectiveImage) {
+            serviceInput.source = { image: effectiveImage };
+          } else if (input.repoFullName) {
+            serviceInput.source = { repo: input.repoFullName };
+            serviceInput.branch = input.branch || "main";
+          }
+
+          try {
+            const svcRes = await gql<{ serviceCreate?: { id: string; name: string } }>(
+              creds.token,
+              "mutation ($input: ServiceCreateInput!) { serviceCreate(input: $input) { id name } }",
+              { input: serviceInput },
+            );
+            svc = svcRes.serviceCreate;
+          } catch (svcErr) {
+            const svcMsg = svcErr instanceof Error ? svcErr.message : String(svcErr);
+            if (/limit exceeded|free plan|upgrade/i.test(svcMsg)) {
+              return {
+                ok: false,
+                message: `Railway Free plan service limit reached (${svcMsg}). Remove an unused service in Railway or upgrade at https://railway.com/account/plans.`,
+              };
+            }
+            if (
+              !effectiveImage &&
+              input.repoFullName &&
+              /not authorized|unauthorized|forbidden|repo|github/i.test(svcMsg)
+            ) {
+              return {
+                ok: false,
+                message: `Railway cannot access GitHub repository ${input.repoFullName} (${svcMsg}). Grant the Railway GitHub App access to this repository at https://github.com/settings/installations, or deploy via a Docker image.`,
+              };
+            }
+            return { ok: false, message: `Railway service creation failed: ${svcMsg}` };
+          }
+        }
+
         if (!svc?.id) {
           return { ok: false, message: "Railway serviceCreate did not return a service id." };
+        }
+
+        // 3b. Managed Postgres or Redis inside the shared Railway project:
+        // attach persistent volume, configure credentials, open TCP proxy, and capture connection outputs.
+        if (isManagedPostgres || isManagedRedis) {
+          const secretPassword = randomBytes(20).toString("hex");
+          const internalHost = `${svc.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}.railway.internal`;
+          const managedVars: Record<string, string> = isManagedPostgres
+            ? {
+                POSTGRES_USER: "postgres",
+                POSTGRES_PASSWORD: secretPassword,
+                POSTGRES_DB: "railway",
+                PGUSER: "postgres",
+                PGPASSWORD: secretPassword,
+                PGDATABASE: "railway",
+                PGPORT: "5432",
+                PGDATA: "/var/lib/postgresql/data/pgdata",
+                RAILWAY_TCP_APPLICATION_PORT: "5432",
+                DATABASE_URL: `postgresql://postgres:${secretPassword}@${internalHost}:5432/railway`,
+                ...(input.envVars ?? {}),
+              }
+            : {
+                REDISUSER: "default",
+                REDISPASSWORD: secretPassword,
+                REDISPORT: "6379",
+                RAILWAY_TCP_APPLICATION_PORT: "6379",
+                REDIS_URL: `redis://default:${secretPassword}@${internalHost}:6379`,
+                ...(input.envVars ?? {}),
+              };
+
+          if (envId && this.syncEnvVars) {
+            await this.syncEnvVars(creds, svc.id, managedVars, {
+              projectId: project.id,
+              environmentId: envId,
+            });
+          }
+
+          if (envId) {
+            // Attach persistent volume (non-fatal if volume already exists on adopted service)
+            try {
+              await gql(
+                creds.token,
+                "mutation ($input: VolumeCreateInput!) { volumeCreate(input: $input) { id } }",
+                {
+                  input: {
+                    projectId: project.id,
+                    environmentId: envId,
+                    serviceId: svc.id,
+                    mountPath: isManagedPostgres ? "/var/lib/postgresql/data" : "/data",
+                  },
+                },
+              );
+            } catch {
+              // Non-fatal
+            }
+
+            // Configure Redis authenticated start command so password protection is active
+            if (isManagedRedis) {
+              try {
+                await gql(
+                  creds.token,
+                  "mutation ($serviceId: String!, $environmentId: String!, $input: ServiceInstanceUpdateInput!) { serviceInstanceUpdate(serviceId: $serviceId, environmentId: $environmentId, input: $input) }",
+                  {
+                    serviceId: svc.id,
+                    environmentId: envId,
+                    input: {
+                      startCommand:
+                        "redis-server --requirepass $REDISPASSWORD --appendonly yes",
+                    },
+                  },
+                );
+              } catch {
+                // Non-fatal
+              }
+            }
+          }
+
+          // Provision TCP proxy so external hosts (e.g., Vercel / Render) can reach this Railway DB/Redis
+          let publicTcpUrl: string | null = null;
+          if (envId) {
+            try {
+              const tcpRes = await gql<{
+                tcpProxyCreate?: { domain?: string; proxyPort?: number };
+              }>(
+                creds.token,
+                "mutation ($input: TCPProxyCreateInput!) { tcpProxyCreate(input: $input) { domain proxyPort } }",
+                {
+                  input: {
+                    environmentId: envId,
+                    serviceId: svc.id,
+                    applicationPort: isManagedPostgres ? 5432 : 6379,
+                  },
+                },
+              );
+              const tcpDomain = tcpRes.tcpProxyCreate?.domain;
+              const tcpPort = tcpRes.tcpProxyCreate?.proxyPort;
+              if (tcpDomain && tcpPort) {
+                publicTcpUrl = isManagedPostgres
+                  ? `postgresql://postgres:${secretPassword}@${tcpDomain}:${tcpPort}/railway`
+                  : `redis://default:${secretPassword}@${tcpDomain}:${tcpPort}`;
+                if (this.syncEnvVars) {
+                  await this.syncEnvVars(
+                    creds,
+                    svc.id,
+                    isManagedPostgres
+                      ? { DATABASE_PUBLIC_URL: publicTcpUrl }
+                      : { REDIS_PUBLIC_URL: publicTcpUrl },
+                    { projectId: project.id, environmentId: envId },
+                  );
+                }
+              }
+            } catch {
+              // Non-fatal: internal Railway private networking still works seamlessly
+            }
+
+            try {
+              await gql(
+                creds.token,
+                "mutation ($serviceId: String!, $environmentId: String!) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId) }",
+                { serviceId: svc.id, environmentId: envId },
+              );
+            } catch {
+              // Auto-deploy may already have started on serviceCreate
+            }
+          }
+
+          const resolvedUrl =
+            publicTcpUrl ??
+            (isManagedPostgres ? managedVars.DATABASE_URL! : managedVars.REDIS_URL!);
+          const outputs: Record<string, string> = isManagedPostgres
+            ? {
+                DATABASE_URL: resolvedUrl,
+                DIRECT_URL: resolvedUrl,
+                RAILWAY_DATABASE_REF: `\${{${svc.name}.DATABASE_URL}}`,
+              }
+            : {
+                REDIS_URL: resolvedUrl,
+                RAILWAY_REDIS_REF: `\${{${svc.name}.REDIS_URL}}`,
+              };
+
+          return {
+            ok: true,
+            externalId: svc.id,
+            name: `${project.name} / ${svc.name}`,
+            url: `https://railway.com/project/${project.id}`,
+            region: input.region ?? "us-west1",
+            outputs,
+            metadata: {
+              projectId: project.id,
+              projectName: project.name,
+              environmentId: envId,
+              serviceName: svc.name,
+              dockerImage: effectiveImage,
+              managedDatastore: isManagedPostgres ? "postgres" : "redis",
+              ...(workspaceId ? { workspaceId } : {}),
+            },
+          };
+        }
+
+        // 4. Apply optional monorepo rootDirectory / build / start commands.
+        const cleanRootDir =
+          input.rootDirectory?.trim() && input.rootDirectory.trim() !== "."
+            ? input.rootDirectory.trim()
+            : undefined;
+        if (
+          envId &&
+          (cleanRootDir || input.buildCommand?.trim() || input.startCommand?.trim())
+        ) {
+          const instanceInput: Record<string, unknown> = {};
+          if (cleanRootDir) {
+            instanceInput.rootDirectory = cleanRootDir;
+          }
+          if (input.buildCommand?.trim()) {
+            instanceInput.buildCommand = input.buildCommand.trim();
+          }
+          if (input.startCommand?.trim()) {
+            instanceInput.startCommand = input.startCommand.trim();
+          }
+          try {
+            await gql(
+              creds.token,
+              "mutation ($serviceId: String!, $environmentId: String!, $input: ServiceInstanceUpdateInput!) { serviceInstanceUpdate(serviceId: $serviceId, environmentId: $environmentId, input: $input) }",
+              { serviceId: svc.id, environmentId: envId, input: instanceInput },
+            );
+          } catch {
+            // Non-fatal; build settings can still be adjusted in Railway dashboard.
+          }
         }
 
         if (input.envVars && Object.keys(input.envVars).length > 0 && envId && this.syncEnvVars) {
@@ -895,27 +2338,47 @@ export function createRailwayConnector(
         }
 
         let domainUrl: string | null = null;
+        let realDeploymentId: string | null = null;
         if (envId) {
-          try {
-            const domRes = await gql<{ serviceDomainCreate?: { domain?: string } }>(
-              creds.token,
-              "mutation ($input: ServiceDomainCreateInput!) { serviceDomainCreate(input: $input) { domain } }",
-              { input: { serviceId: svc.id, environmentId: envId } },
-            );
-            if (domRes.serviceDomainCreate?.domain) {
-              domainUrl = `https://${domRes.serviceDomainCreate.domain}`;
+          if (input.kind !== "worker" && input.kind !== "queue") {
+            try {
+              const domRes = await gql<{ serviceDomainCreate?: { domain?: string } }>(
+                creds.token,
+                "mutation ($input: ServiceDomainCreateInput!) { serviceDomainCreate(input: $input) { domain } }",
+                { input: { serviceId: svc.id, environmentId: envId } },
+              );
+              if (domRes.serviceDomainCreate?.domain) {
+                domainUrl = `https://${domRes.serviceDomainCreate.domain}`;
+              }
+            } catch {
+              // Non-fatal; domain may already exist or not be needed for workers
             }
-          } catch {
-            // Non-fatal; domain may already exist or not be needed for workers
           }
           try {
-            await gql(
+            const deployRes = await gql<{ serviceInstanceDeployV2?: string | boolean }>(
               creds.token,
               "mutation ($serviceId: String!, $environmentId: String!) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId) }",
               { serviceId: svc.id, environmentId: envId },
             );
+            if (typeof deployRes.serviceInstanceDeployV2 === "string" && deployRes.serviceInstanceDeployV2) {
+              realDeploymentId = deployRes.serviceInstanceDeployV2;
+            }
           } catch {
-            // Deploy may already auto-trigger on serviceCreate with source repo
+            // Deploy may already auto-trigger on serviceCreate with source repo/image
+          }
+          if (!realDeploymentId) {
+            try {
+              const latestDep = await gql<{
+                deployments?: { edges?: Array<{ node: { id: string } }> };
+              }>(
+                creds.token,
+                "query ($serviceId: String!, $environmentId: String!) { deployments(input: { serviceId: $serviceId, environmentId: $environmentId }, first: 1) { edges { node { id } } } }",
+                { serviceId: svc.id, environmentId: envId },
+              );
+              realDeploymentId = latestDep.deployments?.edges?.[0]?.node?.id ?? null;
+            } catch {
+              // Non-fatal
+            }
           }
         }
 
@@ -931,10 +2394,12 @@ export function createRailwayConnector(
             API_URL: liveUrl,
           },
           deployment: {
-            externalDeploymentId: `rw-init-${svc.id}`,
+            externalDeploymentId: realDeploymentId ?? `rw-init-${svc.id}`,
             serviceExternalId: svc.id,
             commitSha: null,
-            commitMessage: `Provisioned & deployed ${svc.name} on Railway`,
+            commitMessage: dockerImage
+              ? `Deployed ${dockerImage} on Railway`
+              : `Provisioned & deployed ${svc.name} on Railway`,
             branch: input.branch || "main",
             environment: "production",
             status: "building",
@@ -948,7 +2413,10 @@ export function createRailwayConnector(
             projectId: project.id,
             projectName: project.name,
             environmentId: envId,
-            repo: input.repoFullName ?? null,
+            serviceName: svc.name,
+            ...(workspaceId ? { workspaceId } : {}),
+            repo: dockerImage ? null : (input.repoFullName ?? null),
+            ...(dockerImage ? { dockerImage } : {}),
           },
         };
       } catch (err) {
@@ -1109,6 +2577,28 @@ export function createFlyConnector(
       return defaultExecute("Fly.io", action);
     },
 
+    async destroy(creds, externalId) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, summary: "Removed draft Fly.io app." };
+      }
+      const res = await providerFetch(
+        fetchImpl,
+        `${FLY_API}/apps/${encodeURIComponent(externalId)}`,
+        {
+          method: "DELETE",
+          headers: flyAuthHeader(creds.token),
+        },
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Fly.io app deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, summary: `Deleted Fly.io app ${externalId}.` };
+    },
+
     verifyWebhook() {
       return false;
     },
@@ -1224,6 +2714,28 @@ export function createNetlifyConnector(
 
     async execute(_creds, action) {
       return defaultExecute("Netlify", action);
+    },
+
+    async destroy(creds, externalId) {
+      if (!externalId || externalId.startsWith("draft:")) {
+        return { ok: true, summary: "Removed draft Netlify site." };
+      }
+      const res = await providerFetch(
+        fetchImpl,
+        `${NETLIFY_API}/sites/${encodeURIComponent(externalId)}`,
+        {
+          method: "DELETE",
+          headers: bearerHeaders(creds.token),
+        },
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Netlify site deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, summary: `Deleted Netlify site ${externalId}.` };
     },
 
     verifyWebhook() {

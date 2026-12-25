@@ -1,60 +1,123 @@
-import type { BoardNode, Deployment, ProjectBoardResponse } from "@stepfield/contracts";
+import type {
+  BoardNode,
+  Deployment,
+  ProjectBoardResponse,
+  ProjectRepository,
+} from "@stepfield/contracts";
 import { Button } from "@stepfield/ui";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@stepfield/ui/popover";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@stepfield/ui/tooltip";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Background,
   BackgroundVariant,
-  MarkerType,
+  ConnectionLineType,
+  ConnectionMode,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
   useNodesState,
   useReactFlow,
   type Connection,
-  type Edge,
+  type EdgeTypes,
+  type FitViewOptions,
   type NodeTypes,
 } from "@xyflow/react";
 import {
+  GitCompareArrows,
+  Grip,
   Layers,
   LayoutGrid,
   Maximize2,
   Minus,
+  Network,
   Plus,
   Redo2,
   Rocket,
+  RotateCcw,
   Undo2,
+  Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { api } from "~/lib/api";
 import { AddServiceDialog } from "./add-service-dialog";
+import {
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  computeSmartAutoLayout,
+  repairNodeOverlaps,
+  type NodePositionItem,
+} from "./board-layout";
+import { DeleteServiceDialog } from "./delete-service-dialog";
 import { DeployStackDialog } from "./deploy-stack-dialog";
+import { InfraDotConnectorEdge, type InfraDotEdge } from "./infra-dot-edge";
 import { InfraServiceNode, type InfraFlowNode } from "./infra-service-node";
-import { ServiceInspectorDrawer } from "./service-inspector-drawer";
+import { NodeQuickMenu, type InspectorInitialTab } from "./node-quick-menu";
+import {
+  ServiceInspectorDrawer,
+  type DrawerTab,
+} from "./service-inspector-drawer";
 
 const NODE_TYPES: NodeTypes = {
   infraService: InfraServiceNode,
 };
 
-function computeAutoPosition(node: BoardNode, laneCounters: Map<string, number>) {
-  const colByKind: Record<string, number> = {
-    repo: 80,
-    dns: 80,
-    frontend: 400,
-    api: 400,
-    worker: 400,
-    database: 740,
-    cache: 740,
-    queue: 740,
-    observability: 1060,
-  };
-  const col = colByKind[node.kind] ?? 400;
-  const colKey = String(col);
-  const idx = laneCounters.get(colKey) ?? 0;
-  laneCounters.set(colKey, idx + 1);
-  return { x: col, y: 80 + idx * 156 };
+const EDGE_TYPES: EdgeTypes = {
+  dotConnector: InfraDotConnectorEdge,
+};
+
+const FIT_VIEW_OPTIONS: FitViewOptions = {
+  padding: { top: "96px", right: "96px", bottom: "96px", left: "112px" },
+  maxZoom: 0.98,
+  minZoom: 0.35,
+};
+
+const CONNECTION_LINE_STYLE = {
+  stroke: "var(--accent)",
+  strokeWidth: 2,
+  strokeDasharray: "2 7",
+  strokeLinecap: "round" as const,
+};
+
+const SNAP_GRID: [number, number] = [20, 20];
+const PRO_OPTIONS = { hideAttribution: true };
+const BG_DOT_COLOR = "color-mix(in srgb, var(--foreground) 15%, transparent)";
+
+function pickHandlesForEdge(
+  srcPos: { x: number; y: number } | undefined,
+  tgtPos: { x: number; y: number } | undefined,
+): { sourceHandle: string; targetHandle: string } {
+  if (!srcPos || !tgtPos) {
+    return { sourceHandle: "right", targetHandle: "left" };
+  }
+  const dx = tgtPos.x - srcPos.x;
+  const dy = tgtPos.y - srcPos.y;
+  if (Math.abs(dx) >= Math.abs(dy) * 0.6) {
+    return dx >= 0
+      ? { sourceHandle: "right", targetHandle: "left" }
+      : { sourceHandle: "left", targetHandle: "right" };
+  }
+  return dy >= 0
+    ? { sourceHandle: "bottom", targetHandle: "top" }
+    : { sourceHandle: "top", targetHandle: "bottom" };
 }
 
-type HistorySnapshot = Array<{ id: string; x: number; y: number }>;
+type HistorySnapshot = NodePositionItem[];
 
 function InfraCanvasInner({
   orgId,
@@ -62,102 +125,220 @@ function InfraCanvasInner({
   projectId,
   projectSlug,
   projectName,
+  repoFullName,
   defaultBranch,
+  repositories = [],
   board,
   projectDeployments,
   addDialogOpen,
   onAddDialogOpenChange,
   onNotice,
+  fullBleed = false,
 }: {
   orgId: string;
   orgSlug: string;
   projectId: string;
   projectSlug: string;
   projectName: string;
+  repoFullName?: string | null;
   defaultBranch: string;
+  repositories?: ProjectRepository[];
   board: ProjectBoardResponse;
   projectDeployments: Deployment[];
   addDialogOpen: boolean;
   onAddDialogOpenChange: (open: boolean) => void;
   onNotice: (notice: { kind: "ok" | "error"; text: string }) => void;
+  fullBleed?: boolean;
 }) {
   const queryClient = useQueryClient();
   const rf = useReactFlow();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [showEdgeLabels, setShowEdgeLabels] = useState(true);
-  const [snapToGrid, setSnapToGrid] = useState(true);
+  const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab | undefined>(undefined);
+  const [drawerTabNonce, setDrawerTabNonce] = useState(0);
+  const [quickMenu, setQuickMenu] = useState<{
+    nodeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [hideConnections, setHideConnections] = useState(false);
+  const [showNetworkTraffic, setShowNetworkTraffic] = useState(true);
+  const [showVariableRefs, setShowVariableRefs] = useState(true);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [layersMenuOpen, setLayersMenuOpen] = useState(false);
   const [deployOpen, setDeployOpen] = useState(false);
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
+  const [layoutRevision, setLayoutRevision] = useState(0);
+  const [isInteracting, setIsInteracting] = useState(false);
   const saveTimerRef = useRef<number | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+  const localPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const selectedNodeIdRef = useRef<string | null>(null);
+  selectedNodeIdRef.current = selectedNodeId;
 
-  const initialNodes = useMemo<InfraFlowNode[]>(() => {
-    const laneCounters = new Map<string, number>();
-    return board.nodes.map((n) => {
+  useEffect(() => {
+    return () => {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+    };
+  }, []);
+
+  const smartFallbackPositions = useMemo(() => {
+    const laid = computeSmartAutoLayout(board.nodes, board.edges);
+    return new Map(laid.map((p) => [p.id, { x: p.x, y: p.y }]));
+  }, [board.nodes, board.edges]);
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<InfraFlowNode>(
+    board.nodes.map((n) => {
       const pos =
         typeof n.positionX === "number" && typeof n.positionY === "number"
           ? { x: n.positionX, y: n.positionY }
-          : computeAutoPosition(n, laneCounters);
+          : (smartFallbackPositions.get(n.id) ?? { x: 120, y: 100 });
       return {
         id: n.id,
-        type: "infraService",
+        type: "infraService" as const,
         position: pos,
+        width: CARD_WIDTH,
+        height: CARD_HEIGHT,
         data: {
           node: n,
-          selected: n.id === selectedNodeId,
-          onSelect: setSelectedNodeId,
+          selected: false,
         },
       };
+    }),
+  );
+
+  // Sync structural/metadata changes from board.nodes WITHOUT clobbering live dragged or auto-laid-out positions.
+  useEffect(() => {
+    setNodes((prev) => {
+      const prevById = new Map(prev.map((item) => [item.id, item]));
+      const next = board.nodes.map((n) => {
+        const existing = prevById.get(n.id);
+        const localPos = localPositionsRef.current.get(n.id);
+        const savedPos =
+          typeof n.positionX === "number" && typeof n.positionY === "number"
+            ? { x: n.positionX, y: n.positionY }
+            : null;
+        const pos =
+          existing?.position ??
+          localPos ??
+          savedPos ??
+          smartFallbackPositions.get(n.id) ??
+          { x: 120, y: 100 };
+        localPositionsRef.current.set(n.id, pos);
+        const isSel = n.id === selectedNodeIdRef.current;
+        if (
+          existing &&
+          existing.data.node === n &&
+          existing.data.selected === isSel &&
+          existing.position.x === pos.x &&
+          existing.position.y === pos.y
+        ) {
+          return existing;
+        }
+        return {
+          id: n.id,
+          type: "infraService" as const,
+          position: pos,
+          width: CARD_WIDTH,
+          height: CARD_HEIGHT,
+          data: {
+            node: n,
+            selected: isSel,
+          },
+        };
+      });
+      return next;
     });
-  }, [board.nodes, selectedNodeId]);
+    setLayoutRevision((r) => r + 1);
+  }, [board.nodes, smartFallbackPositions, setNodes]);
 
-  const initialEdges = useMemo<Edge[]>(() => {
-    return board.edges.map((e) => ({
-      id: e.id,
-      source: e.source,
-      target: e.target,
-      type: "smoothstep",
-      animated: e.edgeKind === "env_wire" || e.edgeKind === "deploys",
-      label: showEdgeLabels ? e.label : undefined,
-      style: {
-        stroke:
-          e.edgeKind === "dns_route"
-            ? "var(--accent)"
-            : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-        strokeWidth: 1.5,
-        strokeDasharray: "4 4",
-      },
-      labelStyle: {
-        fill: "var(--muted-foreground)",
-        fontSize: 11,
-        fontFamily: "var(--font-mono)",
-      },
-      labelBgStyle: {
-        fill: "var(--sf-panel)",
-        fillOpacity: 0.9,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color:
-          e.edgeKind === "dns_route"
-            ? "var(--accent)"
-            : "color-mix(in srgb, var(--muted-foreground) 70%, transparent)",
-        width: 14,
-        height: 14,
-      },
-    }));
-  }, [board.edges, showEdgeLabels]);
+  // Selection changes ONLY toggle data.selected — never alter card coordinates.
+  useEffect(() => {
+    setNodes((curr) =>
+      curr.map((item) => {
+        const isSel = item.id === selectedNodeId;
+        if (item.data.selected === isSel) return item;
+        return {
+          ...item,
+          data: {
+            ...item.data,
+            selected: isSel,
+          },
+        };
+      }),
+    );
+  }, [selectedNodeId, setNodes]);
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<InfraFlowNode>(initialNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  // Seed undo history once with initial node positions (does NOT re-run on drag frames)
+  const historySeededRef = useRef(false);
+  useEffect(() => {
+    if (!historySeededRef.current && board.nodes.length > 0) {
+      historySeededRef.current = true;
+      const initialSnap = board.nodes.map((n) => {
+        const pos =
+          localPositionsRef.current.get(n.id) ??
+          (typeof n.positionX === "number" && typeof n.positionY === "number"
+            ? { x: n.positionX, y: n.positionY }
+            : (smartFallbackPositions.get(n.id) ?? { x: 120, y: 100 }));
+        return { id: n.id, x: pos.x, y: pos.y };
+      });
+      setHistory([initialSnap]);
+      setHistoryIdx(0);
+    }
+  }, [board.nodes, smartFallbackPositions]);
+
+  // Compute edges ONLY when board.edges, layer toggles, or committed layoutRevision changes —
+  // NEVER on every 60fps mousemove drag frame!
+  const computedEdges = useMemo<InfraDotEdge[]>(() => {
+    void layoutRevision;
+    if (hideConnections) return [];
+
+    return board.edges
+      .filter((e) => {
+        if (e.edgeKind === "env_wire") return showVariableRefs;
+        if (e.edgeKind === "deploys" || e.edgeKind === "dns_route") {
+          return showNetworkTraffic;
+        }
+        return showNetworkTraffic || showVariableRefs;
+      })
+      .map((e) => {
+        const srcPos =
+          localPositionsRef.current.get(e.source) ?? smartFallbackPositions.get(e.source);
+        const tgtPos =
+          localPositionsRef.current.get(e.target) ?? smartFallbackPositions.get(e.target);
+        const handles = pickHandlesForEdge(srcPos, tgtPos);
+        return {
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          sourceHandle: handles.sourceHandle,
+          targetHandle: handles.targetHandle,
+          type: "dotConnector",
+          data: {
+            edgeKind: e.edgeKind,
+            label: e.label,
+            showLabel: e.edgeKind === "env_wire" && showVariableRefs,
+            animatedFlow: showNetworkTraffic,
+          },
+        };
+      });
+  }, [
+    board.edges,
+    hideConnections,
+    showNetworkTraffic,
+    showVariableRefs,
+    layoutRevision,
+    smartFallbackPositions,
+  ]);
+
+  const [edges, setEdges, onEdgesChange] = useEdgesState<InfraDotEdge>(computedEdges);
 
   useEffect(() => {
-    setNodes(initialNodes);
-  }, [initialNodes, setNodes]);
-
-  useEffect(() => {
-    setEdges(initialEdges);
-  }, [initialEdges, setEdges]);
+    setEdges(computedEdges);
+  }, [computedEdges, setEdges]);
 
   const saveLayoutMutation = useMutation({
     mutationFn: (positions: Array<{ serviceId: string; x: number; y: number }>) =>
@@ -176,22 +357,126 @@ function InfraCanvasInner({
         },
         orgId,
       ),
-    onSuccess: () => {
+    onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
-      onNotice({ kind: "ok", text: "Connected service dependency edge for auto env wiring." });
+      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["service-env", orgId, projectId] });
+      const keys = res.wiredKeys ?? [];
+      if (keys.length > 0 && res.sourceName && res.targetName) {
+        onNotice({
+          kind: "ok",
+          text: `Auto-wired ${keys.join(", ")} (${res.sourceName} → ${res.targetName}).`,
+        });
+      } else if (res.edgeKind === "dns_route" && res.sourceName && res.targetName) {
+        onNotice({
+          kind: "ok",
+          text: `Connected DNS route (${res.sourceName} → ${res.targetName}).`,
+        });
+      } else {
+        onNotice({ kind: "ok", text: "Connected service dependency on Infra Board." });
+      }
+    },
+  });
+
+  const deployQuickNodeMutation = useMutation({
+    mutationFn: (node: BoardNode) => api.deploySingleService(projectId, node.id, orgId),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["deployments", orgId] });
+      onNotice({ kind: res.ok ? "ok" : "error", text: res.summary });
+    },
+    onError: (err) => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not deploy service.",
+      });
+    },
+  });
+
+  const unlinkQuickNodeMutation = useMutation({
+    mutationFn: (node: BoardNode) =>
+      api.removeBoardService(projectId, node.id, orgId, "unlink"),
+    onSuccess: (res, node) => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
+      if (selectedNodeId === node.id) setSelectedNodeId(null);
+      setDeleteTargetId(null);
+      onNotice({
+        kind: "ok",
+        text: res.deleted
+          ? `Removed draft "${node.label}" from the Infra Board.`
+          : `Unlinked "${node.label}" from this project (your cloud service remains untouched).`,
+      });
+    },
+    onError: (err) => {
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not unlink service.",
+      });
+    },
+  });
+
+  const destroyServiceMutation = useMutation({
+    mutationFn: (node: BoardNode) =>
+      api.removeBoardService(projectId, node.id, orgId, "destroy"),
+    onSuccess: (res, node) => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["deployments", orgId] });
+      if (selectedNodeId === node.id) setSelectedNodeId(null);
+      setDeleteTargetId(null);
+      onNotice({
+        kind: "ok",
+        text:
+          res.summary ??
+          (res.destroyedRemote
+            ? `Permanently deleted "${node.label}" from ${node.provider}.`
+            : `Removed "${node.label}" from the Infra Board.`),
+      });
+    },
+    onError: (err) => {
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not delete deployment.",
+      });
     },
   });
 
   const persistPositions = useCallback(
     (snapshot: HistorySnapshot) => {
+      const roundedById = new Map<string, { x: number; y: number }>();
+      for (const p of snapshot) {
+        const pos = { x: Math.round(p.x), y: Math.round(p.y) };
+        localPositionsRef.current.set(p.id, pos);
+        roundedById.set(p.id, pos);
+      }
+
+      // Optimistically sync positions into React Query cache so re-renders & tab switches never snap back
+      queryClient.setQueryData<ProjectBoardResponse>(
+        ["project-board", orgId, projectId],
+        (prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            nodes: prev.nodes.map((node) => {
+              const next = roundedById.get(node.id);
+              return next ? { ...node, positionX: next.x, positionY: next.y } : node;
+            }),
+          };
+        },
+      );
+
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         saveLayoutMutation.mutate(
           snapshot.map((p) => ({ serviceId: p.id, x: Math.round(p.x), y: Math.round(p.y) })),
         );
-      }, 320);
+      }, 280);
     },
-    [saveLayoutMutation],
+    [saveLayoutMutation, queryClient, orgId, projectId],
   );
 
   const pushHistory = useCallback(
@@ -202,49 +487,201 @@ function InfraCanvasInner({
     [historyIdx],
   );
 
+  const fitCanvasWithGap = useCallback(
+    (duration = 240) => {
+      void rf.fitView({ ...FIT_VIEW_OPTIONS, duration });
+    },
+    [rf],
+  );
+
+  const onNodeDragStart = useCallback(() => {
+    setIsInteracting(true);
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+    setQuickMenu(null);
+  }, []);
+
   const onNodeDragStop = useCallback(() => {
-    const snap = nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
+    setIsInteracting(false);
+    const liveNodes = rf.getNodes();
+    const snap = liveNodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
     pushHistory(snap);
     persistPositions(snap);
-  }, [nodes, pushHistory, persistPositions]);
+    setLayoutRevision((r) => r + 1);
+  }, [rf, pushHistory, persistPositions]);
 
-  const handleAutoArrange = useCallback(() => {
-    const laneCounters = new Map<string, number>();
-    const arranged = board.nodes.map((n) => {
-      const pos = computeAutoPosition(n, laneCounters);
-      return { id: n.id, x: pos.x, y: pos.y };
-    });
-    setNodes((curr) =>
-      curr.map((item) => {
-        const match = arranged.find((a) => a.id === item.id);
-        return match ? { ...item, position: { x: match.x, y: match.y } } : item;
-      }),
-    );
-    pushHistory(arranged);
-    persistPositions(arranged);
-    window.setTimeout(() => void rf.fitView({ padding: 0.24, duration: 240 }), 40);
-  }, [board.nodes, setNodes, pushHistory, persistPositions, rf]);
+  const applyPositions = useCallback(
+    (nextPositions: NodePositionItem[], shouldFit = true) => {
+      const posById = new Map(nextPositions.map((p) => [p.id, p]));
+      setNodes((curr) =>
+        curr.map((item) => {
+          const match = posById.get(item.id);
+          return match ? { ...item, position: { x: match.x, y: match.y } } : item;
+        }),
+      );
+      pushHistory(nextPositions);
+      persistPositions(nextPositions);
+      setLayoutRevision((r) => r + 1);
+      if (shouldFit) {
+        window.setTimeout(() => fitCanvasWithGap(260), 40);
+      }
+    },
+    [setNodes, pushHistory, persistPositions, fitCanvasWithGap],
+  );
+
+  const handleAutoLayout = useCallback(() => {
+    setLayoutMenuOpen(false);
+    const arranged = computeSmartAutoLayout(board.nodes, board.edges);
+    applyPositions(arranged, true);
+  }, [board.nodes, board.edges, applyPositions]);
+
+  const handleRepairOverlaps = useCallback(() => {
+    setLayoutMenuOpen(false);
+    const current = rf
+      .getNodes()
+      .map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
+    const { positions, repairedCount } = repairNodeOverlaps(current);
+    if (repairedCount === 0) {
+      onNotice({ kind: "ok", text: "No overlapping service cards found." });
+      return;
+    }
+    applyPositions(positions, true);
+    onNotice({ kind: "ok", text: "Separated overlapping service cards." });
+  }, [rf, applyPositions, onNotice]);
+
+  const handleResetCanvas = useCallback(() => {
+    setLayoutMenuOpen(false);
+    setHideConnections(false);
+    setShowNetworkTraffic(true);
+    setShowVariableRefs(true);
+    const arranged = computeSmartAutoLayout(board.nodes, board.edges);
+    applyPositions(arranged, true);
+  }, [board.nodes, board.edges, applyPositions]);
 
   const applyHistoryAt = useCallback(
     (idx: number) => {
       const snap = history[idx];
       if (!snap) return;
       setHistoryIdx(idx);
+      const posById = new Map(snap.map((p) => [p.id, p]));
       setNodes((curr) =>
         curr.map((item) => {
-          const match = snap.find((p) => p.id === item.id);
+          const match = posById.get(item.id);
           return match ? { ...item, position: { x: match.x, y: match.y } } : item;
         }),
       );
       persistPositions(snap);
+      setLayoutRevision((r) => r + 1);
     },
     [history, setNodes, persistPositions],
+  );
+
+  const handleNodeClick = useCallback((ev: ReactMouseEvent, n: InfraFlowNode) => {
+    if (ev.detail >= 2) return;
+    setQuickMenu(null);
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+    }
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
+      setSelectedNodeId(n.id);
+    }, 190);
+  }, []);
+
+  const handleNodeDoubleClick = useCallback((ev: ReactMouseEvent, n: InfraFlowNode) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+    setQuickMenu({
+      nodeId: n.id,
+      x: ev.clientX,
+      y: ev.clientY,
+    });
+  }, []);
+
+  const handleNodeContextMenu = useCallback((ev: ReactMouseEvent, n: InfraFlowNode) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+    setQuickMenu({
+      nodeId: n.id,
+      x: ev.clientX,
+      y: ev.clientY,
+    });
+  }, []);
+
+  const handlePaneClick = useCallback(() => {
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+    setQuickMenu(null);
+    setSelectedNodeId(null);
+  }, []);
+
+  const handleConnect = useCallback(
+    (conn: Connection) => {
+      if (conn.source && conn.target && conn.source !== conn.target) {
+        createEdgeMutation.mutate(conn);
+      }
+    },
+    [createEdgeMutation],
+  );
+
+  const handleMoveStart = useCallback(() => setIsInteracting(true), []);
+  const handleMoveEnd = useCallback(() => setIsInteracting(false), []);
+
+  const capByProvider = useMemo(
+    () => new Map(board.capabilities.map((c) => [c.provider, c])),
+    [board.capabilities],
+  );
+
+  const canDestroyNode = useCallback(
+    (node: BoardNode | null) => {
+      if (!node || node.kind === "repo") return false;
+      if (node.provisionState === "draft") return true;
+      const cap = capByProvider.get(node.provider);
+      if (cap) return Boolean(cap.canDestroy);
+      return ["railway", "vercel", "render", "neon", "supabase", "upstash", "cloudflare_dns", "fly", "netlify"].includes(
+        node.provider,
+      );
+    },
+    [capByProvider],
   );
 
   const selectedNode = useMemo(
     () => board.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [board.nodes, selectedNodeId],
   );
+  const quickMenuNode = useMemo(
+    () => (quickMenu ? board.nodes.find((n) => n.id === quickMenu.nodeId) ?? null : null),
+    [board.nodes, quickMenu],
+  );
+  const deleteTargetNode = useMemo(
+    () => (deleteTargetId ? board.nodes.find((n) => n.id === deleteTargetId) ?? null : null),
+    [board.nodes, deleteTargetId],
+  );
+  const lastDrawerNodeRef = useRef<BoardNode | null>(null);
+  if (selectedNode) {
+    lastDrawerNodeRef.current = selectedNode;
+  }
+  const drawerNode = selectedNode ?? lastDrawerNodeRef.current;
+  const drawerOpen = Boolean(selectedNode);
+
+  const handleInspectTab = useCallback((node: BoardNode, tab: InspectorInitialTab) => {
+    setQuickMenu(null);
+    setSelectedNodeId(node.id);
+    setDrawerInitialTab(tab);
+    setDrawerTabNonce((n) => n + 1);
+  }, []);
 
   const deployableCount = useMemo(
     () =>
@@ -260,37 +697,62 @@ function InfraCanvasInner({
   );
 
   return (
-    <div className="relative flex min-h-136 h-[calc(100dvh-15.5rem)] w-full overflow-hidden rounded-2xl border border-sf-line bg-sf-inset">
+    <div
+      className={
+        fullBleed
+          ? "relative flex h-full min-h-0 w-full flex-1 overflow-hidden bg-sf-inset"
+          : "relative flex min-h-136 h-[calc(100dvh-15.5rem)] w-full overflow-hidden rounded-2xl border border-sf-line bg-sf-inset"
+      }
+    >
       {/* Main Interactive Visual Infra Canvas */}
-      <div className="relative min-w-0 flex-1">
+      <div
+        className={`relative min-h-0 min-w-0 flex-1 ${
+          isInteracting ? "sf-board-interacting" : ""
+        }`}
+      >
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
-          onNodeClick={(_ev, n) => setSelectedNodeId(n.id)}
-          onPaneClick={() => setSelectedNodeId(null)}
-          onConnect={(conn) => {
-            if (conn.source && conn.target) createEdgeMutation.mutate(conn);
-          }}
-          snapToGrid={snapToGrid}
-          snapGrid={[20, 20]}
+          onNodeClick={handleNodeClick}
+          onNodeDoubleClick={handleNodeDoubleClick}
+          onNodeContextMenu={handleNodeContextMenu}
+          onPaneClick={handlePaneClick}
+          onConnect={handleConnect}
+          onMoveStart={handleMoveStart}
+          onMoveEnd={handleMoveEnd}
+          connectionMode={ConnectionMode.Loose}
+          connectionLineType={ConnectionLineType.Bezier}
+          connectionLineStyle={CONNECTION_LINE_STYLE}
+          onlyRenderVisibleElements
+          elevateNodesOnSelect={false}
+          snapToGrid
+          snapGrid={SNAP_GRID}
           fitView
-          fitViewOptions={{ padding: 0.28 }}
-          proOptions={{ hideAttribution: true }}
+          fitViewOptions={FIT_VIEW_OPTIONS}
+          minZoom={0.35}
+          maxZoom={1.75}
+          proOptions={PRO_OPTIONS}
         >
           <Background
             variant={BackgroundVariant.Dots}
             gap={20}
             size={1.2}
-            color="color-mix(in srgb, var(--foreground) 16%, transparent)"
+            color={BG_DOT_COLOR}
           />
         </ReactFlow>
 
-        {/* Top-Right Action Cluster (matches Railway's top-right + Add + Deploy Stack CTA) */}
-        <div className="pointer-events-none absolute top-3.5 right-3.5 z-20 flex flex-wrap items-center justify-end gap-2">
+        {/* Top-Right Action Cluster — glides smoothly left beside the Inspector Drawer when opened */}
+        <div
+          className={`pointer-events-none absolute top-4 right-4 z-20 flex flex-wrap items-center justify-end gap-2 transition-[right] duration-240 ease-sf ${
+            drawerOpen ? "sm:right-100" : ""
+          }`}
+        >
           {deployableCount > 0 ? (
             <Button
               variant="accent"
@@ -317,128 +779,369 @@ function InfraCanvasInner({
           </button>
         </div>
 
-        {/* Live Stack Deploy Progress Banner (when a run is active or just finished) */}
-        {board.activeRun && board.activeRun.status === "running" ? (
-          <div className="pointer-events-auto absolute top-3.5 left-3.5 z-20 max-w-sm rounded-xl border border-accent/40 bg-sf-panel/95 px-3.5 py-2.5 text-xs shadow-lg backdrop-blur-md">
-            <p className="font-medium text-foreground">Deploying stack into your accounts…</p>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {board.activeRun.steps.map((st) => (
-                <span
-                  key={st.id}
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-xs ${
-                    st.status === "succeeded"
-                      ? "bg-status-ok/15 text-status-ok"
-                      : st.status === "running"
-                        ? "bg-accent-soft text-accent-ink"
-                        : st.status === "failed"
-                          ? "bg-status-alert/15 text-status-alert"
-                          : "bg-sf-chip text-muted-foreground"
+        {/* Bottom-Left Floating Vertical Control Rail */}
+        <div className="pointer-events-auto absolute bottom-4 left-4 z-20 flex flex-col gap-2">
+          {/* 1. Layout & Canvas Actions Menu (Hide Connections / Auto Layout / Repair Overlaps / Reset Canvas) */}
+          <Popover open={layoutMenuOpen} onOpenChange={setLayoutMenuOpen}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Canvas layout options"
+                    aria-expanded={layoutMenuOpen}
+                    className={`flex size-8.5 cursor-pointer items-center justify-center rounded-xl border border-sf-line-strong bg-sf-panel shadow-md transition-colors hover:bg-sf-hover hover:text-foreground ${
+                      layoutMenuOpen ? "bg-sf-elevated text-foreground" : "text-muted-foreground"
+                    }`}
+                  >
+                    <Grip className="size-4" aria-hidden />
+                  </button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              {!layoutMenuOpen ? (
+                <TooltipContent side="right">Canvas layout</TooltipContent>
+              ) : null}
+            </Tooltip>
+
+            <PopoverContent
+              side="right"
+              align="start"
+              sideOffset={10}
+              className="w-52 p-1.5"
+            >
+              <div className="flex flex-col gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHideConnections((v) => !v);
+                    setLayoutMenuOpen(false);
+                  }}
+                  className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground/90 transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <GitCompareArrows
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span>{hideConnections ? "Show Connections" : "Hide Connections"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAutoLayout}
+                  className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground/90 transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <LayoutGrid
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span>Auto Layout</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRepairOverlaps}
+                  className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground/90 transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <Wrench
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span>Repair Overlaps</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetCanvas}
+                  className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground/90 transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <RotateCcw
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span>Reset Canvas</span>
+                </button>
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          {/* 2. Zoom & Fit View Cluster */}
+          <div className="flex flex-col divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel shadow-md">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  onClick={() => void rf.zoomIn({ duration: 180 })}
+                  className="flex size-8.5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <Plus className="size-3.5" aria-hidden />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">Zoom in</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  onClick={() => void rf.zoomOut({ duration: 180 })}
+                  className="flex size-8.5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <Minus className="size-3.5" aria-hidden />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">Zoom out</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Fit view"
+                  onClick={() => fitCanvasWithGap(240)}
+                  className="flex size-8.5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <Maximize2 className="size-3.5" aria-hidden />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">Fit view</TooltipContent>
+            </Tooltip>
+          </div>
+
+          {/* 3. Undo / Redo Cluster */}
+          <div className="flex flex-col divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel shadow-md">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Undo layout"
+                  disabled={historyIdx <= 0}
+                  onClick={() => applyHistoryAt(historyIdx - 1)}
+                  className="flex size-8.5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Undo2 className="size-3.5" aria-hidden />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">Undo layout</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Redo layout"
+                  disabled={historyIdx < 0 || historyIdx >= history.length - 1}
+                  onClick={() => applyHistoryAt(historyIdx + 1)}
+                  className="flex size-8.5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Redo2 className="size-3.5" aria-hidden />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">Redo layout</TooltipContent>
+            </Tooltip>
+          </div>
+
+          {/* 4. Visibility Layers Popover (Network Traffic + Variable References) */}
+          <Popover open={layersMenuOpen} onOpenChange={setLayersMenuOpen}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Visibility layers"
+                    aria-expanded={layersMenuOpen}
+                    className={`flex size-8.5 cursor-pointer items-center justify-center rounded-xl border border-sf-line-strong bg-sf-panel shadow-md transition-colors hover:bg-sf-hover hover:text-foreground ${
+                      layersMenuOpen || (!hideConnections && (showNetworkTraffic || showVariableRefs))
+                        ? "text-foreground"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    <Layers className="size-4" aria-hidden />
+                  </button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              {!layersMenuOpen ? (
+                <TooltipContent side="right">Visibility layers</TooltipContent>
+              ) : null}
+            </Tooltip>
+
+            <PopoverContent
+              side="right"
+              align="end"
+              sideOffset={10}
+              className="w-72 p-2"
+            >
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={!hideConnections && showNetworkTraffic}
+                  onClick={() => {
+                    if (hideConnections) {
+                      setHideConnections(false);
+                      setShowNetworkTraffic(true);
+                    } else {
+                      setShowNetworkTraffic((v) => !v);
+                    }
+                  }}
+                  className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    !hideConnections && showNetworkTraffic
+                      ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
+                      : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
                   }`}
                 >
-                  {st.serviceName ?? st.provider}
-                </span>
-              ))}
-            </div>
-          </div>
-        ) : null}
+                  <Network
+                    className={`size-4.5 shrink-0 ${
+                      !hideConnections && showNetworkTraffic
+                        ? "text-foreground"
+                        : "text-muted-foreground"
+                    }`}
+                    aria-hidden
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-[13.5px]/snug font-semibold text-foreground">
+                      Network Traffic
+                    </span>
+                    <span className="mt-0.5 block text-xs/snug text-muted-foreground">
+                      Show traffic between services
+                    </span>
+                  </span>
+                </button>
 
-        {/* Bottom-Left Floating Vertical Control Rail (exact Railway rhythm) */}
-        <div className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 flex flex-col gap-2">
-          <div className="overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel/95 shadow-md backdrop-blur-sm">
-            <button
-              type="button"
-              title="Auto-arrange & snap grid"
-              aria-label="Auto-arrange canvas"
-              onClick={handleAutoArrange}
-              className="flex size-8 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-            >
-              <LayoutGrid className="size-3.5" aria-hidden />
-            </button>
-          </div>
-
-          <div className="flex flex-col divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel/95 shadow-md backdrop-blur-sm">
-            <button
-              type="button"
-              title="Zoom in"
-              aria-label="Zoom in"
-              onClick={() => void rf.zoomIn({ duration: 180 })}
-              className="flex size-8 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-            >
-              <Plus className="size-3.5" aria-hidden />
-            </button>
-            <button
-              type="button"
-              title="Zoom out"
-              aria-label="Zoom out"
-              onClick={() => void rf.zoomOut({ duration: 180 })}
-              className="flex size-8 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-            >
-              <Minus className="size-3.5" aria-hidden />
-            </button>
-            <button
-              type="button"
-              title="Fit view"
-              aria-label="Fit view"
-              onClick={() => void rf.fitView({ padding: 0.28, duration: 220 })}
-              className="flex size-8 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-            >
-              <Maximize2 className="size-3.5" aria-hidden />
-            </button>
-          </div>
-
-          <div className="flex flex-col divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel/95 shadow-md backdrop-blur-sm">
-            <button
-              type="button"
-              title="Undo layout"
-              aria-label="Undo layout"
-              disabled={historyIdx <= 0}
-              onClick={() => applyHistoryAt(historyIdx - 1)}
-              className="flex size-8 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Undo2 className="size-3.5" aria-hidden />
-            </button>
-            <button
-              type="button"
-              title="Redo layout"
-              aria-label="Redo layout"
-              disabled={historyIdx < 0 || historyIdx >= history.length - 1}
-              onClick={() => applyHistoryAt(historyIdx + 1)}
-              className="flex size-8 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Redo2 className="size-3.5" aria-hidden />
-            </button>
-          </div>
-
-          <div className="overflow-hidden rounded-xl border border-sf-line-strong bg-sf-panel/95 shadow-md backdrop-blur-sm">
-            <button
-              type="button"
-              title={showEdgeLabels ? "Hide env edge labels" : "Show env edge labels"}
-              aria-label="Toggle edge labels"
-              aria-pressed={showEdgeLabels}
-              onClick={() => {
-                setShowEdgeLabels((v) => !v);
-                setSnapToGrid((g) => g);
-              }}
-              className={`flex size-8 cursor-pointer items-center justify-center transition-colors hover:bg-sf-hover ${
-                showEdgeLabels ? "text-foreground" : "text-muted-foreground"
-              }`}
-            >
-              <Layers className="size-3.5" aria-hidden />
-            </button>
-          </div>
+                <button
+                  type="button"
+                  aria-pressed={!hideConnections && showVariableRefs}
+                  onClick={() => {
+                    if (hideConnections) {
+                      setHideConnections(false);
+                      setShowVariableRefs(true);
+                    } else {
+                      setShowVariableRefs((v) => !v);
+                    }
+                  }}
+                  className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    !hideConnections && showVariableRefs
+                      ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
+                      : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                  }`}
+                >
+                  <GitCompareArrows
+                    className={`size-4.5 shrink-0 ${
+                      !hideConnections && showVariableRefs
+                        ? "text-foreground"
+                        : "text-muted-foreground"
+                    }`}
+                    aria-hidden
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-[13.5px]/snug font-semibold text-foreground">
+                      Variable References
+                    </span>
+                    <span className="mt-0.5 block text-xs/snug text-muted-foreground">
+                      Show variable connections
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </PopoverContent>
+          </Popover>
         </div>
       </div>
 
-      {/* Right-Hand Slide-Over Service Inspector Drawer */}
-      {selectedNode ? (
-        <ServiceInspectorDrawer
-          orgId={orgId}
-          projectId={projectId}
-          node={selectedNode}
+      {/* Animated Right-Hand Slide-Over Service Inspector Drawer */}
+      <div
+        aria-hidden={!drawerOpen}
+        className={`pointer-events-none absolute inset-y-0 right-0 z-30 flex w-full justify-end transition-opacity duration-200 ease-sf sm:w-96 ${
+          drawerOpen ? "opacity-100" : "opacity-0"
+        }`}
+      >
+        <div
+          className={`h-full w-full shadow-[-18px_0_42px_-20px_rgba(0,0,0,0.55)] transition-transform duration-240 ease-sf will-change-transform ${
+            drawerOpen
+              ? "pointer-events-auto translate-x-0"
+              : "pointer-events-none translate-x-full"
+          }`}
+        >
+          {drawerNode ? (
+            <ServiceInspectorDrawer
+              orgId={orgId}
+              projectId={projectId}
+              node={drawerNode}
+              isOpen={drawerOpen}
+              initialTab={drawerInitialTab}
+              initialTabNonce={drawerTabNonce}
+              allNodes={board.nodes}
+              projectDeployments={projectDeployments}
+              canDestroyRemote={canDestroyNode(drawerNode)}
+              deployableCount={deployableCount}
+              pendingDeployCount={board.pendingDeployCount}
+              onOpenAddService={() => onAddDialogOpenChange(true)}
+              onOpenDeployStack={() => setDeployOpen(true)}
+              onRequestDestroy={(target) => setDeleteTargetId(target.id)}
+              onClose={() => setSelectedNodeId(null)}
+              onNotice={onNotice}
+            />
+          ) : null}
+        </div>
+      </div>
+
+      {/* Double-click Node Quick Action Menu */}
+      <NodeQuickMenu
+        node={quickMenuNode}
+        position={quickMenu ? { x: quickMenu.x, y: quickMenu.y } : null}
+        allNodes={board.nodes}
+        edges={board.edges}
+        canDestroyRemote={canDestroyNode(quickMenuNode)}
+        onOpenChange={(open) => {
+          if (!open) setQuickMenu(null);
+        }}
+        onInspect={handleInspectTab}
+        onDeploy={(target) => {
+          setQuickMenu(null);
+          deployQuickNodeMutation.mutate(target);
+        }}
+        onCopyUrl={(url, label) => {
+          setQuickMenu(null);
+          void navigator.clipboard.writeText(url).then(() => {
+            onNotice({ kind: "ok", text: `Copied ${label} URL to clipboard.` });
+          });
+        }}
+        onConnect={(sourceId, targetId) => {
+          setQuickMenu(null);
+          createEdgeMutation.mutate({
+            source: sourceId,
+            target: targetId,
+            sourceHandle: null,
+            targetHandle: null,
+          });
+        }}
+        onOpenAddService={() => {
+          setQuickMenu(null);
+          onAddDialogOpenChange(true);
+        }}
+        onUnlink={(target) => {
+          setQuickMenu(null);
+          unlinkQuickNodeMutation.mutate(target);
+        }}
+        onRequestDelete={(target) => {
+          setQuickMenu(null);
+          setDeleteTargetId(target.id);
+        }}
+      />
+
+      {/* Destructive Hold-to-Delete Confirmation Dialog (mounted only when active) */}
+      {deleteTargetNode ? (
+        <DeleteServiceDialog
+          node={deleteTargetNode}
+          edges={board.edges}
           allNodes={board.nodes}
-          projectDeployments={projectDeployments}
-          onClose={() => setSelectedNodeId(null)}
-          onNotice={onNotice}
+          open
+          onOpenChange={(open) => {
+            if (!open) setDeleteTargetId(null);
+          }}
+          pending={
+            destroyServiceMutation.isPending || unlinkQuickNodeMutation.isPending
+          }
+          canDestroyRemote={canDestroyNode(deleteTargetNode)}
+          onConfirmDestroy={(target) => destroyServiceMutation.mutate(target)}
+          onFallbackUnlink={(target) => unlinkQuickNodeMutation.mutate(target)}
         />
       ) : null}
 
@@ -449,23 +1152,27 @@ function InfraCanvasInner({
         orgSlug={orgSlug}
         projectId={projectId}
         projectSlug={projectSlug}
+        repoFullName={repoFullName}
         defaultBranch={defaultBranch}
+        repositories={repositories}
         existingNodes={board.nodes}
         capabilities={board.capabilities}
         onActionNotice={onNotice}
       />
 
-      <DeployStackDialog
-        open={deployOpen}
-        onOpenChange={setDeployOpen}
-        orgId={orgId}
-        orgSlug={orgSlug}
-        projectId={projectId}
-        projectName={projectName}
-        onDeployed={(res) =>
-          onNotice({ kind: res.ok ? "ok" : "error", text: res.summary })
-        }
-      />
+      {deployOpen ? (
+        <DeployStackDialog
+          open={deployOpen}
+          onOpenChange={setDeployOpen}
+          orgId={orgId}
+          orgSlug={orgSlug}
+          projectId={projectId}
+          projectName={projectName}
+          onDeployed={(res) =>
+            onNotice({ kind: res.ok ? "ok" : "error", text: res.summary })
+          }
+        />
+      ) : null}
     </div>
   );
 }

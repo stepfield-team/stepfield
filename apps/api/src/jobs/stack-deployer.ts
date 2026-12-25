@@ -29,6 +29,22 @@ export function hasDeployProfileScopes(scopes: readonly string[]): boolean {
   return scopes.some((s) => /(?:^|[:.])(?:write|edit|deploy|member|admin)/i.test(s));
 }
 
+export function isUnprovisionedService(svc: {
+  provisionState: string;
+  externalId: string;
+}): boolean {
+  return svc.provisionState === "draft" || svc.externalId.startsWith("draft:");
+}
+
+export function resolveDeployStepAction(svc: {
+  kind: string;
+  provisionState: string;
+  externalId: string;
+}): "provision" | "deploy" | "dns_record" {
+  if (svc.kind === "dns") return "dns_record";
+  return isUnprovisionedService(svc) ? "provision" : "deploy";
+}
+
 export function defaultStageForKind(kind: string): number {
   switch (kind) {
     case "database":
@@ -130,17 +146,67 @@ export function computeTopologicalStages(
   return { ok: true, stages: stage };
 }
 
-function defaultEnvMappingsForEdge(
+export interface AutoWireServiceLike {
+  id: string;
+  name: string;
+  provider: string;
+  kind: string;
+  config?: Record<string, unknown> | null;
+}
+
+function effectiveWireKind(svc: AutoWireServiceLike): string {
+  if (svc.kind === "database" || svc.kind === "cache" || svc.kind === "dns" || svc.kind === "repo") {
+    return svc.kind;
+  }
+  const lower = svc.name.toLowerCase();
+  if (/(?:^|[\s/_-])(?:postgres|postgresql|pg|mysql|mariadb|mongo|mongodb)(?:$|[\s/_-])/.test(lower)) {
+    return "database";
+  }
+  if (/(?:^|[\s/_-])(?:redis|valkey|memcached|keydb)(?:$|[\s/_-])/.test(lower)) {
+    return "cache";
+  }
+  return svc.kind;
+}
+
+function wireFlowRank(kind: string): number {
+  switch (kind) {
+    case "repo":
+      return -1;
+    case "database":
+    case "cache":
+      return 0;
+    case "api":
+    case "worker":
+    case "queue":
+      return 1;
+    case "frontend":
+      return 2;
+    case "dns":
+      return 3;
+    default:
+      return 1;
+  }
+}
+
+export function defaultEnvMappingsForEdge(
   sourceProvider: string,
   sourceKind: string,
   targetKind: string,
+  targetFramework?: string | null,
 ): Array<{ targetKey: string; sourceOutput: string }> {
+  const isVite = (targetFramework ?? "").toLowerCase() === "vite";
   if (sourceKind === "database") {
     if (sourceProvider === "supabase") {
       return targetKind === "frontend"
         ? [
-            { targetKey: "NEXT_PUBLIC_SUPABASE_URL", sourceOutput: "SUPABASE_URL" },
-            { targetKey: "NEXT_PUBLIC_SUPABASE_ANON_KEY", sourceOutput: "SUPABASE_ANON_KEY" },
+            {
+              targetKey: isVite ? "VITE_SUPABASE_URL" : "NEXT_PUBLIC_SUPABASE_URL",
+              sourceOutput: "SUPABASE_URL",
+            },
+            {
+              targetKey: isVite ? "VITE_SUPABASE_ANON_KEY" : "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+              sourceOutput: "SUPABASE_ANON_KEY",
+            },
           ]
         : [
             { targetKey: "DATABASE_URL", sourceOutput: "DATABASE_URL" },
@@ -151,16 +217,81 @@ function defaultEnvMappingsForEdge(
     return [{ targetKey: "DATABASE_URL", sourceOutput: "DATABASE_URL" }];
   }
   if (sourceKind === "cache") {
-    return [
-      { targetKey: "REDIS_URL", sourceOutput: "REDIS_URL" },
-      { targetKey: "UPSTASH_REDIS_REST_URL", sourceOutput: "UPSTASH_REDIS_REST_URL" },
-      { targetKey: "UPSTASH_REDIS_REST_TOKEN", sourceOutput: "UPSTASH_REDIS_REST_TOKEN" },
-    ];
+    if (sourceProvider === "upstash") {
+      return [
+        { targetKey: "REDIS_URL", sourceOutput: "REDIS_URL" },
+        { targetKey: "UPSTASH_REDIS_REST_URL", sourceOutput: "UPSTASH_REDIS_REST_URL" },
+        { targetKey: "UPSTASH_REDIS_REST_TOKEN", sourceOutput: "UPSTASH_REDIS_REST_TOKEN" },
+      ];
+    }
+    return [{ targetKey: "REDIS_URL", sourceOutput: "REDIS_URL" }];
   }
   if (sourceKind === "api" && targetKind === "frontend") {
-    return [{ targetKey: "NEXT_PUBLIC_API_URL", sourceOutput: "PUBLIC_URL" }];
+    return [
+      {
+        targetKey: isVite ? "VITE_API_URL" : "NEXT_PUBLIC_API_URL",
+        sourceOutput: "PUBLIC_URL",
+      },
+    ];
   }
   return [];
+}
+
+/**
+ * Normalizes connection direction and infers env var mappings when connecting any two
+ * services on the Infra Board — works identically whether the user drags Hosting -> DB
+ * or DB -> Hosting, Hosting <-> Redis, Frontend <-> API, or Hosting <-> DNS.
+ */
+export function resolveAutoWireEdge(
+  rawSource: AutoWireServiceLike,
+  rawTarget: AutoWireServiceLike,
+  requestedKind: "deploys" | "env_wire" | "dns_route" | "observes" = "env_wire",
+  explicitMappings: ReadonlyArray<{ targetKey: string; sourceOutput: string }> = [],
+): {
+  source: AutoWireServiceLike;
+  target: AutoWireServiceLike;
+  edgeKind: "deploys" | "env_wire" | "dns_route" | "observes";
+  envMappings: Array<{ targetKey: string; sourceOutput: string }>;
+} {
+  const srcKind = effectiveWireKind(rawSource);
+  const tgtKind = effectiveWireKind(rawTarget);
+
+  let source = rawSource;
+  let target = rawTarget;
+  let sKind = srcKind;
+  let tKind = tgtKind;
+
+  // Normalize upstream -> downstream flow so dragging Hosting -> DB or DB -> Hosting
+  // always wires the backing service's outputs into the hosting service's env vars.
+  if (requestedKind !== "observes" && wireFlowRank(srcKind) > wireFlowRank(tgtKind)) {
+    source = rawTarget;
+    target = rawSource;
+    sKind = tgtKind;
+    tKind = srcKind;
+  }
+
+  let edgeKind = requestedKind;
+  if (tKind === "dns") {
+    edgeKind = "dns_route";
+  } else if (sKind === "repo") {
+    edgeKind = "deploys";
+  } else if (edgeKind !== "observes") {
+    edgeKind = "env_wire";
+  }
+
+  const targetFramework =
+    typeof target.config?.framework === "string" ? target.config.framework : null;
+  const envMappings =
+    explicitMappings.length > 0
+      ? explicitMappings.map((m) => ({
+          targetKey: m.targetKey,
+          sourceOutput: m.sourceOutput,
+        }))
+      : edgeKind === "env_wire"
+        ? defaultEnvMappingsForEdge(source.provider, sKind, tKind, targetFramework)
+        : [];
+
+  return { source, target, edgeKind, envMappings };
 }
 
 export async function buildDeployPlan(
@@ -281,11 +412,7 @@ export async function buildDeployPlan(
     const conn = connByProvider.get(svc.provider);
     const provider = svc.provider as ProviderId;
     const action: "provision" | "sync_env" | "deploy" | "dns_record" =
-      svc.kind === "dns"
-        ? "dns_record"
-        : svc.provisionState === "draft"
-          ? "provision"
-          : "deploy";
+      resolveDeployStepAction(svc);
 
     let ready = true;
     let blocker: string | null = null;
@@ -480,6 +607,22 @@ export async function runStackDeploy(
     if (!connByProvider.has(conn.provider)) connByProvider.set(conn.provider, conn);
   }
 
+  // Resolve the workspace's GitHub connection once so hosting adapters (e.g. Vercel direct
+  // file-upload deploy) can pull repository source server-side without requiring users to
+  // link GitHub separately inside each hosting provider.
+  let githubSourceAuth: { provider: "github"; token: string } | undefined;
+  const ghConn = connByProvider.get("github");
+  if (ghConn) {
+    try {
+      const ghCreds = await getFreshCredentials(api, ghConn);
+      if (ghCreds.token) {
+        githubSourceAuth = { provider: "github", token: ghCreds.token };
+      }
+    } catch {
+      // Non-fatal; providers that don't require Stepfield-side source pull still run cleanly.
+    }
+  }
+
   // In-memory resolved outputs per serviceId (strictly server-side, never returned to clients)
   const runtimeOutputs = new Map<string, Record<string, string>>();
   for (const svc of projServices) {
@@ -536,9 +679,104 @@ export async function runStackDeploy(
   let failedCount = 0;
   let firstError: string | null = null;
 
+  // Shared provider project state so sibling services on Railway or Render always
+  // group inside the SAME Railway Project or Render Project/Environment.
+  const sharedProviderState: {
+    railwayProjectId?: string;
+    renderProjectId?: string;
+    renderEnvironmentId?: string;
+  } = {};
+  for (const existingSvc of projServices) {
+    const meta = (existingSvc.metadata ?? {}) as Record<string, unknown>;
+    if (
+      existingSvc.provider === "railway" &&
+      !sharedProviderState.railwayProjectId &&
+      typeof meta.projectId === "string" &&
+      meta.projectId.trim()
+    ) {
+      sharedProviderState.railwayProjectId = meta.projectId.trim();
+    }
+    if (existingSvc.provider === "render") {
+      if (
+        !sharedProviderState.renderProjectId &&
+        typeof meta.renderProjectId === "string" &&
+        meta.renderProjectId.trim()
+      ) {
+        sharedProviderState.renderProjectId = meta.renderProjectId.trim();
+      }
+      if (
+        !sharedProviderState.renderEnvironmentId &&
+        typeof meta.renderEnvironmentId === "string" &&
+        meta.renderEnvironmentId.trim()
+      ) {
+        sharedProviderState.renderEnvironmentId = meta.renderEnvironmentId.trim();
+      }
+    }
+  }
+
+  // Hydrate live connection strings from already-live upstream DB/Cache services (e.g. Railway Postgres/Redis, Render Postgres/KV)
+  // if their outputs weren't previously persisted in stackDeploySteps.
+  for (const existingSvc of projServices) {
+    if (
+      (existingSvc.kind === "database" || existingSvc.kind === "cache") &&
+      existingSvc.provisionState === "live" &&
+      !existingSvc.externalId.startsWith("draft:")
+    ) {
+      const curOut = runtimeOutputs.get(existingSvc.id) ?? {};
+      const needsDb = existingSvc.kind === "database" && !curOut.DATABASE_URL;
+      const needsRedis = existingSvc.kind === "cache" && !curOut.REDIS_URL;
+      if (needsDb || needsRedis) {
+        const upConn = connByProvider.get(existingSvc.provider);
+        const upConnector = getConnector(existingSvc.provider as ProviderId);
+        if (upConn && upConnector.listEnvVars) {
+          try {
+            const upCreds = await getFreshCredentials(api, upConn);
+            const envRes = await upConnector.listEnvVars(
+              upCreds,
+              existingSvc.externalId,
+              (existingSvc.metadata ?? {}) as Record<string, unknown>,
+            );
+            if (envRes.ok) {
+              const extracted: Record<string, string> = {};
+              const byKey = new Map(envRes.items.map((i) => [i.key, i.value]));
+              const pubDb = byKey.get("DATABASE_PUBLIC_URL") ?? byKey.get("DATABASE_URL");
+              const pubRedis = byKey.get("REDIS_PUBLIC_URL") ?? byKey.get("REDIS_URL");
+              if (pubDb) {
+                extracted.DATABASE_URL = pubDb;
+                extracted.DIRECT_URL = pubDb;
+              }
+              if (pubRedis) {
+                extracted.REDIS_URL = pubRedis;
+              }
+              if (existingSvc.provider === "railway") {
+                const meta = (existingSvc.metadata ?? {}) as Record<string, unknown>;
+                const svcLabel =
+                  typeof meta.serviceName === "string" && meta.serviceName.trim()
+                    ? meta.serviceName.trim()
+                    : existingSvc.name.split("/").pop()?.trim() || existingSvc.name;
+                if (existingSvc.kind === "database") {
+                  extracted.RAILWAY_DATABASE_REF = `\${{${svcLabel}.DATABASE_URL}}`;
+                }
+                if (existingSvc.kind === "cache") {
+                  extracted.RAILWAY_REDIS_REF = `\${{${svcLabel}.REDIS_URL}}`;
+                }
+              }
+              if (Object.keys(extracted).length > 0) {
+                runtimeOutputs.set(existingSvc.id, { ...curOut, ...extracted });
+              }
+            }
+          } catch {
+            // Non-fatal: proceed with existing outputs
+          }
+        }
+      }
+    }
+  }
+
   for (const stage of plan.stages) {
-    const stageResults = await Promise.all(
-      stage.steps.map(async (planStep) => {
+    const runSingleStep = async (
+      planStep: (typeof stage.steps)[number],
+    ): Promise<boolean> => {
         const stepId = stepIdByService.get(planStep.serviceId)!;
         const svc = svcMap.get(planStep.serviceId);
         const conn = connByProvider.get(planStep.provider);
@@ -580,19 +818,47 @@ export async function runStackDeploy(
           const connector = getConnector(planStep.provider);
           const creds = await getFreshCredentials(api, conn);
 
+          const resolveWiredOutputValue = (
+            srcSvcId: string,
+            outputKey: string,
+          ): string | undefined => {
+            const srcSvc = svcMap.get(srcSvcId);
+            const srcOutputs = runtimeOutputs.get(srcSvcId);
+            if (!srcOutputs) return undefined;
+            // Same-project Railway services prefer Railway's native ${{Service.VAR}} reference
+            // so internal private networking works automatically.
+            if (svc.provider === "railway" && srcSvc?.provider === "railway") {
+              if (outputKey === "DATABASE_URL" && srcOutputs.RAILWAY_DATABASE_REF) {
+                return srcOutputs.RAILWAY_DATABASE_REF;
+              }
+              if (outputKey === "REDIS_URL" && srcOutputs.RAILWAY_REDIS_REF) {
+                return srcOutputs.RAILWAY_REDIS_REF;
+              }
+            }
+            // Same-project Render services prefer Render's internal connection string when available.
+            if (svc.provider === "render" && srcSvc?.provider === "render") {
+              if (outputKey === "DATABASE_URL" && srcOutputs.DATABASE_INTERNAL_URL) {
+                return srcOutputs.DATABASE_INTERNAL_URL;
+              }
+              if (outputKey === "REDIS_URL" && srcOutputs.REDIS_INTERNAL_URL) {
+                return srcOutputs.REDIS_INTERNAL_URL;
+              }
+            }
+            return srcOutputs[outputKey];
+          };
+
           // Resolve env vars server-side: literal encrypted vars + upstream canvas edges/refs
           const resolvedEnv: Record<string, string> = {};
           const incomingEdges = projEdges.filter((e) => e.targetServiceId === svc.id);
           for (const edge of incomingEdges) {
             const srcSvc = svcMap.get(edge.sourceServiceId);
-            const srcOutputs = runtimeOutputs.get(edge.sourceServiceId);
-            if (!srcSvc || !srcOutputs) continue;
+            if (!srcSvc) continue;
             const mappings =
               edge.envMappings.length > 0
                 ? edge.envMappings
                 : defaultEnvMappingsForEdge(srcSvc.provider, srcSvc.kind, svc.kind);
             for (const m of mappings) {
-              const val = srcOutputs[m.sourceOutput];
+              const val = resolveWiredOutputValue(edge.sourceServiceId, m.sourceOutput);
               if (val) resolvedEnv[m.targetKey] = val;
             }
           }
@@ -600,7 +866,7 @@ export async function runStackDeploy(
           const svcEnvRows = projEnvVars.filter((v) => v.serviceId === svc.id);
           for (const ev of svcEnvRows) {
             if (ev.sourceType === "service_output" && ev.sourceServiceId && ev.sourceOutputKey) {
-              const val = runtimeOutputs.get(ev.sourceServiceId)?.[ev.sourceOutputKey];
+              const val = resolveWiredOutputValue(ev.sourceServiceId, ev.sourceOutputKey);
               if (val) resolvedEnv[ev.key] = val;
             } else if (
               ev.sourceType === "literal" &&
@@ -627,6 +893,43 @@ export async function runStackDeploy(
           }
 
           const cfg = (svc.config ?? {}) as Record<string, unknown>;
+          const serviceRepoFullName =
+            typeof cfg.repoFullName === "string" && cfg.repoFullName.trim()
+              ? cfg.repoFullName.trim()
+              : project.repoFullName;
+          const matchingRepoEntry = (project.repositories ?? []).find(
+            (r) =>
+              serviceRepoFullName &&
+              r.repoFullName.toLowerCase() === serviceRepoFullName.toLowerCase(),
+          );
+          const serviceBranch =
+            typeof cfg.branch === "string" && cfg.branch.trim()
+              ? cfg.branch.trim()
+              : (matchingRepoEntry?.defaultBranch ?? project.defaultBranch ?? "main");
+          const serviceRootDir =
+            typeof cfg.rootDirectory === "string" && cfg.rootDirectory.trim()
+              ? cfg.rootDirectory.trim()
+              : undefined;
+          const serviceInstallCmd =
+            typeof cfg.installCommand === "string" && cfg.installCommand.trim()
+              ? cfg.installCommand.trim()
+              : undefined;
+          const serviceBuildCmd =
+            typeof cfg.buildCommand === "string" && cfg.buildCommand.trim()
+              ? cfg.buildCommand.trim()
+              : undefined;
+          const serviceStartCmd =
+            typeof cfg.startCommand === "string" && cfg.startCommand.trim()
+              ? cfg.startCommand.trim()
+              : undefined;
+          const serviceOutputDir =
+            typeof cfg.outputDirectory === "string" && cfg.outputDirectory.trim()
+              ? cfg.outputDirectory.trim()
+              : undefined;
+          const serviceFramework =
+            typeof cfg.framework === "string" && cfg.framework.trim()
+              ? cfg.framework.trim()
+              : undefined;
           let externalResourceId = svc.externalId;
           let externalDeploymentId: string | null = null;
           let stepSummary = "";
@@ -678,17 +981,30 @@ export async function runStackDeploy(
               name: svc.name,
               kind: svc.kind as Parameters<NonNullable<typeof connector.provision>>[1]["kind"],
               region: svc.region,
-              repoFullName: project.repoFullName,
-              branch:
-                typeof cfg.branch === "string" && cfg.branch
-                  ? cfg.branch
-                  : (project.defaultBranch ?? "main"),
-              rootDirectory: typeof cfg.rootDirectory === "string" ? cfg.rootDirectory : undefined,
-              buildCommand: typeof cfg.buildCommand === "string" ? cfg.buildCommand : undefined,
-              startCommand: typeof cfg.startCommand === "string" ? cfg.startCommand : undefined,
-              framework: typeof cfg.framework === "string" ? cfg.framework : undefined,
+              repoFullName: serviceRepoFullName,
+              branch: serviceBranch,
+              rootDirectory: serviceRootDir,
+              installCommand: serviceInstallCmd,
+              buildCommand: serviceBuildCmd,
+              startCommand: serviceStartCmd,
+              outputDirectory: serviceOutputDir,
+              framework: serviceFramework,
+              dockerImage: typeof cfg.dockerImage === "string" ? cfg.dockerImage : undefined,
               envVars: resolvedEnv,
+              sourceAuth: githubSourceAuth,
               dnsRecord,
+              extra: {
+                projectName: project.name,
+                ...(svc.provider === "railway" && sharedProviderState.railwayProjectId
+                  ? { railwayProjectId: sharedProviderState.railwayProjectId }
+                  : {}),
+                ...(svc.provider === "render" && sharedProviderState.renderProjectId
+                  ? { renderProjectId: sharedProviderState.renderProjectId }
+                  : {}),
+                ...(svc.provider === "render" && sharedProviderState.renderEnvironmentId
+                  ? { renderEnvironmentId: sharedProviderState.renderEnvironmentId }
+                  : {}),
+              },
             });
 
             if (!provRes.ok || !provRes.externalId) {
@@ -703,6 +1019,35 @@ export async function runStackDeploy(
               stepOutputs.PUBLIC_URL = liveUrl;
             }
             nextMetadata = { ...nextMetadata, ...(provRes.metadata ?? {}) };
+            // Share newly created Railway/Render project IDs immediately with sibling & downstream services
+            if (
+              svc.provider === "railway" &&
+              typeof nextMetadata.projectId === "string" &&
+              nextMetadata.projectId.trim()
+            ) {
+              sharedProviderState.railwayProjectId = nextMetadata.projectId.trim();
+            }
+            if (svc.provider === "render") {
+              if (
+                typeof nextMetadata.renderProjectId === "string" &&
+                nextMetadata.renderProjectId.trim()
+              ) {
+                sharedProviderState.renderProjectId = nextMetadata.renderProjectId.trim();
+              }
+              if (
+                typeof nextMetadata.renderEnvironmentId === "string" &&
+                nextMetadata.renderEnvironmentId.trim()
+              ) {
+                sharedProviderState.renderEnvironmentId = nextMetadata.renderEnvironmentId.trim();
+              }
+            }
+            svcMap.set(svc.id, {
+              ...svc,
+              externalId: externalResourceId,
+              url: liveUrl,
+              region: liveRegion,
+              metadata: nextMetadata,
+            });
             externalDeploymentId =
               provRes.deployment?.externalDeploymentId ??
               `sf-prov-${svc.provider}-${provRes.externalId.slice(0, 16)}`;
@@ -731,17 +1076,24 @@ export async function runStackDeploy(
               const depRes = await connector.deploy(creds, {
                 externalId: svc.externalId,
                 name: svc.name,
-                repoFullName: project.repoFullName,
-                branch:
-                  typeof cfg.branch === "string" && cfg.branch
-                    ? cfg.branch
-                    : (project.defaultBranch ?? "main"),
+                repoFullName: serviceRepoFullName,
+                branch: serviceBranch,
+                rootDirectory: serviceRootDir,
+                installCommand: serviceInstallCmd,
+                buildCommand: serviceBuildCmd,
+                startCommand: serviceStartCmd,
+                outputDirectory: serviceOutputDir,
+                framework: serviceFramework,
                 environment: project.environment,
                 envVars: resolvedEnv,
+                sourceAuth: githubSourceAuth,
                 metadata: nextMetadata,
               });
               if (!depRes.ok) {
                 throw new Error(depRes.summary);
+              }
+              if (depRes.metadata) {
+                nextMetadata = { ...nextMetadata, ...depRes.metadata };
               }
               externalDeploymentId =
                 depRes.externalDeploymentId ?? `sf-dep-${svc.id.slice(0, 8)}-${Date.now()}`;
@@ -791,7 +1143,10 @@ export async function runStackDeploy(
               externalId: externalResourceId,
               url: liveUrl,
               region: liveRegion,
-              status: "healthy",
+              status:
+                deployStatus === "building" || deployStatus === "queued"
+                  ? "unknown"
+                  : "healthy",
               provisionState: "live",
               managedByStepfield: true,
               metadata: nextMetadata,
@@ -942,8 +1297,32 @@ export async function runStackDeploy(
           );
           return false;
         }
+    };
+
+    // Group same-provider steps that share a parent project (Railway / Render) sequentially
+    // within a stage so the first service creates the project and sibling services reuse it,
+    // while different providers execute in parallel.
+    const stepsByBucket = new Map<string, Array<(typeof stage.steps)[number]>>();
+    for (const s of stage.steps) {
+      const bucketKey =
+        s.provider === "railway" || s.provider === "render"
+          ? `grouped:${s.provider}`
+          : `solo:${s.serviceId}`;
+      const list = stepsByBucket.get(bucketKey) ?? [];
+      list.push(s);
+      stepsByBucket.set(bucketKey, list);
+    }
+
+    const bucketResults = await Promise.all(
+      Array.from(stepsByBucket.values()).map(async (bucketSteps) => {
+        const res: boolean[] = [];
+        for (const stepItem of bucketSteps) {
+          res.push(await runSingleStep(stepItem));
+        }
+        return res;
       }),
     );
+    const stageResults = bucketResults.flat();
 
     // Halt downstream stages if an upstream dependency stage failed
     if (stageResults.some((ok) => !ok)) {

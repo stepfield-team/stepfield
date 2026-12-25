@@ -1,6 +1,6 @@
 import type { AnalyticsRange } from "@stepfield/contracts";
 import { McpAgent } from "@stepfield/icons/McpAgent";
-import { Badge, Button, Card } from "@stepfield/ui";
+import { Badge, Button, Card, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
@@ -87,6 +87,14 @@ export function OverviewPage() {
     onSuccess: (res) => {
       queryClient.setQueryData(["analytics", orgId, "all", range], res.summary);
       void queryClient.invalidateQueries({ queryKey: ["overview", orgId] });
+      toast.success("Analytics synced", {
+        description: `Updated workspace metrics for the last ${range}.`,
+      });
+    },
+    onError: (err) => {
+      toast.error("Could not refresh analytics", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     },
   });
 
@@ -119,6 +127,9 @@ export function OverviewPage() {
     );
     await navigator.clipboard.writeText(snippet);
     setCopiedMcp(true);
+    toast.success("MCP config copied", {
+      description: "Paste into Claude Code, Codex, or Cursor MCP settings.",
+    });
     window.setTimeout(() => setCopiedMcp(false), 1800);
   }
 

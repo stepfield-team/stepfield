@@ -1,3 +1,4 @@
+import { Toaster } from "@stepfield/ui";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import {
   HeadContent,
@@ -73,6 +74,7 @@ function RootComponent() {
               <Outlet />
             </AppShell>
           )}
+          <Toaster />
         </QueryClientProvider>
         <Scripts />
       </body>

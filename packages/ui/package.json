@@ -14,8 +14,11 @@
     "./badge": "./src/badge.tsx",
     "./card": "./src/card.tsx",
     "./dialog": "./src/dialog.tsx",
+    "./dropdown-menu": "./src/dropdown-menu.tsx",
+    "./hold-button": "./src/hold-button.tsx",
     "./popover": "./src/popover.tsx",
     "./switch": "./src/switch.tsx",
+    "./toast": "./src/toast.tsx",
     "./tooltip": "./src/tooltip.tsx"
   },
   "scripts": {
@@ -32,6 +35,7 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "lucide-react": "1.95.0",
+    "motion": "15.0.3",
     "radix-ui": "1.9.1",
     "tailwind-merge": "3.7.3"
   }

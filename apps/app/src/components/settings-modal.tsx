@@ -17,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
   Switch,
+  toast,
 } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -276,13 +277,11 @@ export function SettingsModal({
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"member" | "admin">("member");
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setBillingSubTab("overview");
-      setNotice(null);
       setSearch("");
       setMemberSearch("");
     }
@@ -433,15 +432,13 @@ export function SettingsModal({
 
   async function sendInvite(e: FormEvent) {
     e.preventDefault();
-    setNotice(null);
     const res = await authClient.organization.inviteMember({
       email: inviteEmail.trim(),
       role: inviteRole,
     });
     if (res.error) {
-      setNotice({
-        kind: "error",
-        text: res.error.message ?? "Could not send invitation.",
+      toast.error("Could not send invitation", {
+        description: res.error.message ?? "Please try again.",
       });
       return;
     }
@@ -450,22 +447,20 @@ export function SettingsModal({
     setInviteOpen(false);
     void queryClient.invalidateQueries({ queryKey: ["org-full", orgId] });
     void queryClient.invalidateQueries({ queryKey: ["billing", orgId] });
-    setNotice({ kind: "ok", text: "Invitation queued." });
+    toast.success("Invitation queued");
   }
 
   async function registerPasskey() {
-    setNotice(null);
     const res = await authClient.passkey.addPasskey({
       name: `Stepfield (${navigator.platform || "device"})`,
     });
     if (res?.error) {
-      setNotice({
-        kind: "error",
-        text: res.error.message ?? "Could not register passkey.",
+      toast.error("Could not register passkey", {
+        description: res.error.message ?? "Please try again.",
       });
       return;
     }
-    setNotice({ kind: "ok", text: "Passkey registered." });
+    toast.success("Passkey registered");
   }
 
   function renderNavGroup(title: string, items: readonly NavEntry[]) {
@@ -484,7 +479,6 @@ export function SettingsModal({
                 key={item.id}
                 type="button"
                 onClick={() => {
-                  setNotice(null);
                   setTab(item.id);
                 }}
                 className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-left text-[13px] transition-colors ${
@@ -564,7 +558,6 @@ export function SettingsModal({
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        setNotice(null);
                         setTab(item.id);
                       }}
                       className={`h-8 shrink-0 cursor-pointer rounded-lg px-2.5 text-xs font-medium whitespace-nowrap ${
@@ -626,19 +619,6 @@ export function SettingsModal({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
-              {notice ? (
-                <div
-                  role={notice.kind === "error" ? "alert" : "status"}
-                  className={`mb-4 rounded-xl border px-3.5 py-2.5 text-xs ${
-                    notice.kind === "error"
-                      ? "border-status-alert/35 bg-accent-soft text-accent-ink"
-                      : "border-status-ok/30 bg-status-ok/10 text-status-ok"
-                  }`}
-                >
-                  {notice.text}
-                </div>
-              ) : null}
-
               {/* PROFILE */}
               {tab === "profile" ? (
                 <div className="overflow-hidden rounded-xl border border-sf-line bg-sf-control">

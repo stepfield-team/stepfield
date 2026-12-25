@@ -677,7 +677,7 @@ export async function exchangeOAuthCode(args: {
         // so OAuth reconnects and Vercel access tokens map to the same canonical account.
         externalAccountId: json.team_id ?? json.user_id ?? json.installation_id,
         legacyExternalAccountIds: json.installation_id ? [json.installation_id] : undefined,
-        displayNameHint: json.team_id ? `Vercel Team (${json.team_id})` : "Vercel OAuth",
+        displayNameHint: json.team_id ? "Vercel Team" : "Vercel",
         scopes: parseScopes(json.scope, fallbackScopes),
       };
     }

@@ -19,6 +19,10 @@ export const projects = pgTable(
     description: text("description"),
     repoFullName: text("repo_full_name"),
     defaultBranch: text("default_branch"),
+    repositories: jsonb("repositories")
+      .$type<Array<{ repoFullName: string; defaultBranch: string }>>()
+      .notNull()
+      .default([]),
     status: text("status").notNull().default("active"), // "active" | "archived"
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

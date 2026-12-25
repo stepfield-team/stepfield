@@ -27,9 +27,31 @@ export interface InputProps
   extends Omit<ComponentProps<"input">, "size">,
     VariantProps<typeof inputVariants> {}
 
-export function Input({ className, size, pill, ...props }: InputProps) {
+export function Input({
+  className,
+  size,
+  pill,
+  type,
+  autoComplete,
+  ...props
+}: InputProps) {
+  const isCredentialType = type === "password" || type === "email";
+  const resolvedAutoComplete =
+    autoComplete ?? (isCredentialType ? undefined : "off");
+  const ignoreManagers = resolvedAutoComplete === "off";
+
   return (
     <input
+      type={type}
+      autoComplete={resolvedAutoComplete}
+      {...(ignoreManagers
+        ? {
+            "data-lpignore": "true",
+            "data-1p-ignore": "true",
+            "data-bwignore": "true",
+            "data-form-type": "other",
+          }
+        : {})}
       className={cn(inputVariants({ size, pill }), className)}
       {...props}
     />

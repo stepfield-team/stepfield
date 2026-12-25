@@ -23,6 +23,7 @@ import type {
   OverviewSummary,
   Project,
   ProjectBoardResponse,
+  ProjectDetectedAppsResponse,
   SaveBoardLayoutInput,
   Service,
   ServiceEnvVarItem,
@@ -71,6 +72,8 @@ async function apiRequest<T>(
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as
       | {
+          summary?: string;
+          message?: string;
           error?:
             | {
                 code?: string;
@@ -84,7 +87,11 @@ async function apiRequest<T>(
       | null;
     const obj = typeof body?.error === "object" && body.error ? body.error : null;
     const errCode = obj?.code ?? (typeof body?.error === "string" ? body.error : "request_failed");
-    const errMessage = obj?.message ?? `API request failed (${res.status})`;
+    const errMessage =
+      obj?.message ??
+      (typeof body?.summary === "string" && body.summary.trim() ? body.summary.trim() : null) ??
+      (typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null) ??
+      `API request failed (${res.status})`;
     throw new ApiClientError(
       res.status,
       errCode,
@@ -265,9 +272,12 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(input) },
       orgId,
     ),
-  listLogs: (orgId?: string, projectId?: string | null) =>
+  listLogs: (orgId?: string, projectId?: string | null, serviceId?: string | null) =>
     apiRequest<{ items: LogEntry[] }>(
-      withProject("/api/v1/logs", projectId, { limit: 100 }),
+      withProject("/api/v1/logs", projectId, {
+        limit: 100,
+        ...(serviceId ? { serviceId } : {}),
+      }),
       {},
       orgId,
     ),
@@ -303,6 +313,12 @@ export const api = {
       {},
       orgId,
     ),
+  getProjectDetectedApps: (projectIdOrSlug: string, orgId?: string) =>
+    apiRequest<ProjectDetectedAppsResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectIdOrSlug)}/board/detected-apps`,
+      {},
+      orgId,
+    ),
   saveBoardLayout: (projectId: string, input: SaveBoardLayoutInput, orgId?: string) =>
     apiRequest<{ ok: boolean }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/board/layout`,
@@ -332,14 +348,33 @@ export const api = {
       { method: "POST", body: JSON.stringify(input) },
       orgId,
     ),
-  removeBoardService: (projectId: string, serviceId: string, orgId?: string) =>
-    apiRequest<{ ok: boolean; deleted: boolean }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services/${encodeURIComponent(serviceId)}`,
+  removeBoardService: (
+    projectId: string,
+    serviceId: string,
+    orgId?: string,
+    mode: "unlink" | "destroy" = "unlink",
+  ) =>
+    apiRequest<{
+      ok: boolean;
+      deleted: boolean;
+      destroyedRemote?: boolean;
+      summary?: string;
+    }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services/${encodeURIComponent(serviceId)}${mode === "destroy" ? "?mode=destroy" : ""}`,
       { method: "DELETE" },
       orgId,
     ),
   createBoardEdge: (projectId: string, input: CreateServiceEdgeInput, orgId?: string) =>
-    apiRequest<{ ok: boolean; id: string }>(
+    apiRequest<{
+      ok: boolean;
+      id: string;
+      edgeKind?: string;
+      sourceServiceId?: string;
+      targetServiceId?: string;
+      sourceName?: string | null;
+      targetName?: string | null;
+      wiredKeys?: string[];
+    }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/board/edges`,
       { method: "POST", body: JSON.stringify(input) },
       orgId,
@@ -356,9 +391,19 @@ export const api = {
       {},
       orgId,
     ),
-  listServiceEnvVars: (projectId: string, serviceId: string, orgId?: string) =>
-    apiRequest<{ items: ServiceEnvVarItem[] }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env`,
+  listServiceEnvVars: (
+    projectId: string,
+    serviceId: string,
+    orgId?: string,
+    includeLive = true,
+  ) =>
+    apiRequest<{
+      items: ServiceEnvVarItem[];
+      liveSyncSupported?: boolean;
+      liveSynced?: boolean;
+      liveError?: string | null;
+    }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env${includeLive ? "?includeLive=true" : "?includeLive=false"}`,
       {},
       orgId,
     ),
@@ -368,14 +413,29 @@ export const api = {
     input: UpsertServiceEnvVarInput,
     orgId?: string,
   ) =>
-    apiRequest<{ ok: boolean; key: string }>(
+    apiRequest<{
+      ok: boolean;
+      key: string;
+      syncedToProvider?: boolean;
+      syncWarning?: string | null;
+    }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env`,
       { method: "PUT", body: JSON.stringify(input) },
       orgId,
     ),
-  deleteServiceEnvVar: (projectId: string, serviceId: string, key: string, orgId?: string) =>
-    apiRequest<{ ok: boolean }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env/${encodeURIComponent(key)}`,
+  deleteServiceEnvVar: (
+    projectId: string,
+    serviceId: string,
+    key: string,
+    orgId?: string,
+    syncToProvider = true,
+  ) =>
+    apiRequest<{
+      ok: boolean;
+      deletedOnProvider?: boolean;
+      syncWarning?: string | null;
+    }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env/${encodeURIComponent(key)}${syncToProvider ? "?syncToProvider=true" : "?syncToProvider=false"}`,
       { method: "DELETE" },
       orgId,
     ),

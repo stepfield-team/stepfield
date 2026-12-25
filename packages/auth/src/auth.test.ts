@@ -5,6 +5,7 @@ import {
   derivePersonalOrgSlug,
 } from "./hooks";
 import { buildMcpCustomClaims, hasAllScopes, parseScopeClaim } from "./mcp";
+import { roles } from "./permissions";
 import { checkMcpTokenRevocation } from "./verify";
 
 describe("buildMcpCustomClaims", () => {
@@ -124,5 +125,15 @@ describe("personal org helpers", () => {
       derivePersonalOrgName({ id: "u2", name: "   ", email: "ops@stepfield.dev" }),
       "ops's Workspace",
     );
+  });
+});
+
+describe("workspace RBAC permissions", () => {
+  it("allows owner and admin to execute stack deploys while blocking viewer and operator", () => {
+    const required = { project: ["update"], deployment: ["execute"] } as never;
+    assert.equal(roles.owner.authorize(required).success, true);
+    assert.equal(roles.admin.authorize(required).success, true);
+    assert.equal(roles.operator.authorize(required).success, false);
+    assert.equal(roles.viewer.authorize(required).success, false);
   });
 });

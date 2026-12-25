@@ -30,6 +30,8 @@ export * from "./types";
 export * from "./http";
 export * from "./oauth";
 export * from "./github";
+export * from "./github-archive";
+export * from "./repo-detector";
 export * from "./vercel";
 export * from "./cloudflare-dns";
 export * from "./providers/hosting";

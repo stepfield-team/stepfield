@@ -385,10 +385,15 @@ export function ProjectsPage() {
                   ) : null}
 
                   {proj.repoFullName ? (
-                    <p className="mt-2.5 inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                      <GitBranch size={13} aria-hidden />
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                      <GitBranch size={13} className="shrink-0" aria-hidden />
                       <span className="truncate">{proj.repoFullName}</span>
-                    </p>
+                      {(proj.repositories?.length ?? 0) > 1 ? (
+                        <Badge variant="neutral" size="sm">
+                          +{(proj.repositories?.length ?? 1) - 1}
+                        </Badge>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
 

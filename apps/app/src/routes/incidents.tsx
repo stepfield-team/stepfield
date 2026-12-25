@@ -1,4 +1,4 @@
-import { Button } from "@stepfield/ui";
+import { Button, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -36,9 +36,15 @@ export function IncidentsPage() {
   const updateStatus = useMutation({
     mutationFn: (args: { id: string; status: "open" | "investigating" | "resolved" }) =>
       api.updateIncident(args.id, { status: args.status }, orgId),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      toast.success(`Incident marked ${vars.status}`);
       void queryClient.invalidateQueries({ queryKey: ["incidents"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+    onError: (err) => {
+      toast.error("Could not update incident", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     },
   });
 

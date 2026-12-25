@@ -79,6 +79,8 @@ export const DeployProviderCapabilitySchema = z.object({
   canProvision: z.boolean(),
   canDeploy: z.boolean(),
   canSyncEnv: z.boolean(),
+  canReadEnv: z.boolean().default(false),
+  canDestroy: z.boolean().default(false),
 });
 export type DeployProviderCapability = z.infer<typeof DeployProviderCapabilitySchema>;
 
@@ -125,6 +127,18 @@ export const ProjectBoardResponseSchema = z.object({
 });
 export type ProjectBoardResponse = z.infer<typeof ProjectBoardResponseSchema>;
 
+export const InitialServiceEnvVarSchema = z.object({
+  key: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[A-Z_][A-Z0-9_]*$/, "Use uppercase letters, digits, and underscores."),
+  value: z.string().max(4096),
+  isSecret: z.boolean().default(true),
+});
+export type InitialServiceEnvVar = z.infer<typeof InitialServiceEnvVarSchema>;
+
 export const CreateDraftServiceSchema = z.object({
   provider: CoreDeployProviderSchema,
   name: z.string().trim().min(2).max(80),
@@ -134,11 +148,15 @@ export const CreateDraftServiceSchema = z.object({
   positionY: z.number().optional(),
   config: z
     .object({
+      repoFullName: z.string().trim().max(160).optional(),
       rootDirectory: z.string().trim().max(160).optional(),
+      installCommand: z.string().trim().max(240).optional(),
       buildCommand: z.string().trim().max(240).optional(),
       startCommand: z.string().trim().max(240).optional(),
+      outputDirectory: z.string().trim().max(160).optional(),
       framework: z.string().trim().max(64).optional(),
       branch: z.string().trim().max(80).optional(),
+      dockerImage: z.string().trim().max(240).optional(),
       customDomain: z.string().trim().max(160).optional(),
       zoneId: z.string().trim().max(120).optional(),
       recordType: z.enum(["CNAME", "A", "TXT"]).optional(),
@@ -147,10 +165,55 @@ export const CreateDraftServiceSchema = z.object({
       attachedLabel: z.string().trim().max(120).optional(),
     })
     .default({}),
+  envVars: z.array(InitialServiceEnvVarSchema).max(100).default([]),
   wireFromServiceIds: z.array(z.string()).default([]),
   deployImmediately: z.boolean().default(false),
 });
 export type CreateDraftServiceInput = z.infer<typeof CreateDraftServiceSchema>;
+
+export const DetectedRepoAppItemSchema = z.object({
+  id: z.string(),
+  repoFullName: z.string(),
+  branch: z.string(),
+  name: z.string(),
+  packageName: z.string().nullable(),
+  rootDirectory: z.string(),
+  framework: z.string(),
+  frameworkLabel: z.string(),
+  vercelFramework: z.string().nullable(),
+  kind: z.enum(["frontend", "api", "worker"]),
+  isInternal: z.boolean(),
+  suggestedRoute: z.string().nullable(),
+  recommendedProviders: z.array(z.enum(["vercel", "render", "railway"])),
+  packageManager: z.enum(["pnpm", "yarn", "bun", "npm", "python", "go", "rust", "docker"]),
+  installCommand: z.string().nullable(),
+  buildCommand: z.string().nullable(),
+  startCommand: z.string().nullable(),
+  outputDirectory: z.string().nullable(),
+  envHints: z.array(z.string()),
+  signals: z.array(z.string()),
+});
+export type DetectedRepoAppItem = z.infer<typeof DetectedRepoAppItemSchema>;
+
+export const ProjectDetectedAppsResponseSchema = z.object({
+  projectId: z.string(),
+  repositories: z.array(
+    z.object({
+      repoFullName: z.string(),
+      defaultBranch: z.string(),
+      isMonorepo: z.boolean(),
+      workspaceTool: z
+        .enum(["turborepo", "pnpm-workspaces", "npm-workspaces", "yarn-workspaces", "nx"])
+        .nullable(),
+      packageManager: z.enum(["pnpm", "yarn", "bun", "npm", "python", "go", "rust", "docker"]),
+      rootEnvHints: z.array(z.string()),
+    }),
+  ),
+  apps: z.array(DetectedRepoAppItemSchema),
+  internalPackages: z.array(DetectedRepoAppItemSchema),
+  warnings: z.array(z.string()).default([]),
+});
+export type ProjectDetectedAppsResponse = z.infer<typeof ProjectDetectedAppsResponseSchema>;
 
 export const SaveBoardLayoutSchema = z.object({
   positions: z
@@ -185,6 +248,10 @@ export const ServiceEnvVarItemSchema = z.object({
   isSecret: z.boolean(),
   hasValue: z.boolean(),
   preview: z.string().nullable(),
+  value: z.string().nullable().optional(),
+  source: z.enum(["synced", "provider", "stepfield"]).default("stepfield"),
+  readOnly: z.boolean().optional(),
+  targets: z.array(z.string()).optional(),
   lastSyncedAt: z.string().nullable(),
 });
 export type ServiceEnvVarItem = z.infer<typeof ServiceEnvVarItemSchema>;
@@ -201,6 +268,7 @@ export const UpsertServiceEnvVarSchema = z.object({
   sourceServiceId: z.string().optional().nullable(),
   sourceOutputKey: z.string().trim().max(120).optional().nullable(),
   isSecret: z.boolean().default(true),
+  syncToProvider: z.boolean().default(true),
 });
 export type UpsertServiceEnvVarInput = z.infer<typeof UpsertServiceEnvVarSchema>;
 
@@ -242,9 +310,10 @@ export type DeployPlanResponse = z.infer<typeof DeployPlanResponseSchema>;
 
 export const BlueprintPresetSchema = z.object({
   preset: z.enum(["fullstack_nextjs_api", "nextjs_postgres", "api_postgres_redis"]),
-  frontendProvider: z.enum(["vercel"]).optional(),
+  frontendProvider: z.enum(["vercel", "railway", "render"]).optional(),
   backendProvider: z.enum(["render", "railway"]).optional(),
-  databaseProvider: z.enum(["neon", "supabase"]).optional(),
+  databaseProvider: z.enum(["neon", "supabase", "railway", "render"]).optional(),
+  cacheProvider: z.enum(["upstash", "railway", "render"]).optional(),
   includeRedis: z.boolean().default(false),
   includeDns: z.boolean().default(false),
   customDomain: z.string().trim().max(160).optional(),

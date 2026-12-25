@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  toast,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -126,7 +127,6 @@ export function ConnectionDetailPage({
   const [connectOpen, setConnectOpen] = useState(false);
   const [replaceConnId, setReplaceConnId] = useState<string | undefined>(undefined);
   const [disconnectTarget, setDisconnectTarget] = useState<ConnectionSummary | null>(null);
-  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const validProvider = isProviderId(providerId) ? providerId : null;
 
@@ -174,12 +174,14 @@ export function ConnectionDetailPage({
   const syncMutation = useMutation({
     mutationFn: (id: string) => api.syncConnection(id, orgId),
     onSuccess: (res) => {
-      setFeedback({
-        kind: res.status === "error" ? "error" : "ok",
-        text:
-          res.message ??
-          `Synced ${res.servicesSynced} service${res.servicesSynced === 1 ? "" : "s"} and ${res.deploymentsSynced} deployment${res.deploymentsSynced === 1 ? "" : "s"}.`,
-      });
+      const msg =
+        res.message ??
+        `Synced ${res.servicesSynced} service${res.servicesSynced === 1 ? "" : "s"} and ${res.deploymentsSynced} deployment${res.deploymentsSynced === 1 ? "" : "s"}.`;
+      if (res.status === "error") {
+        toast.error("Sync failed", { description: msg });
+      } else {
+        toast.success("Connection synced", { description: msg });
+      }
       void queryClient.invalidateQueries({ queryKey: ["connections"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       void queryClient.invalidateQueries({ queryKey: ["deployments"] });
@@ -191,9 +193,8 @@ export function ConnectionDetailPage({
       }
     },
     onError: (err) => {
-      setFeedback({
-        kind: "error",
-        text: err instanceof Error ? err.message : "Could not sync connection.",
+      toast.error("Could not sync connection", {
+        description: err instanceof Error ? err.message : "Please try again.",
       });
     },
   });
@@ -203,9 +204,8 @@ export function ConnectionDetailPage({
     onSuccess: (_data, deletedId) => {
       setDisconnectTarget(null);
       if (selectedConnId === deletedId) setSelectedConnId(null);
-      setFeedback({
-        kind: "ok",
-        text: "Connection removed from this organization vault.",
+      toast.success("Connection removed", {
+        description: "Encrypted credentials were removed from this organization vault.",
       });
       void queryClient.invalidateQueries({ queryKey: ["connections"] });
       void queryClient.invalidateQueries({ queryKey: ["billing"] });
@@ -217,9 +217,8 @@ export function ConnectionDetailPage({
     },
     onError: (err) => {
       setDisconnectTarget(null);
-      setFeedback({
-        kind: "error",
-        text: err instanceof Error ? err.message : "Could not disconnect provider.",
+      toast.error("Could not disconnect provider", {
+        description: err instanceof Error ? err.message : "Please try again.",
       });
     },
   });
@@ -410,26 +409,6 @@ export function ConnectionDetailPage({
           )}
         </div>
       </div>
-
-      {feedback ? (
-        <div
-          role={feedback.kind === "error" ? "alert" : "status"}
-          className={`flex max-w-3xl items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
-            feedback.kind === "error"
-              ? "border-status-alert/35 bg-accent-soft text-accent-ink"
-              : "border-status-ok/30 bg-status-ok/10 text-status-ok"
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="shrink-0 cursor-pointer text-xs opacity-75 hover:opacity-100"
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : null}
 
       {/* Main stacked detail column */}
       {connectionsQuery.isLoading ? (
@@ -903,23 +882,23 @@ export function ConnectionDetailPage({
         replaceConnectionId={replaceConnId}
         onConnected={(created) => {
           setSelectedConnId(created.id);
-          setFeedback({
-            kind: "ok",
-            text:
-              created.action === "updated"
-                ? `Updated credentials for ${created.displayName} (KEK v${created.kmsKeyVersion}). Sync started.`
-                : `Verified and encrypted ${created.displayName} (KEK v${created.kmsKeyVersion}). Initial sync started.`,
-          });
+          toast.success(
+            created.action === "updated"
+              ? `Updated ${created.displayName}`
+              : `Connected ${created.displayName}`,
+            {
+              description: `Encrypted with KEK v${created.kmsKeyVersion}. Sync started.`,
+            },
+          );
         }}
         onOAuthComplete={(info) => {
           if (info.connectionId) setSelectedConnId(info.connectionId);
-          setFeedback({
-            kind: "ok",
-            text:
-              info.action === "updated"
-                ? `Updated credentials for ${info.displayName ?? catalog.name}. Sync started.`
-                : `Connected ${info.displayName ?? catalog.name}. Initial sync started.`,
-          });
+          toast.success(
+            info.action === "updated"
+              ? `Updated ${info.displayName ?? catalog.name}`
+              : `Connected ${info.displayName ?? catalog.name}`,
+            { description: "Initial workspace sync started." },
+          );
         }}
       />
 

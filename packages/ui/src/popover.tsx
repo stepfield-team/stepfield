@@ -23,7 +23,7 @@ export function PopoverContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "sf-popover-content z-100 w-72 rounded-2xl border border-[var(--sf-line-strong,rgba(255,255,255,0.1))] bg-[var(--sf-popover,#151514)] p-2 text-foreground shadow-[0_24px_60px_-14px_rgba(0,0,0,0.35)] outline-none",
+          "sf-popover-content pointer-events-auto z-100 w-72 rounded-2xl border border-[var(--sf-line-strong,rgba(255,255,255,0.1))] bg-[var(--sf-popover,#151514)] p-2 text-foreground shadow-[0_24px_60px_-14px_rgba(0,0,0,0.35)] outline-none",
           className,
         )}
         {...props}

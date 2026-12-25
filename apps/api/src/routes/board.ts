@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
-import { getConnector } from "@stepfield/connectors";
+import { detectGitHubRepoApps, getConnector } from "@stepfield/connectors";
 import {
   BlueprintPresetSchema,
   CORE_DEPLOY_PROVIDERS,
@@ -28,9 +28,12 @@ import { makeStreamEvent } from "../events";
 import {
   buildDeployPlan,
   hasDeployProfileScopes,
+  resolveAutoWireEdge,
   runStackDeploy,
 } from "../jobs/stack-deployer";
+import { getFreshCredentials } from "../lib/credentials";
 import { requireOrgAuth } from "../middleware/auth";
+import { normalizeProjectRepositories } from "./projects";
 
 function inferAttachedLabel(svc: typeof services.$inferSelect): string | null {
   const cfg = (svc.config ?? {}) as Record<string, unknown>;
@@ -40,6 +43,9 @@ function inferAttachedLabel(svc: typeof services.$inferSelect): string | null {
   }
   if (typeof cfg.customDomain === "string" && cfg.customDomain.trim()) {
     return cfg.customDomain.trim();
+  }
+  if (typeof cfg.dockerImage === "string" && cfg.dockerImage.trim()) {
+    return `image · ${cfg.dockerImage.trim()}`;
   }
   if (svc.kind === "database") {
     const branch = typeof meta.branch === "string" ? meta.branch : "main";
@@ -85,6 +91,117 @@ async function resolveProject(
 
 export function createBoardRouter(api: ApiServices) {
   const router = new Hono<{ Variables: ApiEnvVariables }>();
+
+  async function upsertAutoWiredEdge(args: {
+    organizationId: string;
+    projectId: string;
+    sourceServiceId: string;
+    targetServiceId: string;
+    edgeKind: "deploys" | "env_wire" | "dns_route" | "observes";
+    envMappings: Array<{ targetKey: string; sourceOutput: string }>;
+  }) {
+    const pairRows = await api.db
+      .select()
+      .from(services)
+      .where(
+        and(
+          eq(services.organizationId, args.organizationId),
+          eq(services.projectId, args.projectId),
+          inArray(services.id, [args.sourceServiceId, args.targetServiceId]),
+        ),
+      );
+    const rawSource = pairRows.find((r) => r.id === args.sourceServiceId);
+    const rawTarget = pairRows.find((r) => r.id === args.targetServiceId);
+
+    const resolved =
+      rawSource && rawTarget
+        ? resolveAutoWireEdge(
+            {
+              id: rawSource.id,
+              name: rawSource.name,
+              provider: rawSource.provider,
+              kind: rawSource.kind,
+              config: (rawSource.config ?? {}) as Record<string, unknown>,
+            },
+            {
+              id: rawTarget.id,
+              name: rawTarget.name,
+              provider: rawTarget.provider,
+              kind: rawTarget.kind,
+              config: (rawTarget.config ?? {}) as Record<string, unknown>,
+            },
+            args.edgeKind,
+            args.envMappings,
+          )
+        : null;
+
+    const finalSourceId = resolved?.source.id ?? args.sourceServiceId;
+    const finalTargetId = resolved?.target.id ?? args.targetServiceId;
+    const finalEdgeKind = resolved?.edgeKind ?? args.edgeKind;
+    const finalMappings = resolved?.envMappings ?? args.envMappings;
+
+    const id = randomUUID();
+    await api.db
+      .insert(serviceEdges)
+      .values({
+        id,
+        organizationId: args.organizationId,
+        projectId: args.projectId,
+        sourceServiceId: finalSourceId,
+        targetServiceId: finalTargetId,
+        edgeKind: finalEdgeKind,
+        envMappings: finalMappings,
+      })
+      .onConflictDoUpdate({
+        target: [
+          serviceEdges.projectId,
+          serviceEdges.sourceServiceId,
+          serviceEdges.targetServiceId,
+          serviceEdges.edgeKind,
+        ],
+        set: { envMappings: finalMappings },
+      });
+
+    // Materialize auto-wired env var bindings immediately into service_env_vars on the target service
+    if (finalEdgeKind === "env_wire" && finalMappings.length > 0) {
+      for (const mapping of finalMappings) {
+        await api.db
+          .insert(serviceEnvVars)
+          .values({
+            id: randomUUID(),
+            organizationId: args.organizationId,
+            projectId: args.projectId,
+            serviceId: finalTargetId,
+            key: mapping.targetKey,
+            sourceType: "service_output",
+            sourceServiceId: finalSourceId,
+            sourceOutputKey: mapping.sourceOutput,
+            isSecret:
+              !mapping.targetKey.startsWith("NEXT_PUBLIC_") &&
+              !mapping.targetKey.startsWith("VITE_"),
+          })
+          .onConflictDoUpdate({
+            target: [serviceEnvVars.serviceId, serviceEnvVars.key],
+            set: {
+              sourceType: "service_output",
+              sourceServiceId: finalSourceId,
+              sourceOutputKey: mapping.sourceOutput,
+              updatedAt: new Date(),
+            },
+          });
+      }
+    }
+
+    return {
+      id,
+      edgeKind: finalEdgeKind,
+      sourceServiceId: finalSourceId,
+      targetServiceId: finalTargetId,
+      sourceName: resolved?.source.name ?? rawSource?.name ?? null,
+      targetName: resolved?.target.name ?? rawTarget?.name ?? null,
+      wiredKeys: finalMappings.map((m) => m.targetKey),
+    };
+  }
 
   router.get("/:projectId/board", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");
@@ -202,21 +319,34 @@ export function createBoardRouter(api: ApiServices) {
       };
     });
 
-    const repoNode = svcRows.find((s) => s.kind === "repo");
-    if (repoNode) {
+    const repoNodes = svcRows.filter((s) => s.kind === "repo");
+    const primaryRepoNode = repoNodes[0];
+    if (primaryRepoNode) {
+      const repoNodeByLower = new Map(
+        repoNodes.map((r) => [r.externalId.toLowerCase(), r]),
+      );
       for (const s of svcRows) {
-        if (
-          (s.kind === "frontend" || s.kind === "api" || s.kind === "worker") &&
-          !explicitPairs.has(`${repoNode.id}->${s.id}`)
-        ) {
-          edges.push({
-            id: `implicit-${repoNode.id}->${s.id}`,
-            source: repoNode.id,
-            target: s.id,
-            edgeKind: "deploys",
-            label: "deploys",
-            envMappings: [],
-          });
+        if (s.kind === "frontend" || s.kind === "api" || s.kind === "worker") {
+          const cfg = (s.config ?? {}) as Record<string, unknown>;
+          const meta = (s.metadata ?? {}) as Record<string, unknown>;
+          const preferredRepo =
+            typeof cfg.repoFullName === "string" && cfg.repoFullName.trim()
+              ? cfg.repoFullName.trim().toLowerCase()
+              : typeof meta.repo === "string" && meta.repo.trim()
+                ? meta.repo.trim().toLowerCase()
+                : null;
+          const sourceRepoNode =
+            (preferredRepo ? repoNodeByLower.get(preferredRepo) : undefined) ?? primaryRepoNode;
+          if (!explicitPairs.has(`${sourceRepoNode.id}->${s.id}`)) {
+            edges.push({
+              id: `implicit-${sourceRepoNode.id}->${s.id}`,
+              source: sourceRepoNode.id,
+              target: s.id,
+              edgeKind: "deploys",
+              label: "deploys",
+              envMappings: [],
+            });
+          }
         }
       }
     }
@@ -233,6 +363,8 @@ export function createBoardRouter(api: ApiServices) {
         canProvision: Boolean(connector.capabilities?.canProvision),
         canDeploy: Boolean(connector.capabilities?.canDeploy),
         canSyncEnv: Boolean(connector.capabilities?.canSyncEnv),
+        canReadEnv: Boolean(connector.capabilities?.canReadEnv),
+        canDestroy: Boolean(connector.capabilities?.canDestroy),
       };
     });
 
@@ -311,6 +443,133 @@ export function createBoardRouter(api: ApiServices) {
       generatedAt: new Date().toISOString(),
     });
   });
+
+  router.get(
+    "/:projectId/board/detected-apps",
+    requireOrgAuth(api, { project: ["read"] }),
+    async (c) => {
+      const actor = c.get("actor");
+      const requestId = c.get("requestId");
+      const proj = await resolveProject(api, actor.organizationId, c.req.param("projectId"));
+      if (!proj) {
+        return c.json(
+          { error: { code: "not_found", message: "Project not found.", requestId } },
+          404,
+        );
+      }
+
+      const attachedRepos = normalizeProjectRepositories(
+        proj.repositories,
+        proj.repoFullName,
+        proj.defaultBranch,
+      );
+
+      if (attachedRepos.length === 0) {
+        return c.json({
+          projectId: proj.id,
+          repositories: [],
+          apps: [],
+          internalPackages: [],
+          warnings: ["No GitHub repositories are attached to this project yet."],
+        });
+      }
+
+      const [ghConn] = await api.db
+        .select()
+        .from(providerConnections)
+        .where(
+          and(
+            eq(providerConnections.organizationId, actor.organizationId),
+            eq(providerConnections.provider, "github"),
+            eq(providerConnections.status, "active"),
+          ),
+        )
+        .orderBy(desc(providerConnections.updatedAt))
+        .limit(1);
+
+      if (!ghConn) {
+        return c.json({
+          projectId: proj.id,
+          repositories: attachedRepos.map((r) => ({
+            repoFullName: r.repoFullName,
+            defaultBranch: r.defaultBranch,
+            isMonorepo: false,
+            workspaceTool: null,
+            packageManager: "npm" as const,
+            rootEnvHints: [],
+          })),
+          apps: [],
+          internalPackages: [],
+          warnings: ["Connect GitHub in Connections to auto-detect apps in your repositories."],
+        });
+      }
+
+      let creds;
+      try {
+        creds = await getFreshCredentials(api, ghConn);
+      } catch (err) {
+        return c.json({
+          projectId: proj.id,
+          repositories: attachedRepos.map((r) => ({
+            repoFullName: r.repoFullName,
+            defaultBranch: r.defaultBranch,
+            isMonorepo: false,
+            workspaceTool: null,
+            packageManager: "npm" as const,
+            rootEnvHints: [],
+          })),
+          apps: [],
+          internalPackages: [],
+          warnings: [
+            err instanceof Error
+              ? err.message
+              : "Could not authenticate with GitHub to inspect repositories.",
+          ],
+        });
+      }
+
+      const warnings: string[] = [];
+      const scanned = await Promise.all(
+        attachedRepos.map(async (repoEntry) => {
+          const [owner, repo] = repoEntry.repoFullName.split("/");
+          if (!owner || !repo) return null;
+          try {
+            return await detectGitHubRepoApps(creds, owner, repo, repoEntry.defaultBranch);
+          } catch (err) {
+            warnings.push(
+              `Could not scan ${repoEntry.repoFullName}: ${err instanceof Error ? err.message : "unknown error"}`,
+            );
+            return null;
+          }
+        }),
+      );
+
+      const repositories = [];
+      const apps = [];
+      const internalPackages = [];
+      for (const item of scanned) {
+        if (!item) continue;
+        repositories.push({
+          repoFullName: item.repoFullName,
+          defaultBranch: item.branch,
+          isMonorepo: item.isMonorepo,
+          workspaceTool: item.workspaceTool,
+          packageManager: item.packageManager,
+          rootEnvHints: item.rootEnvHints,
+        });
+        apps.push(...item.apps);
+        internalPackages.push(...item.internalPackages);
+      }
+
+      return c.json({
+        projectId: proj.id,
+        repositories,
+        apps,
+        internalPackages,
+        warnings,
+      });
+    },
+  );
 
   router.patch(
     "/:projectId/board/layout",
@@ -395,6 +654,7 @@ export function createBoardRouter(api: ApiServices) {
         .limit(1);
 
       const id = randomUUID();
+      const targetRepo = parsed.data.config?.repoFullName?.trim() || proj.repoFullName || null;
       const [created] = await api.db
         .insert(services)
         .values({
@@ -413,7 +673,7 @@ export function createBoardRouter(api: ApiServices) {
           positionX: parsed.data.positionX ?? null,
           positionY: parsed.data.positionY ?? null,
           config: parsed.data.config ?? {},
-          metadata: { repo: proj.repoFullName ?? null },
+          metadata: { repo: targetRepo },
         })
         .returning();
 
@@ -424,20 +684,64 @@ export function createBoardRouter(api: ApiServices) {
         );
       }
 
-      // Wire requested upstream edges automatically
+      // Persist optional initial env vars encrypted in vault before any deploy runs
+      if (parsed.data.envVars.length > 0) {
+        if (!api.kekRing) {
+          return c.json(
+            {
+              error: {
+                code: "vault_not_configured",
+                message: "Encryption vault is not configured for storing environment variables.",
+                requestId,
+              },
+            },
+            500,
+          );
+        }
+        const aad = buildVaultAad({
+          organizationId: actor.organizationId,
+          provider: created.provider,
+          externalAccountId: created.id,
+        });
+        for (const ev of parsed.data.envVars) {
+          const enc = encryptSecret(ev.value, aad, api.kekRing, api.kekVersion);
+          await api.db
+            .insert(serviceEnvVars)
+            .values({
+              id: randomUUID(),
+              organizationId: actor.organizationId,
+              projectId: proj.id,
+              serviceId: created.id,
+              key: ev.key,
+              sourceType: "literal",
+              encryptedValue: enc.encryptedPayload,
+              wrappedDek: enc.wrappedDek,
+              kmsKeyVersion: enc.kmsKeyVersion,
+              isSecret: ev.isSecret,
+            })
+            .onConflictDoUpdate({
+              target: [serviceEnvVars.serviceId, serviceEnvVars.key],
+              set: {
+                encryptedValue: enc.encryptedPayload,
+                wrappedDek: enc.wrappedDek,
+                kmsKeyVersion: enc.kmsKeyVersion,
+                isSecret: ev.isSecret,
+                updatedAt: new Date(),
+              },
+            });
+        }
+      }
+
+      // Wire requested upstream edges automatically (with envMappings + service_env_vars)
       for (const sourceId of parsed.data.wireFromServiceIds) {
-        await api.db
-          .insert(serviceEdges)
-          .values({
-            id: randomUUID(),
-            organizationId: actor.organizationId,
-            projectId: proj.id,
-            sourceServiceId: sourceId,
-            targetServiceId: created.id,
-            edgeKind: created.kind === "dns" ? "dns_route" : "env_wire",
-            envMappings: [],
-          })
-          .onConflictDoNothing();
+        await upsertAutoWiredEdge({
+          organizationId: actor.organizationId,
+          projectId: proj.id,
+          sourceServiceId: sourceId,
+          targetServiceId: created.id,
+          edgeKind: created.kind === "dns" ? "dns_route" : "env_wire",
+          envMappings: [],
+        });
       }
 
       api.events.publish(
@@ -558,7 +862,7 @@ export function createBoardRouter(api: ApiServices) {
       if (parsed.data.includeRedis || parsed.data.preset === "api_postgres_redis") {
         redisId = await addNode({
           key: "redis",
-          provider: "upstash",
+          provider: parsed.data.cacheProvider ?? "upstash",
           name: `${slug}-redis`,
           kind: "cache",
           x: 700,
@@ -660,31 +964,174 @@ export function createBoardRouter(api: ApiServices) {
         );
       }
 
-      if (svc.provisionState === "draft") {
+      const mode = c.req.query("mode") === "destroy" ? "destroy" : "unlink";
+      const isDraft =
+        svc.provisionState === "draft" || svc.externalId.startsWith("draft:");
+
+      if (isDraft) {
         await api.db.delete(services).where(eq(services.id, svc.id));
-      } else {
-        await api.db
-          .update(services)
-          .set({ projectId: null, positionX: null, positionY: null, updatedAt: new Date() })
-          .where(eq(services.id, svc.id));
-        await api.db
-          .delete(serviceEdges)
-          .where(
-            and(
-              eq(serviceEdges.projectId, proj.id),
-              or(
-                eq(serviceEdges.sourceServiceId, svc.id),
-                eq(serviceEdges.targetServiceId, svc.id),
-              ),
-            ),
-          );
+        api.events.publish(
+          makeStreamEvent(actor.organizationId, "topology.updated", { projectId: proj.id }),
+        );
+        return c.json({ ok: true, deleted: true, destroyedRemote: false });
       }
+
+      if (mode === "destroy") {
+        if (!actor.userId) {
+          return c.json(
+            {
+              error: {
+                code: "human_required",
+                message:
+                  "Destroying a live cloud deployment requires a signed-in human user.",
+                requestId,
+              },
+            },
+            403,
+          );
+        }
+
+        const connector = getConnector(svc.provider as ProviderId);
+        if (!connector.destroy) {
+          return c.json(
+            {
+              error: {
+                code: "destroy_unsupported",
+                message: `Remote deletion is not supported for ${svc.provider}. Use Unlink to remove it from this board.`,
+                requestId,
+              },
+            },
+            409,
+          );
+        }
+
+        const [conn] = svc.providerConnectionId
+          ? await api.db
+              .select()
+              .from(providerConnections)
+              .where(
+                and(
+                  eq(providerConnections.id, svc.providerConnectionId),
+                  eq(providerConnections.organizationId, actor.organizationId),
+                ),
+              )
+              .limit(1)
+          : await api.db
+              .select()
+              .from(providerConnections)
+              .where(
+                and(
+                  eq(providerConnections.organizationId, actor.organizationId),
+                  eq(providerConnections.provider, svc.provider),
+                  eq(providerConnections.status, "active"),
+                ),
+              )
+              .orderBy(desc(providerConnections.updatedAt))
+              .limit(1);
+
+        if (!conn) {
+          return c.json(
+            {
+              error: {
+                code: "not_connected",
+                message: `No active ${svc.provider} connection found to delete "${svc.name}". Reconnect ${svc.provider} or unlink it instead.`,
+                requestId,
+              },
+            },
+            409,
+          );
+        }
+
+        let destroyRes: { ok: boolean; summary: string };
+        try {
+          const creds = await getFreshCredentials(api, conn);
+          destroyRes = await connector.destroy(
+            creds,
+            svc.externalId,
+            (svc.metadata ?? {}) as Record<string, unknown>,
+          );
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                code: "destroy_failed",
+                message:
+                  err instanceof Error
+                    ? err.message
+                    : `Could not delete "${svc.name}" from ${svc.provider}.`,
+                requestId,
+              },
+            },
+            409,
+          );
+        }
+
+        if (!destroyRes.ok) {
+          return c.json(
+            {
+              error: {
+                code: "destroy_failed",
+                message: destroyRes.summary,
+                requestId,
+              },
+            },
+            409,
+          );
+        }
+
+        await api.db.delete(services).where(eq(services.id, svc.id));
+
+        await recordAuditEvent(api.db, {
+          organizationId: actor.organizationId,
+          actorUserId: actor.userId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          action: "service.destroyed",
+          resourceType: "service",
+          resourceId: svc.id,
+          requestId,
+          metadata: {
+            projectId: proj.id,
+            provider: svc.provider,
+            externalId: svc.externalId,
+            name: svc.name,
+            summary: destroyRes.summary,
+          },
+        });
+
+        api.events.publish(
+          makeStreamEvent(actor.organizationId, "topology.updated", { projectId: proj.id }),
+        );
+
+        return c.json({
+          ok: true,
+          deleted: true,
+          destroyedRemote: true,
+          summary: destroyRes.summary,
+        });
+      }
+
+      await api.db
+        .update(services)
+        .set({ projectId: null, positionX: null, positionY: null, updatedAt: new Date() })
+        .where(eq(services.id, svc.id));
+      await api.db
+        .delete(serviceEdges)
+        .where(
+          and(
+            eq(serviceEdges.projectId, proj.id),
+            or(
+              eq(serviceEdges.sourceServiceId, svc.id),
+              eq(serviceEdges.targetServiceId, svc.id),
+            ),
+          ),
+        );
 
       api.events.publish(
         makeStreamEvent(actor.organizationId, "topology.updated", { projectId: proj.id }),
       );
 
-      return c.json({ ok: true, deleted: svc.provisionState === "draft" });
+      return c.json({ ok: true, deleted: false, destroyedRemote: false });
     },
   );
 
@@ -709,33 +1156,20 @@ export function createBoardRouter(api: ApiServices) {
           400,
         );
       }
-      const id = randomUUID();
-      await api.db
-        .insert(serviceEdges)
-        .values({
-          id,
-          organizationId: actor.organizationId,
-          projectId: proj.id,
-          sourceServiceId: parsed.data.sourceServiceId,
-          targetServiceId: parsed.data.targetServiceId,
-          edgeKind: parsed.data.edgeKind,
-          envMappings: parsed.data.envMappings,
-        })
-        .onConflictDoUpdate({
-          target: [
-            serviceEdges.projectId,
-            serviceEdges.sourceServiceId,
-            serviceEdges.targetServiceId,
-            serviceEdges.edgeKind,
-          ],
-          set: { envMappings: parsed.data.envMappings },
-        });
+      const result = await upsertAutoWiredEdge({
+        organizationId: actor.organizationId,
+        projectId: proj.id,
+        sourceServiceId: parsed.data.sourceServiceId,
+        targetServiceId: parsed.data.targetServiceId,
+        edgeKind: parsed.data.edgeKind,
+        envMappings: parsed.data.envMappings,
+      });
 
       api.events.publish(
         makeStreamEvent(actor.organizationId, "topology.updated", { projectId: proj.id }),
       );
 
-      return c.json({ ok: true, id }, 201);
+      return c.json({ ok: true, ...result }, 201);
     },
   );
 
@@ -770,6 +1204,7 @@ export function createBoardRouter(api: ApiServices) {
       const proj = await resolveProject(api, actor.organizationId, c.req.param("projectId"));
       if (!proj) return c.json({ error: { code: "not_found", message: "Project not found." } }, 404);
       const serviceId = c.req.param("serviceId");
+      const includeLive = c.req.query("includeLive") !== "false";
 
       const [rows, projSvcs] = await Promise.all([
         api.db
@@ -784,56 +1219,198 @@ export function createBoardRouter(api: ApiServices) {
           )
           .orderBy(asc(serviceEnvVars.key)),
         api.db
-          .select({ id: services.id, name: services.name, provider: services.provider })
+          .select()
           .from(services)
           .where(
             and(eq(services.organizationId, actor.organizationId), eq(services.projectId, proj.id)),
           ),
       ]);
       const nameById = new Map(projSvcs.map((s) => [s.id, s.name]));
+      const targetSvc = projSvcs.find((s) => s.id === serviceId);
+      const canEditValues = Boolean(actor.userId);
+
+      // Fetch live provider environment variables when the service is provisioned
+      let liveSyncSupported = false;
+      let liveSynced = false;
+      let liveError: string | null = null;
+      const liveByKey = new Map<
+        string,
+        {
+          key: string;
+          value: string | null;
+          isSecret: boolean;
+          targets?: string[];
+          readOnly?: boolean;
+        }
+      >();
+
+      if (
+        targetSvc &&
+        targetSvc.provisionState !== "draft" &&
+        !targetSvc.externalId.startsWith("draft:")
+      ) {
+        const connector = getConnector(targetSvc.provider as ProviderId);
+        liveSyncSupported = Boolean(connector.listEnvVars);
+        if (includeLive && connector.listEnvVars) {
+          const [conn] = targetSvc.providerConnectionId
+            ? await api.db
+                .select()
+                .from(providerConnections)
+                .where(
+                  and(
+                    eq(providerConnections.id, targetSvc.providerConnectionId),
+                    eq(providerConnections.organizationId, actor.organizationId),
+                  ),
+                )
+                .limit(1)
+            : await api.db
+                .select()
+                .from(providerConnections)
+                .where(
+                  and(
+                    eq(providerConnections.organizationId, actor.organizationId),
+                    eq(providerConnections.provider, targetSvc.provider),
+                    eq(providerConnections.status, "active"),
+                  ),
+                )
+                .orderBy(desc(providerConnections.updatedAt))
+                .limit(1);
+
+          if (conn) {
+            try {
+              const creds = await getFreshCredentials(api, conn);
+              const res = await connector.listEnvVars(
+                creds,
+                targetSvc.externalId,
+                (targetSvc.metadata ?? {}) as Record<string, unknown>,
+              );
+              if (res.ok) {
+                liveSynced = true;
+                for (const item of res.items) {
+                  liveByKey.set(item.key, item);
+                }
+              } else {
+                liveError = res.message ?? `Could not read live env vars from ${targetSvc.provider}.`;
+              }
+            } catch (err) {
+              liveError =
+                err instanceof Error
+                  ? err.message
+                  : `Could not read live env vars from ${targetSvc.provider}.`;
+            }
+          }
+        }
+      }
+
+      const merged: Array<{
+        id: string;
+        serviceId: string;
+        key: string;
+        sourceType: "literal" | "service_output";
+        sourceServiceId: string | null;
+        sourceServiceName: string | null;
+        sourceOutputKey: string | null;
+        isSecret: boolean;
+        hasValue: boolean;
+        preview: string | null;
+        value: string | null;
+        source: "synced" | "provider" | "stepfield";
+        readOnly?: boolean;
+        targets?: string[];
+        lastSyncedAt: string | null;
+      }> = [];
+
+      const seenKeys = new Set<string>();
+      for (const r of rows) {
+        seenKeys.add(r.key);
+        const live = liveByKey.get(r.key);
+        let decrypted: string | null = null;
+        if (
+          r.sourceType === "literal" &&
+          r.encryptedValue &&
+          r.wrappedDek &&
+          r.kmsKeyVersion &&
+          api.kekRing
+        ) {
+          try {
+            const aad = buildVaultAad({
+              organizationId: actor.organizationId,
+              provider: targetSvc?.provider ?? "unknown",
+              externalAccountId: serviceId,
+            });
+            decrypted = decryptSecret(
+              {
+                encryptedPayload: r.encryptedValue,
+                wrappedDek: r.wrappedDek,
+                kmsKeyVersion: r.kmsKeyVersion,
+              },
+              aad,
+              api.kekRing,
+            );
+          } catch {
+            decrypted = null;
+          }
+        }
+
+        const effectiveValue =
+          live?.value !== undefined && live.value !== null ? live.value : decrypted;
+
+        let preview: string | null = null;
+        if (r.sourceType === "service_output") {
+          preview = `${nameById.get(r.sourceServiceId ?? "") ?? "upstream"}.${r.sourceOutputKey ?? "OUTPUT"}`;
+        } else if (!r.isSecret && effectiveValue !== null) {
+          preview = effectiveValue;
+        } else if (effectiveValue !== null || r.encryptedValue || live) {
+          preview = "••••••••";
+        }
+
+        merged.push({
+          id: r.id,
+          serviceId: r.serviceId,
+          key: r.key,
+          sourceType: r.sourceType as "literal" | "service_output",
+          sourceServiceId: r.sourceServiceId,
+          sourceServiceName: r.sourceServiceId ? (nameById.get(r.sourceServiceId) ?? null) : null,
+          sourceOutputKey: r.sourceOutputKey,
+          isSecret: r.isSecret,
+          hasValue: Boolean(r.encryptedValue || r.sourceOutputKey || live),
+          preview,
+          value: canEditValues ? effectiveValue : null,
+          source: live ? "synced" : "stepfield",
+          readOnly: live?.readOnly,
+          targets: live?.targets,
+          lastSyncedAt: r.lastSyncedAt ? r.lastSyncedAt.toISOString() : null,
+        });
+      }
+
+      for (const live of liveByKey.values()) {
+        if (seenKeys.has(live.key)) continue;
+        merged.push({
+          id: `live:${live.key}`,
+          serviceId,
+          key: live.key,
+          sourceType: "literal",
+          sourceServiceId: null,
+          sourceServiceName: null,
+          sourceOutputKey: null,
+          isSecret: live.isSecret,
+          hasValue: true,
+          preview: !live.isSecret && live.value !== null ? live.value : "••••••••",
+          value: canEditValues ? live.value : null,
+          source: "provider",
+          readOnly: live.readOnly,
+          targets: live.targets,
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
+
+      merged.sort((a, b) => a.key.localeCompare(b.key));
 
       return c.json({
-        items: rows.map((r) => {
-          let preview: string | null = null;
-          if (r.sourceType === "service_output") {
-            preview = `${nameById.get(r.sourceServiceId ?? "") ?? "upstream"}.${r.sourceOutputKey ?? "OUTPUT"}`;
-          } else if (!r.isSecret && r.encryptedValue && r.wrappedDek && r.kmsKeyVersion && api.kekRing) {
-            try {
-              const svc = projSvcs.find((s) => s.id === serviceId);
-              const aad = buildVaultAad({
-                organizationId: actor.organizationId,
-                provider: svc?.provider ?? "unknown",
-                externalAccountId: serviceId,
-              });
-              preview = decryptSecret(
-                {
-                  encryptedPayload: r.encryptedValue,
-                  wrappedDek: r.wrappedDek,
-                  kmsKeyVersion: r.kmsKeyVersion,
-                },
-                aad,
-                api.kekRing,
-              );
-            } catch {
-              preview = "••••••••";
-            }
-          } else if (r.encryptedValue) {
-            preview = "••••••••";
-          }
-          return {
-            id: r.id,
-            serviceId: r.serviceId,
-            key: r.key,
-            sourceType: r.sourceType as "literal" | "service_output",
-            sourceServiceId: r.sourceServiceId,
-            sourceServiceName: r.sourceServiceId ? (nameById.get(r.sourceServiceId) ?? null) : null,
-            sourceOutputKey: r.sourceOutputKey,
-            isSecret: r.isSecret,
-            hasValue: Boolean(r.encryptedValue || r.sourceOutputKey),
-            preview,
-            lastSyncedAt: r.lastSyncedAt ? r.lastSyncedAt.toISOString() : null,
-          };
-        }),
+        items: merged,
+        liveSyncSupported,
+        liveSynced,
+        liveError,
       });
     },
   );
@@ -918,7 +1495,67 @@ export function createBoardRouter(api: ApiServices) {
         kmsKeyVersion = envEnc.kmsKeyVersion;
       }
 
+      let syncedToProvider = false;
+      let syncWarning: string | null = null;
+      const isLiveService =
+        svc.provisionState !== "draft" && !svc.externalId.startsWith("draft:");
+
+      if (
+        parsed.data.syncToProvider &&
+        parsed.data.sourceType === "literal" &&
+        isLiveService
+      ) {
+        const connector = getConnector(svc.provider as ProviderId);
+        if (connector.syncEnvVars) {
+          const [conn] = svc.providerConnectionId
+            ? await api.db
+                .select()
+                .from(providerConnections)
+                .where(
+                  and(
+                    eq(providerConnections.id, svc.providerConnectionId),
+                    eq(providerConnections.organizationId, actor.organizationId),
+                  ),
+                )
+                .limit(1)
+            : await api.db
+                .select()
+                .from(providerConnections)
+                .where(
+                  and(
+                    eq(providerConnections.organizationId, actor.organizationId),
+                    eq(providerConnections.provider, svc.provider),
+                    eq(providerConnections.status, "active"),
+                  ),
+                )
+                .orderBy(desc(providerConnections.updatedAt))
+                .limit(1);
+          if (conn) {
+            try {
+              const creds = await getFreshCredentials(api, conn);
+              const syncRes = await connector.syncEnvVars(
+                creds,
+                svc.externalId,
+                { [parsed.data.key]: parsed.data.value ?? "" },
+                (svc.metadata ?? {}) as Record<string, unknown>,
+              );
+              if (syncRes.ok) {
+                syncedToProvider = true;
+              } else {
+                syncWarning = syncRes.message ?? `Saved in Stepfield vault, but live sync to ${svc.provider} failed.`;
+              }
+            } catch (err) {
+              syncWarning =
+                err instanceof Error
+                  ? err.message
+                  : `Saved in Stepfield vault, but live sync to ${svc.provider} failed.`;
+            }
+          }
+        }
+      }
+
       const id = randomUUID();
+      const now = new Date();
       await api.db
         .insert(serviceEnvVars)
         .values({
@@ -934,6 +1571,7 @@ export function createBoardRouter(api: ApiServices) {
           wrappedDek,
           kmsKeyVersion,
           isSecret: parsed.data.isSecret,
+          lastSyncedAt: syncedToProvider ? now : null,
         })
         .onConflictDoUpdate({
           target: [serviceEnvVars.serviceId, serviceEnvVars.key],
@@ -945,7 +1583,8 @@ export function createBoardRouter(api: ApiServices) {
             wrappedDek,
             kmsKeyVersion,
             isSecret: parsed.data.isSecret,
-            updatedAt: new Date(),
+            ...(syncedToProvider ? { lastSyncedAt: now } : {}),
+            updatedAt: now,
           },
         });
 
@@ -958,10 +1597,14 @@ export function createBoardRouter(api: ApiServices) {
         resourceType: "service",
         resourceId: svc.id,
         requestId,
-        metadata: { key: parsed.data.key, sourceType: parsed.data.sourceType },
+        metadata: {
+          key: parsed.data.key,
+          sourceType: parsed.data.sourceType,
+          syncedToProvider,
+        },
       });
 
-      return c.json({ ok: true, key: parsed.data.key });
+      return c.json({ ok: true, key: parsed.data.key, syncedToProvider, syncWarning });
     },
   );
 
@@ -972,17 +1615,87 @@ export function createBoardRouter(api: ApiServices) {
       const actor = c.get("actor");
       const proj = await resolveProject(api, actor.organizationId, c.req.param("projectId"));
       if (!proj) return c.json({ error: { code: "not_found", message: "Project not found." } }, 404);
+      const serviceId = c.req.param("serviceId");
+      const key = c.req.param("key");
+      const syncToProvider = c.req.query("syncToProvider") !== "false";
+
+      let deletedOnProvider = false;
+      let syncWarning: string | null = null;
+
+      if (syncToProvider) {
+        const [svc] = await api.db
+          .select()
+          .from(services)
+          .where(
+            and(
+              eq(services.id, serviceId),
+              eq(services.organizationId, actor.organizationId),
+              eq(services.projectId, proj.id),
+            ),
+          )
+          .limit(1);
+        if (svc && svc.provisionState !== "draft" && !svc.externalId.startsWith("draft:")) {
+          const connector = getConnector(svc.provider as ProviderId);
+          if (connector.deleteEnvVar) {
+            const [conn] = svc.providerConnectionId
+              ? await api.db
+                  .select()
+                  .from(providerConnections)
+                  .where(
+                    and(
+                      eq(providerConnections.id, svc.providerConnectionId),
+                      eq(providerConnections.organizationId, actor.organizationId),
+                    ),
+                  )
+                  .limit(1)
+              : await api.db
+                  .select()
+                  .from(providerConnections)
+                  .where(
+                    and(
+                      eq(providerConnections.organizationId, actor.organizationId),
+                      eq(providerConnections.provider, svc.provider),
+                      eq(providerConnections.status, "active"),
+                    ),
+                  )
+                  .orderBy(desc(providerConnections.updatedAt))
+                  .limit(1);
+            if (conn) {
+              try {
+                const creds = await getFreshCredentials(api, conn);
+                const delRes = await connector.deleteEnvVar(
+                  creds,
+                  svc.externalId,
+                  key,
+                  (svc.metadata ?? {}) as Record<string, unknown>,
+                );
+                if (delRes.ok) {
+                  deletedOnProvider = true;
+                } else {
+                  syncWarning = delRes.message ?? `Removed from Stepfield, but could not delete ${key} on ${svc.provider}.`;
+                }
+              } catch (err) {
+                syncWarning =
+                  err instanceof Error
+                    ? err.message
+                    : `Removed from Stepfield, but could not delete ${key} on ${svc.provider}.`;
+              }
+            }
+          }
+        }
+      }
+
       await api.db
         .delete(serviceEnvVars)
         .where(
           and(
             eq(serviceEnvVars.organizationId, actor.organizationId),
             eq(serviceEnvVars.projectId, proj.id),
-            eq(serviceEnvVars.serviceId, c.req.param("serviceId")),
-            eq(serviceEnvVars.key, c.req.param("key")),
+            eq(serviceEnvVars.serviceId, serviceId),
+            eq(serviceEnvVars.key, key),
           ),
         );
-      return c.json({ ok: true });
+      return c.json({ ok: true, deletedOnProvider, syncWarning });
     },
   );
 
@@ -1010,7 +1723,7 @@ export function createBoardRouter(api: ApiServices) {
    */
   router.post(
     "/:projectId/deploy-stack",
-    requireOrgAuth(api, { project: ["update"], deployment: ["create"] }),
+    requireOrgAuth(api, { project: ["update"], deployment: ["execute"] }),
     async (c) => {
       const actor = c.get("actor");
       const requestId = c.get("requestId");
@@ -1044,13 +1757,27 @@ export function createBoardRouter(api: ApiServices) {
         serviceIds: Array.isArray(body?.serviceIds) ? body.serviceIds : undefined,
       });
 
-      return c.json(result, result.ok ? 200 : 409);
+      if (!result.ok) {
+        return c.json(
+          {
+            ...result,
+            error: {
+              code: "deploy_failed",
+              message: result.summary,
+              requestId,
+            },
+          },
+          409,
+        );
+      }
+
+      return c.json(result, 200);
     },
   );
 
   router.post(
     "/:projectId/services/:serviceId/deploy",
-    requireOrgAuth(api, { project: ["update"], deployment: ["create"] }),
+    requireOrgAuth(api, { project: ["update"], deployment: ["execute"] }),
     async (c) => {
       const actor = c.get("actor");
       const requestId = c.get("requestId");
@@ -1081,7 +1808,20 @@ export function createBoardRouter(api: ApiServices) {
         triggerSource: "console_human",
         serviceIds: [serviceId],
       });
-      return c.json(result, result.ok ? 200 : 409);
+      if (!result.ok) {
+        return c.json(
+          {
+            ...result,
+            error: {
+              code: "deploy_failed",
+              message: result.summary,
+              requestId,
+            },
+          },
+          409,
+        );
+      }
+      return c.json(result, 200);
     },
   );
 

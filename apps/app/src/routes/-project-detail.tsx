@@ -1,4 +1,4 @@
-import { GitBranch } from "@stepfield/icons/GitBranch";
+import type { ProjectRepository } from "@stepfield/contracts";
 import {
   Badge,
   Button,
@@ -16,23 +16,21 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  toast,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
-  ArrowLeft,
-  BarChart3,
-  Layers,
+  AlertTriangle,
+  GitBranch,
   Plus,
-  Rocket,
-  Settings,
-  Terminal,
   Trash2,
   Undo2,
-  AlertTriangle,
+  X,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { InfraCanvas } from "~/components/infra-board/infra-canvas";
+import { notifyBoardAction } from "~/components/infra-board/notify";
 import { ProjectAnalyticsPanel } from "~/components/project-analytics-panel";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import {
@@ -83,23 +81,14 @@ export function ProjectDetailPage({
   const { data: session } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
 
-  const [tab, setTab] = useState<ProjectTab>(() => parseInitialTab(searchStr));
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const tab = parseInitialTab(searchStr);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [addServiceOpen, setAddServiceOpen] = useState(false);
 
-  useEffect(() => {
-    const requested = new URLSearchParams(searchStr).get("tab");
-    if (
-      requested === "board" ||
-      requested === "analytics" ||
-      requested === "deployments" ||
-      requested === "incidents" ||
-      requested === "settings"
-    ) {
-      setTab(requested);
-    }
-  }, [searchStr]);
+  const openBoardTab = (openAdd = false) => {
+    void navigate({ href: buildWorkspacePath(orgSlug, `projects/${projectSlug}`) });
+    if (openAdd) setAddServiceOpen(true);
+  };
 
   const projectQuery = useQuery({
     queryKey: ["project", orgId, projectSlug],
@@ -124,13 +113,13 @@ export function ProjectDetailPage({
   const servicesQuery = useQuery({
     queryKey: ["services", orgId, project?.id],
     queryFn: () => api.listServices(orgId, project!.id),
-    enabled: Boolean(orgId && project?.id),
+    enabled: Boolean(orgId && project?.id && tab !== "board"),
   });
 
   const incidentsQuery = useQuery({
     queryKey: ["incidents", orgId, project?.id],
     queryFn: () => api.listIncidents(orgId, project!.id),
-    enabled: Boolean(orgId && project?.id),
+    enabled: Boolean(orgId && project?.id && (tab === "incidents" || tab === "analytics")),
   });
 
   const logsQuery = useQuery({
@@ -142,16 +131,27 @@ export function ProjectDetailPage({
   // Editable settings form synced to loaded project
   const [editName, setEditName] = useState("");
   const [editEnv, setEditEnv] = useState("production");
-  const [editRepo, setEditRepo] = useState("");
-  const [editBranch, setEditBranch] = useState("main");
+  const [editRepos, setEditRepos] = useState<ProjectRepository[]>([]);
+  const [newRepoName, setNewRepoName] = useState("");
+  const [newRepoBranch, setNewRepoBranch] = useState("main");
   const [editDesc, setEditDesc] = useState("");
 
   useEffect(() => {
     if (!project) return;
     setEditName(project.name);
     setEditEnv(project.environment);
-    setEditRepo(project.repoFullName ?? "");
-    setEditBranch(project.defaultBranch ?? "main");
+    const list =
+      project.repositories && project.repositories.length > 0
+        ? project.repositories
+        : project.repoFullName
+          ? [
+              {
+                repoFullName: project.repoFullName,
+                defaultBranch: project.defaultBranch ?? "main",
+              },
+            ]
+          : [];
+    setEditRepos(list);
     setEditDesc(project.description ?? "");
   }, [project]);
 
@@ -162,21 +162,25 @@ export function ProjectDetailPage({
         {
           name: editName.trim(),
           environment: editEnv as "production" | "staging" | "preview" | "development",
-          repoFullName: editRepo.trim() || null,
-          defaultBranch: editRepo.trim() ? editBranch.trim() || "main" : null,
+          repositories: editRepos,
+          repoFullName: editRepos[0]?.repoFullName ?? null,
+          defaultBranch: editRepos[0]?.defaultBranch ?? null,
           description: editDesc.trim() || null,
         },
         orgId,
       ),
     onSuccess: () => {
-      setNotice({ kind: "ok", text: "Project settings saved." });
+      toast.success("Project settings saved");
       void queryClient.invalidateQueries({ queryKey: ["project", orgId, projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ["projects", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, project?.id] });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-detected-apps", orgId, project?.id],
+      });
     },
     onError: (err) => {
-      setNotice({
-        kind: "error",
-        text: err instanceof Error ? err.message : "Could not update project.",
+      toast.error("Could not update project", {
+        description: err instanceof Error ? err.message : "Please try again.",
       });
     },
   });
@@ -184,12 +188,18 @@ export function ProjectDetailPage({
   const deleteProject = useMutation({
     mutationFn: () => api.deleteProject(project!.id, orgId),
     onSuccess: () => {
+      toast.success("Project deleted");
       void queryClient.invalidateQueries({ queryKey: ["projects", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["billing", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["overview", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["analytics", orgId] });
       setDeleteOpen(false);
       void navigate({ href: buildWorkspacePath(orgSlug, "projects") });
+    },
+    onError: (err) => {
+      toast.error("Could not delete project", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     },
   });
 
@@ -210,31 +220,49 @@ export function ProjectDetailPage({
         orgId,
       ),
     onSuccess: (created) => {
-      setNotice({
-        kind: "ok",
-        text: `Queued rollback proposal ${created.id.slice(0, 8)} for human approval.`,
+      toast.success("Rollback proposal queued", {
+        description: `Proposal ${created.id.slice(0, 8)} is waiting for sign-off in Approvals.`,
       });
       void queryClient.invalidateQueries({ queryKey: ["approvals"] });
+    },
+    onError: (err) => {
+      toast.error("Could not queue rollback", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
     },
   });
 
   const updateIncident = useMutation({
     mutationFn: (args: { id: string; status: "open" | "investigating" | "resolved" }) =>
       api.updateIncident(args.id, { status: args.status }, orgId),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      toast.success(`Incident marked ${vars.status}`);
       void queryClient.invalidateQueries({ queryKey: ["incidents", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["project", orgId, projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ["analytics", orgId] });
     },
+    onError: (err) => {
+      toast.error("Could not update incident", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
+    },
   });
 
   if (projectQuery.isLoading) {
-    return <ProjectDetailSkeleton />;
+    return tab === "board" ? (
+      <div className="flex h-full min-h-0 w-full items-center justify-center p-6">
+        <div className="w-full max-w-5xl">
+          <TopologySkeleton />
+        </div>
+      </div>
+    ) : (
+      <ProjectDetailSkeleton />
+    );
   }
 
   if (!project) {
     return (
-      <div className="py-8">
+      <div className="flex h-full items-center justify-center p-8">
         <EmptyState
           title="Project not found"
           description={`No project named "${projectSlug}" exists in this organization.`}
@@ -255,130 +283,57 @@ export function ProjectDetailPage({
   const projectIncs = incidentsQuery.data?.items ?? [];
   const projectLogs = logsQuery.data?.items ?? [];
 
+  const boardRepositories = useMemo<ProjectRepository[]>(() => {
+    if (!project) return [];
+    if (project.repositories && project.repositories.length > 0) {
+      return project.repositories;
+    }
+    if (project.repoFullName) {
+      return [
+        {
+          repoFullName: project.repoFullName,
+          defaultBranch: project.defaultBranch ?? "main",
+        },
+      ];
+    }
+    return [];
+  }, [project]);
+
   function onSaveSettings(e: FormEvent) {
     e.preventDefault();
-    setNotice(null);
     updateProject.mutate();
+  }
+
+  // Full-bleed Infra Board fills the entire fixed parent workspace frame edge-to-edge
+  if (tab === "board") {
+    return boardQuery.isLoading || !boardQuery.data || !orgId ? (
+      <div className="flex h-full min-h-0 w-full items-center justify-center p-6">
+        <div className="w-full max-w-5xl">
+          <TopologySkeleton />
+        </div>
+      </div>
+    ) : (
+      <InfraCanvas
+        fullBleed
+        orgId={orgId}
+        orgSlug={orgSlug}
+        projectId={project.id}
+        projectSlug={project.slug}
+        projectName={project.name}
+        repoFullName={project.repoFullName}
+        defaultBranch={project.defaultBranch ?? "main"}
+        repositories={boardRepositories}
+        board={boardQuery.data}
+        projectDeployments={projectDeps}
+        addDialogOpen={addServiceOpen}
+        onAddDialogOpenChange={setAddServiceOpen}
+        onNotice={notifyBoardAction}
+      />
+    );
   }
 
   return (
     <div className="space-y-5">
-      {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <WorkspaceLink
-              href={buildWorkspacePath(orgSlug, "projects")}
-              aria-label="Back to projects"
-              className="inline-flex size-7 items-center justify-center rounded-lg border border-sf-line bg-sf-control text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ArrowLeft className="size-3.5" aria-hidden />
-            </WorkspaceLink>
-            <h1 className="truncate text-xl font-medium tracking-[-0.02em] text-foreground">
-              {project.name}
-            </h1>
-            <Badge variant="neutral" size="sm">
-              {project.environment}
-            </Badge>
-            {project.repoFullName ? (
-              <span className="hidden items-center gap-1 rounded-full border border-sf-line bg-sf-inset px-2.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline-flex">
-                <GitBranch size={12} aria-hidden />
-                {project.repoFullName}
-                {project.defaultBranch ? ` · ${project.defaultBranch}` : ""}
-              </span>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Tab switcher inline in header for spacious full-height Infra Board */}
-        <div
-          role="tablist"
-          aria-label="Project sections"
-          className="inline-flex max-w-full overflow-x-auto rounded-xl border border-sf-line bg-sf-inset p-0.5"
-        >
-          {(
-            [
-              { id: "board" as const, label: "Infra Board", icon: Layers },
-              { id: "analytics" as const, label: "Analytics", icon: BarChart3 },
-              {
-                id: "deployments" as const,
-                label: `Deployments (${projectDeps.length})`,
-                icon: Rocket,
-              },
-              {
-                id: "incidents" as const,
-                label: `Logs & Incidents`,
-                icon: Terminal,
-              },
-              { id: "settings" as const, label: "Settings", icon: Settings },
-            ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === t.id}
-                onClick={() => {
-                  setNotice(null);
-                  setTab(t.id);
-                }}
-                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[10px] px-3 text-xs font-medium whitespace-nowrap transition-colors ${
-                  tab === t.id
-                    ? "bg-sf-elevated text-foreground ring-1 ring-sf-line"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Icon className="size-3.5" aria-hidden />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {notice ? (
-        <div
-          role={notice.kind === "error" ? "alert" : "status"}
-          className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
-            notice.kind === "error"
-              ? "border-status-alert/35 bg-accent-soft text-accent-ink"
-              : "border-status-ok/30 bg-status-ok/10 text-status-ok"
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="shrink-0 cursor-pointer opacity-75 hover:opacity-100"
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : null}
-
-      {/* Tab 1: Interactive Project Infra Board */}
-      {tab === "board" ? (
-        boardQuery.isLoading || !boardQuery.data || !orgId ? (
-          <TopologySkeleton />
-        ) : (
-          <InfraCanvas
-            orgId={orgId}
-            orgSlug={orgSlug}
-            projectId={project.id}
-            projectSlug={project.slug}
-            projectName={project.name}
-            defaultBranch={project.defaultBranch ?? "main"}
-            board={boardQuery.data}
-            projectDeployments={projectDeps}
-            addDialogOpen={addServiceOpen}
-            onAddDialogOpenChange={setAddServiceOpen}
-            onNotice={setNotice}
-          />
-        )
-      ) : null}
-
       {/* Tab 2: Project-Wise Analytics */}
       {tab === "analytics" && orgId ? (
         <ProjectAnalyticsPanel
@@ -387,36 +342,41 @@ export function ProjectDetailPage({
           projectId={project.id}
           projectName={project.name}
           services={projectSvcs}
-          onOpenAddService={() => {
-            setTab("board");
-            setAddServiceOpen(true);
-          }}
+          onOpenAddService={() => openBoardTab(true)}
         />
       ) : null}
 
       {/* Tab 3: Scoped Project Deployments */}
       {tab === "deployments" ? (
-        deploymentsQuery.isLoading ? (
-          <DataTableSkeleton rows={5} cols={7} />
-        ) : projectDeps.length === 0 ? (
-          <EmptyState
-            title="No deployments in this project yet"
-            description="Only deployments for this project's GitHub repository and deployments triggered from the Infra Board appear here."
-            action={
-              <Button
-                variant="accent"
-                size="sm"
-                onClick={() => {
-                  setTab("board");
-                  setAddServiceOpen(true);
-                }}
-              >
-                <Plus className="size-3.5" aria-hidden />
-                Deploy on Infra Board
-              </Button>
-            }
-          />
-        ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-4">
+            <div>
+              <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
+                Deployments
+              </h1>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Releases tracked for {project.name}
+              </p>
+            </div>
+            <Button variant="accent" size="sm" onClick={() => openBoardTab(true)}>
+              <Plus className="size-3.5" aria-hidden />
+              Add service
+            </Button>
+          </div>
+          {deploymentsQuery.isLoading ? (
+            <DataTableSkeleton rows={5} cols={7} />
+          ) : projectDeps.length === 0 ? (
+            <EmptyState
+              title="No deployments in this project yet"
+              description="Only deployments for this project's GitHub repository and deployments triggered from the Infra Board appear here."
+              action={
+                <Button variant="accent" size="sm" onClick={() => openBoardTab(true)}>
+                  <Plus className="size-3.5" aria-hidden />
+                  Deploy on Infra Board
+                </Button>
+              }
+            />
+          ) : (
           <div className="overflow-x-auto rounded-xl border border-sf-line bg-sf-panel">
             <table className="w-full text-left text-[13px]">
               <thead className="border-b border-sf-line bg-sf-inset/60 text-xs text-muted-foreground">
@@ -492,12 +452,22 @@ export function ProjectDetailPage({
               </tbody>
             </table>
           </div>
-        )
+          )}
+        </div>
       ) : null}
 
       {/* Tab 4: Logs & Incidents */}
       {tab === "incidents" ? (
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="space-y-5">
+          <div className="border-b border-sf-line pb-4">
+            <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
+              Logs &amp; Incidents
+            </h1>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Live redacted logs and correlated incidents for {project.name}
+            </p>
+          </div>
+          <div className="grid gap-5 lg:grid-cols-2">
           <div className="space-y-3">
             <h2 className="text-[14px] font-medium text-foreground">
               Project incidents ({projectIncs.length})
@@ -595,12 +565,22 @@ export function ProjectDetailPage({
               </div>
             )}
           </div>
+          </div>
         </div>
       ) : null}
 
       {/* Tab 5: Project Settings */}
       {tab === "settings" ? (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="space-y-5">
+          <div className="border-b border-sf-line pb-4">
+            <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
+              Project Settings
+            </h1>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Repository tracking, environment, and danger zone for {project.name}
+            </p>
+          </div>
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <Card padding="default" className="border-sf-line bg-sf-panel">
             <form onSubmit={onSaveSettings} className="space-y-3.5">
               <h2 className="text-sm font-medium text-foreground">Project details</h2>
@@ -634,29 +614,102 @@ export function ProjectDetailPage({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_7rem]">
-                <div>
-                  <Label htmlFor="edit-proj-repo" className="mb-1.5">
-                    Tracked GitHub repository (owner/repo)
-                  </Label>
+              <div className="space-y-2">
+                <Label htmlFor="edit-add-repo" className="mb-1">
+                  Tracked GitHub repositories
+                </Label>
+                {editRepos.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {editRepos.map((repo, idx) => (
+                      <div
+                        key={repo.repoFullName}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-sf-line bg-sf-inset px-3 py-2 text-xs"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <GitBranch
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden
+                          />
+                          <span className="truncate font-mono text-foreground">
+                            {repo.repoFullName}
+                          </span>
+                          <span className="shrink-0 font-mono text-muted-foreground">
+                            · {repo.defaultBranch}
+                          </span>
+                          {idx === 0 && editRepos.length > 1 ? (
+                            <Badge variant="neutral" size="sm">
+                              Primary
+                            </Badge>
+                          ) : null}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditRepos((prev) =>
+                              prev.filter((r) => r.repoFullName !== repo.repoFullName),
+                            )
+                          }
+                          aria-label={`Remove ${repo.repoFullName}`}
+                          className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                        >
+                          <X className="size-3.5" aria-hidden />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No repositories attached yet. Add one below.
+                  </p>
+                )}
+
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_6.5rem_auto]">
                   <Input
-                    id="edit-proj-repo"
-                    value={editRepo}
-                    onChange={(e) => setEditRepo(e.target.value)}
-                    placeholder="acme/storefront"
+                    id="edit-add-repo"
+                    value={newRepoName}
+                    onChange={(e) => setNewRepoName(e.target.value)}
+                    placeholder="owner/repo"
                     className="font-mono text-xs"
                   />
-                </div>
-                <div>
-                  <Label htmlFor="edit-proj-branch" className="mb-1.5">
-                    Branch
-                  </Label>
                   <Input
-                    id="edit-proj-branch"
-                    value={editBranch}
-                    onChange={(e) => setEditBranch(e.target.value)}
+                    aria-label="Branch"
+                    value={newRepoBranch}
+                    onChange={(e) => setNewRepoBranch(e.target.value)}
+                    placeholder="main"
                     className="font-mono text-xs"
                   />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    onClick={() => {
+                      const clean = newRepoName.trim();
+                      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean)) {
+                        toast.error("Use owner/repo format");
+                        return;
+                      }
+                      if (
+                        editRepos.some(
+                          (r) => r.repoFullName.toLowerCase() === clean.toLowerCase(),
+                        )
+                      ) {
+                        setNewRepoName("");
+                        return;
+                      }
+                      setEditRepos((prev) => [
+                        ...prev,
+                        {
+                          repoFullName: clean,
+                          defaultBranch: newRepoBranch.trim() || "main",
+                        },
+                      ]);
+                      setNewRepoName("");
+                      setNewRepoBranch("main");
+                    }}
+                  >
+                    <Plus className="size-3.5" aria-hidden />
+                    Add repo
+                  </Button>
                 </div>
               </div>
 
@@ -698,6 +751,7 @@ export function ProjectDetailPage({
               Delete project
             </Button>
           </Card>
+          </div>
         </div>
       ) : null}
 

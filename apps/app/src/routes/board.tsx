@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { InfraCanvas } from "~/components/infra-board/infra-canvas";
+import { notifyBoardAction } from "~/components/infra-board/notify";
 import { ProjectFilter } from "~/components/project-filter";
 import { TopologySkeleton } from "~/components/section-skeletons";
 import { EmptyState } from "~/components/ui";
@@ -22,7 +23,6 @@ export function BoardPage() {
   const activeSlug = orgs?.find((o) => o.id === orgId)?.slug ?? "";
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const projectsQuery = useQuery({
     queryKey: ["projects", orgId],
@@ -66,26 +66,6 @@ export function BoardPage() {
         />
       </div>
 
-      {notice ? (
-        <div
-          role={notice.kind === "error" ? "alert" : "status"}
-          className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
-            notice.kind === "error"
-              ? "border-status-alert/35 bg-accent-soft text-accent-ink"
-              : "border-status-ok/30 bg-status-ok/10 text-status-ok"
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="shrink-0 cursor-pointer opacity-75 hover:opacity-100"
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : null}
-
       {projectsQuery.isLoading || (activeProject && boardQuery.isLoading) ? (
         <TopologySkeleton />
       ) : !activeProject || !boardQuery.data || !orgId ? (
@@ -109,12 +89,13 @@ export function BoardPage() {
           projectId={activeProject.id}
           projectSlug={activeProject.slug}
           projectName={activeProject.name}
+          repoFullName={activeProject.repoFullName}
           defaultBranch={activeProject.defaultBranch ?? "main"}
           board={boardQuery.data}
           projectDeployments={depsQuery.data?.items ?? []}
           addDialogOpen={addOpen}
           onAddDialogOpenChange={setAddOpen}
-          onNotice={setNotice}
+          onNotice={notifyBoardAction}
         />
       )}
     </div>

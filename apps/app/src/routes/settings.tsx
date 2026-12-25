@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Input, Label } from "@stepfield/ui";
+import { Badge, Button, Card, Input, Label, toast } from "@stepfield/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
@@ -35,7 +35,6 @@ export function SettingsPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [keyName, setKeyName] = useState("");
   const [createdKey, setCreatedKey] = useState("");
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     setTab(parseTab(search));
@@ -43,7 +42,6 @@ export function SettingsPage() {
 
   async function createOrg(e: FormEvent) {
     e.preventDefault();
-    setNotice(null);
     const slug = orgName
       .toLowerCase()
       .trim()
@@ -54,67 +52,63 @@ export function SettingsPage() {
       slug: slug || `org-${Date.now()}`,
     });
     if (res.error) {
-      setNotice({
-        kind: "error",
-        text: res.error.message ?? "Could not create organization.",
+      toast.error("Could not create organization", {
+        description: res.error.message ?? "Please try again.",
       });
       return;
     }
     setOrgName("");
     void queryClient.invalidateQueries({ queryKey: ["billing"] });
-    setNotice({ kind: "ok", text: `Created workspace "${res.data?.name}".` });
+    toast.success(`Created workspace "${res.data?.name}".`);
   }
 
   async function sendInvite(e: FormEvent) {
     e.preventDefault();
-    setNotice(null);
     const res = await authClient.organization.inviteMember({
       email: inviteEmail.trim(),
       role: "member",
     });
     if (res.error) {
-      setNotice({
-        kind: "error",
-        text: res.error.message ?? "Could not send invitation.",
+      toast.error("Could not send invitation", {
+        description: res.error.message ?? "Please try again.",
       });
       return;
     }
     setInviteEmail("");
-    setNotice({ kind: "ok", text: "Invitation queued." });
+    toast.success("Invitation queued");
   }
 
   async function registerPasskey() {
-    setNotice(null);
     const res = await authClient.passkey.addPasskey({
       name: `Stepfield (${navigator.platform || "device"})`,
     });
     if (res?.error) {
-      setNotice({
-        kind: "error",
-        text: res.error.message ?? "Could not register passkey.",
+      toast.error("Could not register passkey", {
+        description: res.error.message ?? "Please try again.",
       });
       return;
     }
-    setNotice({ kind: "ok", text: "Passkey registered." });
+    toast.success("Passkey registered");
   }
 
   async function createApiKey(e: FormEvent) {
     e.preventDefault();
-    setNotice(null);
     setCreatedKey("");
     const res = await authClient.apiKey.create({
       name: keyName.trim() || "CI Key",
       ...(orgId ? { organizationId: orgId } : {}),
     });
     if (res.error) {
-      setNotice({
-        kind: "error",
-        text: res.error.message ?? "Could not create API key.",
+      toast.error("Could not create API key", {
+        description: res.error.message ?? "Please try again.",
       });
       return;
     }
     setKeyName("");
-    if (res.data?.key) setCreatedKey(res.data.key);
+    if (res.data?.key) {
+      setCreatedKey(res.data.key);
+      toast.success("Organization API key created");
+    }
   }
 
   return (
@@ -150,7 +144,6 @@ export function SettingsPage() {
             role="tab"
             aria-selected={tab === t.id}
             onClick={() => {
-              setNotice(null);
               setTab(t.id);
               if (typeof window !== "undefined") {
                 const url = new URL(window.location.href);
@@ -168,19 +161,6 @@ export function SettingsPage() {
           </button>
         ))}
       </div>
-
-      {notice ? (
-        <div
-          role={notice.kind === "error" ? "alert" : "status"}
-          className={`rounded-xl border px-4 py-2.5 text-xs ${
-            notice.kind === "error"
-              ? "border-status-alert/35 bg-accent-soft text-accent-ink"
-              : "border-status-ok/30 bg-status-ok/10 text-status-ok"
-          }`}
-        >
-          {notice.text}
-        </div>
-      ) : null}
 
       {tab === "organization" ? (
         <div className="grid gap-4 lg:grid-cols-2">

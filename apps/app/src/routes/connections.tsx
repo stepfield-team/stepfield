@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG, type ProviderCatalogEntry } from "@stepfield/connectors/catalog";
 import type { ConnectionSummary, ProviderCategory, ProviderId } from "@stepfield/contracts";
-import { Badge, Button, Card } from "@stepfield/ui";
+import { Badge, Button, Card, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -54,7 +54,6 @@ export function ConnectionsPage() {
   );
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -71,22 +70,24 @@ export function ConnectionsPage() {
     const name = params.get("name");
     const oauthError = params.get("oauth_error");
     if (connected) {
-      setFeedback({
-        kind: "ok",
-        text:
-          action === "updated"
-            ? name
-              ? `Updated ${name}. Sync started.`
-              : `Updated ${connected} connection. Sync started.`
-            : name
-              ? `Connected ${name}. Initial sync started.`
-              : `Connected ${connected}. Initial sync started.`,
-      });
+      toast.success(
+        action === "updated"
+          ? name
+            ? `Updated ${name}`
+            : `Updated ${connected} connection`
+          : name
+            ? `Connected ${name}`
+            : `Connected ${connected}`,
+        {
+          description:
+            action === "updated" ? "Sync started." : "Initial sync started.",
+        },
+      );
       void queryClient.invalidateQueries({ queryKey: ["connections"] });
       void queryClient.invalidateQueries({ queryKey: ["billing"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
     } else if (oauthError) {
-      setFeedback({ kind: "error", text: oauthError });
+      toast.error("Connection failed", { description: oauthError });
     }
     if (connected || oauthError) {
       params.delete("connected");
@@ -405,26 +406,6 @@ export function ConnectionsPage() {
           ? "Organization-level provider credentials encrypted with AES-256-GCM. Secrets stay in the vault and are never returned to browsers or MCP clients."
           : "Connect AI coding agents over OAuth 2.1 + CIMD to api.stepfield.dev/mcp. Read tools run within policy; mutations wait in your Approval Queue."}
       </p>
-
-      {feedback ? (
-        <div
-          role={feedback.kind === "error" ? "alert" : "status"}
-          className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
-            feedback.kind === "error"
-              ? "border-status-alert/35 bg-accent-soft text-accent-ink"
-              : "border-status-ok/30 bg-status-ok/10 text-status-ok"
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="shrink-0 cursor-pointer text-xs opacity-75 hover:opacity-100"
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : null}
 
       {/* Providers tab body */}
       {tab === "providers" ? (

@@ -4,6 +4,17 @@ import { ProviderIdSchema } from "./connections";
 export const EnvironmentSchema = z.enum(["production", "staging", "preview", "development"]);
 export const ProjectStatusSchema = z.enum(["active", "archived"]);
 
+export const ProjectRepositorySchema = z.object({
+  repoFullName: z
+    .string()
+    .trim()
+    .min(3, "Select a GitHub repository.")
+    .max(160)
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repo format."),
+  defaultBranch: z.string().trim().min(1).max(80).default("main"),
+});
+export type ProjectRepository = z.infer<typeof ProjectRepositorySchema>;
+
 export const ProjectSchema = z.object({
   id: z.string(),
   organizationId: z.string(),
@@ -13,6 +24,7 @@ export const ProjectSchema = z.object({
   description: z.string().nullable(),
   repoFullName: z.string().nullable(),
   defaultBranch: z.string().nullable(),
+  repositories: z.array(ProjectRepositorySchema).default([]),
   status: ProjectStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -28,7 +40,7 @@ export const ProjectSchema = z.object({
 });
 export type Project = z.infer<typeof ProjectSchema>;
 
-export const CreateProjectSchema = z.object({
+const CreateProjectBaseSchema = z.object({
   name: z.string().trim().min(2).max(80),
   slug: z
     .string()
@@ -44,12 +56,22 @@ export const CreateProjectSchema = z.object({
     .trim()
     .min(3, "Select a GitHub repository.")
     .max(160)
-    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repo format."),
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repo format.")
+    .optional(),
   defaultBranch: z.string().trim().min(1).max(80).optional().nullable(),
+  repositories: z.array(ProjectRepositorySchema).min(1).max(10).optional(),
 });
+
+export const CreateProjectSchema = CreateProjectBaseSchema.refine(
+  (data) => Boolean(data.repositories?.length || data.repoFullName),
+  {
+    message: "Select at least one GitHub repository.",
+    path: ["repositories"],
+  },
+);
 export type CreateProjectInput = z.infer<typeof CreateProjectSchema>;
 
-export const UpdateProjectSchema = CreateProjectSchema.partial().extend({
+export const UpdateProjectSchema = CreateProjectBaseSchema.partial().extend({
   repoFullName: z
     .string()
     .trim()
@@ -58,6 +80,7 @@ export const UpdateProjectSchema = CreateProjectSchema.partial().extend({
     .optional()
     .nullable()
     .or(z.literal("")),
+  repositories: z.array(ProjectRepositorySchema).max(10).optional(),
   status: ProjectStatusSchema.optional(),
 });
 export type UpdateProjectInput = z.infer<typeof UpdateProjectSchema>;

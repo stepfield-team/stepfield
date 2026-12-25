@@ -15,9 +15,11 @@ import {
   providerConnections,
   services,
   spendSnapshots,
+  stackDeploySteps,
 } from "@stepfield/db/schema";
 import { and, count, desc, eq, gte, isNotNull, ne, or } from "@stepfield/db/operators";
 import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getFreshCredentials } from "../lib/credentials";
@@ -467,43 +469,456 @@ export function createOperationsRouter(api: ApiServices) {
     });
   });
 
-  router.get("/logs", requireOrgAuth(api, { deployment: ["read"] }), async (c) => {
-    const actor = c.get("actor");
-    const deploymentId = c.req.query("deploymentId");
-    const projectId = c.req.query("projectId")?.trim() || null;
-    const limit = Math.min(Number(c.req.query("limit") ?? 60), 200);
-
-    const projectSvcNames = new Set<string>();
-    if (projectId) {
-      const projSvcs = await api.db
-        .select({ name: services.name, externalId: services.externalId })
-        .from(services)
-        .where(
-          and(
-            eq(services.organizationId, actor.organizationId),
-            eq(services.projectId, projectId),
-          ),
-        );
-      for (const s of projSvcs) {
-        projectSvcNames.add(s.name.toLowerCase());
-        projectSvcNames.add(s.externalId.toLowerCase());
-      }
-      if (projectSvcNames.size === 0) {
-        return c.json({ items: [] });
-      }
+  async function reconcileLiveServiceStatus(
+    organizationId: string,
+    targetSvc: typeof services.$inferSelect,
+    conn: typeof providerConnections.$inferSelect,
+    deploymentIdHint?: string,
+  ): Promise<{
+    deploymentId: string | null;
+    status: "queued" | "building" | "ready" | "error" | "canceled" | "rolled_back" | null;
+    serviceStatus: string;
+    provisionState: string;
+    changed: boolean;
+  }> {
+    const connector = getConnector(targetSvc.provider as ProviderId);
+    if (!connector?.getDeploymentStatus || targetSvc.externalId.startsWith("draft:")) {
+      return {
+        deploymentId: deploymentIdHint ?? null,
+        status: null,
+        serviceStatus: targetSvc.status,
+        provisionState: targetSvc.provisionState,
+        changed: false,
+      };
     }
 
-    const conns = await api.db
-      .select()
-      .from(providerConnections)
-      .where(
-        and(
-          eq(providerConnections.organizationId, actor.organizationId),
-          eq(providerConnections.status, "active"),
-        ),
-      );
+    try {
+      const creds = await getFreshCredentials(api, conn);
+      const [latestDep] = await api.db
+        .select()
+        .from(deployments)
+        .where(
+          and(
+            eq(deployments.organizationId, organizationId),
+            eq(deployments.serviceId, targetSvc.id),
+          ),
+        )
+        .orderBy(desc(deployments.startedAt))
+        .limit(1);
+
+      const live = await connector.getDeploymentStatus(creds, {
+        resourceId: targetSvc.externalId,
+        deploymentId: deploymentIdHint ?? latestDep?.externalDeploymentId ?? undefined,
+      });
+      if (!live) {
+        return {
+          deploymentId: latestDep?.externalDeploymentId ?? null,
+          status: (latestDep?.status as
+            | "queued"
+            | "building"
+            | "ready"
+            | "error"
+            | "canceled"
+            | "rolled_back"
+            | undefined) ?? null,
+          serviceStatus: targetSvc.status,
+          provisionState: targetSvc.provisionState,
+          changed: false,
+        };
+      }
+
+      const nextSvcStatus =
+        live.status === "error"
+          ? "down"
+          : live.status === "ready"
+            ? "healthy"
+            : live.status === "building" || live.status === "queued"
+              ? "unknown"
+              : targetSvc.status;
+      const nextProvState =
+        live.status === "error"
+          ? "failed"
+          : live.status === "ready"
+            ? "live"
+            : targetSvc.provisionState;
+
+      let changed = false;
+      const now = new Date();
+      const isTerminal =
+        live.status === "ready" || live.status === "error" || live.status === "canceled";
+
+      if (latestDep && (latestDep.status !== live.status || latestDep.externalDeploymentId !== live.deploymentId)) {
+        await api.db
+          .update(deployments)
+          .set({
+            status: live.status,
+            ...(live.url ? { url: live.url } : {}),
+            ...(isTerminal && !latestDep.finishedAt ? { finishedAt: now } : {}),
+          })
+          .where(eq(deployments.id, latestDep.id));
+        changed = true;
+      }
+
+      if (targetSvc.status !== nextSvcStatus || targetSvc.provisionState !== nextProvState) {
+        await api.db
+          .update(services)
+          .set({
+            status: nextSvcStatus,
+            provisionState: nextProvState,
+            ...(live.url ? { url: live.url } : {}),
+            lastSeenAt: now,
+            updatedAt: now,
+          })
+          .where(eq(services.id, targetSvc.id));
+        changed = true;
+      }
+
+      if (changed) {
+        api.events.publish(
+          makeStreamEvent(organizationId, "deployment.updated", {
+            projectId: targetSvc.projectId,
+            serviceId: targetSvc.id,
+            status: live.status,
+          }),
+        );
+        api.events.publish(
+          makeStreamEvent(organizationId, "topology.updated", {
+            projectId: targetSvc.projectId,
+          }),
+        );
+      }
+
+      return {
+        deploymentId: live.deploymentId,
+        status: live.status,
+        serviceStatus: nextSvcStatus,
+        provisionState: nextProvState,
+        changed,
+      };
+    } catch {
+      return {
+        deploymentId: deploymentIdHint ?? null,
+        status: null,
+        serviceStatus: targetSvc.status,
+        provisionState: targetSvc.provisionState,
+        changed: false,
+      };
+    }
+  }
+
+  router.get("/logs/stream", requireOrgAuth(api, { deployment: ["read"] }), async (c) => {
+    const actor = c.get("actor");
+    const projectId = c.req.query("projectId")?.trim() || null;
+    const serviceId = c.req.query("serviceId")?.trim() || null;
+    const deploymentId = c.req.query("deploymentId")?.trim() || undefined;
+    const limit = Math.min(Number(c.req.query("limit") ?? 80), 150);
+
+    return streamSSE(c, async (stream) => {
+      const seenIds = new Set<string>();
+      let lastStatusKey = "";
+      let closed = false;
+
+      const emitBatch = async () => {
+        if (closed) return;
+        const stepWhere = serviceId
+          ? and(
+              eq(stackDeploySteps.organizationId, actor.organizationId),
+              eq(stackDeploySteps.serviceId, serviceId),
+            )
+          : projectId
+            ? and(
+                eq(stackDeploySteps.organizationId, actor.organizationId),
+                eq(stackDeploySteps.projectId, projectId),
+              )
+            : eq(stackDeploySteps.organizationId, actor.organizationId);
+
+        const [stepRows, svcRows, conns] = await Promise.all([
+          api.db
+            .select()
+            .from(stackDeploySteps)
+            .where(stepWhere)
+            .orderBy(desc(stackDeploySteps.finishedAt), desc(stackDeploySteps.startedAt))
+            .limit(20),
+          serviceId
+            ? api.db
+                .select()
+                .from(services)
+                .where(
+                  and(
+                    eq(services.organizationId, actor.organizationId),
+                    eq(services.id, serviceId),
+                  ),
+                )
+                .limit(1)
+            : Promise.resolve([]),
+          api.db
+            .select()
+            .from(providerConnections)
+            .where(
+              and(
+                eq(providerConnections.organizationId, actor.organizationId),
+                eq(providerConnections.status, "active"),
+              ),
+            ),
+        ]);
+
+        const targetSvc = svcRows[0] ?? null;
+        const batch: LogEntry[] = [];
+
+        for (const st of stepRows) {
+          if (!st.summary) continue;
+          const ts = (st.finishedAt ?? st.startedAt ?? new Date()).toISOString();
+          batch.push({
+            id: `sf-step-${st.id}-${st.status}`,
+            timestamp: ts,
+            level: st.status === "failed" ? "error" : st.status === "skipped" ? "warn" : "info",
+            provider: st.provider,
+            serviceName: targetSvc?.name ?? st.provider,
+            deploymentId: st.externalDeploymentId,
+            message: `[${st.action}] ${redactSecrets(st.summary)}`,
+          });
+        }
+
+        if (targetSvc && !targetSvc.externalId.startsWith("draft:")) {
+          const conn = conns.find((cn) => cn.provider === targetSvc.provider);
+          const connector = conn ? getConnector(targetSvc.provider as ProviderId) : null;
+          if (conn && connector) {
+            const liveState = await reconcileLiveServiceStatus(
+              actor.organizationId,
+              targetSvc,
+              conn,
+              deploymentId,
+            );
+            const statusKey = `${liveState.status ?? ""}:${liveState.serviceStatus}:${liveState.provisionState}`;
+            if (statusKey !== lastStatusKey) {
+              lastStatusKey = statusKey;
+              await stream.writeSSE({
+                event: "status",
+                data: JSON.stringify({
+                  serviceId: targetSvc.id,
+                  deploymentId: liveState.deploymentId,
+                  deploymentStatus: liveState.status,
+                  serviceStatus: liveState.serviceStatus,
+                  provisionState: liveState.provisionState,
+                }),
+              });
+            }
+
+            try {
+              const creds = await getFreshCredentials(api, conn);
+              const providerLogs = await connector.tailLogs(creds, {
+                resourceId: targetSvc.externalId,
+                deploymentId: deploymentId ?? liveState.deploymentId ?? undefined,
+                limit,
+              });
+              for (const item of providerLogs) {
+                batch.push({
+                  id: item.id,
+                  timestamp: item.timestamp,
+                  level: item.level,
+                  provider: conn.provider,
+                  serviceName: targetSvc.name,
+                  deploymentId: item.deploymentId,
+                  message: redactSecrets(item.message),
+                });
+              }
+            } catch {
+              // Keep stream alive cleanly even if a single poll fails
+            }
+          }
+        }
+
+        // Send chronologically oldest -> newest so terminal streams naturally downward
+        batch.sort((a, b) => (a.timestamp > b.timestamp ? 1 : -1));
+        const fresh = batch.filter((entry) => {
+          if (seenIds.has(entry.id)) return false;
+          seenIds.add(entry.id);
+          return true;
+        });
+
+        if (fresh.length > 0 && !closed) {
+          await stream.writeSSE({
+            event: "logs",
+            data: JSON.stringify({ items: fresh }),
+          });
+        }
+      };
+
+      await stream.writeSSE({
+        event: "connected",
+        data: JSON.stringify({ serviceId, projectId }),
+      });
+
+      await emitBatch();
+
+      const pollTimer = setInterval(() => {
+        void emitBatch();
+      }, 2500);
+
+      const hbTimer = setInterval(() => {
+        if (!closed) {
+          void stream.writeSSE({ event: "heartbeat", data: "{}" });
+        }
+      }, 20_000);
+
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          closed = true;
+          clearInterval(pollTimer);
+          clearInterval(hbTimer);
+          resolve();
+        });
+      });
+    });
+  });
+
+  router.get("/logs", requireOrgAuth(api, { deployment: ["read"] }), async (c) => {
+    const actor = c.get("actor");
+    const deploymentId = c.req.query("deploymentId")?.trim() || undefined;
+    const projectId = c.req.query("projectId")?.trim() || null;
+    const serviceId = c.req.query("serviceId")?.trim() || null;
+    const limit = Math.min(Number(c.req.query("limit") ?? 60), 200);
 
     const entries: LogEntry[] = [];
+
+    // 1. Always surface Stepfield deploy/provision step logs (including failures before provider deployment exists)
+    const stepWhere = serviceId
+      ? and(
+          eq(stackDeploySteps.organizationId, actor.organizationId),
+          eq(stackDeploySteps.serviceId, serviceId),
+        )
+      : projectId
+        ? and(
+            eq(stackDeploySteps.organizationId, actor.organizationId),
+            eq(stackDeploySteps.projectId, projectId),
+          )
+        : eq(stackDeploySteps.organizationId, actor.organizationId);
+
+    const [stepRows, scopedSvcs, conns] = await Promise.all([
+      api.db
+        .select()
+        .from(stackDeploySteps)
+        .where(stepWhere)
+        .orderBy(desc(stackDeploySteps.finishedAt), desc(stackDeploySteps.startedAt))
+        .limit(30),
+      api.db
+        .select()
+        .from(services)
+        .where(
+          serviceId
+            ? and(eq(services.organizationId, actor.organizationId), eq(services.id, serviceId))
+            : projectId
+              ? and(
+                  eq(services.organizationId, actor.organizationId),
+                  eq(services.projectId, projectId),
+                )
+              : eq(services.organizationId, actor.organizationId),
+        ),
+      api.db
+        .select()
+        .from(providerConnections)
+        .where(
+          and(
+            eq(providerConnections.organizationId, actor.organizationId),
+            eq(providerConnections.status, "active"),
+          ),
+        ),
+    ]);
+
+    const svcNameById = new Map(scopedSvcs.map((s) => [s.id, s.name]));
+    for (const st of stepRows) {
+      if (!st.summary) continue;
+      const ts = (st.finishedAt ?? st.startedAt ?? new Date()).toISOString();
+      entries.push({
+        id: `sf-step-${st.id}`,
+        timestamp: ts,
+        level: st.status === "failed" ? "error" : st.status === "skipped" ? "warn" : "info",
+        provider: st.provider,
+        serviceName: svcNameById.get(st.serviceId) ?? st.provider,
+        deploymentId: st.externalDeploymentId,
+        message: `[${st.action}] ${redactSecrets(st.summary)}`,
+      });
+    }
+
+    const connByProvider = new Map<string, typeof providerConnections.$inferSelect>();
+    for (const conn of conns) {
+      if (!connByProvider.has(conn.provider)) connByProvider.set(conn.provider, conn);
+    }
+
+    // 2. Service-scoped live provider log streaming (exact resourceId + latest real deploymentId)
+    if (serviceId) {
+      const targetSvc = scopedSvcs[0];
+      if (targetSvc) {
+        const conn = connByProvider.get(targetSvc.provider);
+        const connector = conn ? getConnector(targetSvc.provider as ProviderId) : null;
+        if (conn && connector && !targetSvc.externalId.startsWith("draft:")) {
+          try {
+            const liveState = await reconcileLiveServiceStatus(
+              actor.organizationId,
+              targetSvc,
+              conn,
+              deploymentId,
+            );
+            const creds = await getFreshCredentials(api, conn);
+            const targetDepId = deploymentId ?? liveState.deploymentId ?? undefined;
+            const batch = await connector.tailLogs(creds, {
+              resourceId: targetSvc.externalId,
+              deploymentId: targetDepId,
+              limit,
+            });
+            for (const item of batch) {
+              entries.push({
+                id: item.id,
+                timestamp: item.timestamp,
+                level: item.level,
+                provider: conn.provider,
+                serviceName: targetSvc.name,
+                deploymentId: item.deploymentId,
+                message: redactSecrets(item.message),
+              });
+            }
+          } catch {
+            // Keep step logs even if provider log endpoint fails
+          }
+        }
+      }
+      entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+      return c.json({ items: entries.slice(0, limit) });
+    }
+
+    // 3. Project-scoped or org-wide live provider logs
+    if (projectId) {
+      for (const svc of scopedSvcs.slice(0, 8)) {
+        if (svc.externalId.startsWith("draft:")) continue;
+        const conn = connByProvider.get(svc.provider);
+        const connector = conn ? getConnector(svc.provider as ProviderId) : null;
+        if (!conn || !connector) continue;
+        try {
+          const creds = await getFreshCredentials(api, conn);
+          const batch = await connector.tailLogs(creds, {
+            resourceId: svc.externalId,
+            deploymentId,
+            limit: Math.min(25, limit),
+          });
+          for (const item of batch) {
+            entries.push({
+              id: item.id,
+              timestamp: item.timestamp,
+              level: item.level,
+              provider: conn.provider,
+              serviceName: svc.name,
+              deploymentId: item.deploymentId,
+              message: redactSecrets(item.message),
+            });
+          }
+        } catch {
+          // Skip unreadable connector gracefully
+        }
+      }
+      entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+      return c.json({ items: entries.slice(0, limit) });
+    }
+
     for (const conn of conns) {
       const connector = getConnector(conn.provider as ProviderId);
       if (!connector) continue;
@@ -511,12 +926,6 @@ export function createOperationsRouter(api: ApiServices) {
         const creds = await getFreshCredentials(api, conn);
         const batch = await connector.tailLogs(creds, { deploymentId, limit });
         for (const item of batch) {
-          if (
-            projectId &&
-            !projectSvcNames.has(item.serviceName.toLowerCase())
-          ) {
-            continue;
-          }
           entries.push({
             id: item.id,
             timestamp: item.timestamp,

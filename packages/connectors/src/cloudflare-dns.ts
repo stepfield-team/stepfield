@@ -25,6 +25,7 @@ export function createCloudflareDnsConnector(
       canProvision: true,
       canDeploy: true,
       canSyncEnv: false,
+      canDestroy: true,
       canRollback: false,
       canFetchAnalytics: false,
       canFetchSpend: false,
@@ -266,6 +267,38 @@ export function createCloudflareDnsConnector(
         ok: false,
         summary: `Unsupported Cloudflare DNS action "${action}". Scope is strictly DNS records only.`,
       };
+    },
+
+    async destroy(creds, externalId, metadata) {
+      let zoneId = typeof metadata?.zoneId === "string" ? metadata.zoneId : "";
+      let recordId = typeof metadata?.recordId === "string" ? metadata.recordId : "";
+      if ((!zoneId || !recordId) && externalId.includes(":")) {
+        const [z, r] = externalId.split(":");
+        zoneId ||= z ?? "";
+        recordId ||= r ?? "";
+      }
+      if (!zoneId || !recordId) {
+        return {
+          ok: false,
+          summary:
+            "Cannot delete an entire Cloudflare DNS zone from a service card. Only Stepfield-managed DNS records can be deleted remotely.",
+        };
+      }
+      const res = await fetchImpl(
+        `${CF_API}/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(recordId)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${creds.token}` },
+        },
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Cloudflare DNS record deletion failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, summary: `Deleted Cloudflare DNS record ${recordId}.` };
     },
 
     verifyWebhook(): boolean {

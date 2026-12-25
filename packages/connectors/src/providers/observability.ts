@@ -221,10 +221,12 @@ export function createBetterStackConnector(
       if (!res.ok) {
         return { ok: false, message: `Better Stack API returned ${res.status}` };
       }
+      const rawTeam = creds.teamId?.trim();
+      const readableTeam = rawTeam && !/^\d+$/.test(rawTeam) ? rawTeam : undefined;
       return {
         ok: true,
-        externalAccountId: creds.teamId?.trim() || undefined,
-        accountLabel: creds.teamId ? `Team ${creds.teamId}` : "Better Stack",
+        externalAccountId: rawTeam || undefined,
+        accountLabel: readableTeam ?? "Better Stack",
       };
     },
 

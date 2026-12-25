@@ -119,6 +119,11 @@ html[data-reduce-motion="true"] *::after {
   font-family: var(--font-sans);
 }
 
+/* Masked secret input without type="password" so browsers never autofill saved logins into non-auth tokens/env vars */
+.sf-secret-input {
+  -webkit-text-security: disc;
+}
+
 .react-flow__controls button {
   background: var(--card);
   border-color: var(--border);
@@ -127,6 +132,30 @@ html[data-reduce-motion="true"] *::after {
 
 .react-flow__controls button:hover {
   background: var(--surface);
+}
+
+@keyframes sf-dot-edge-march {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.sf-dot-edge-flow {
+  animation: sf-dot-edge-march 1.6s linear infinite;
+}
+
+/* Pause continuous SVG dash-offset repaints while dragging nodes or panning the canvas */
+.sf-board-interacting .sf-dot-edge-flow {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-dot-edge-flow {
+    animation: none;
+  }
 }
 
 @keyframes sf-slide-in-right {

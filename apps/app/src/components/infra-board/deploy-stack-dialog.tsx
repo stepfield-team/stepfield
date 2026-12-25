@@ -49,12 +49,15 @@ export function DeployStackDialog({
     mutationFn: () => api.deployProjectStack(projectId, undefined, orgId),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
       void queryClient.invalidateQueries({ queryKey: ["deployments", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["analytics", orgId] });
       onDeployed(res);
       onOpenChange(false);
     },
     onError: (err) => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
       onDeployed({
         ok: false,
         runId: "",

@@ -969,7 +969,11 @@ export function ConnectProviderDialog({
                       </Label>
                       <Input
                         id="cp-token"
-                        type="password"
+                        type="text"
+                        autoComplete="off"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        autoCorrect="off"
                         size="md"
                         autoFocus={!manifest.tokenForm.supportsEmail}
                         required
@@ -980,7 +984,7 @@ export function ConnectProviderDialog({
                           if (error) setError(null);
                         }}
                         placeholder={manifest.tokenForm.tokenPlaceholder}
-                        className="font-mono text-xs"
+                        className="sf-secret-input font-mono text-xs"
                       />
                     </div>
 
@@ -1052,12 +1056,14 @@ export function ConnectProviderDialog({
                           </Label>
                           <Input
                             id="cp-wh"
-                            type="password"
+                            type="text"
+                            autoComplete="off"
+                            spellCheck={false}
                             size="md"
                             value={webhookSecret}
                             onChange={(e) => setWebhookSecret(e.target.value)}
                             placeholder="HMAC secret"
-                            className="font-mono text-xs"
+                            className="sf-secret-input font-mono text-xs"
                           />
                         </div>
                       ) : null}
@@ -1094,12 +1100,14 @@ export function ConnectProviderDialog({
                         </Label>
                         <Input
                           id="cp-wh-extra"
-                          type="password"
+                          type="text"
+                          autoComplete="off"
+                          spellCheck={false}
                           size="md"
                           value={webhookSecret}
                           onChange={(e) => setWebhookSecret(e.target.value)}
                           placeholder="HMAC verification secret"
-                          className="font-mono text-xs"
+                          className="sf-secret-input font-mono text-xs"
                         />
                       </div>
                     ) : null}

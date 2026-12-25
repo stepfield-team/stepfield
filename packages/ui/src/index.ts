@@ -25,6 +25,22 @@ export {
   type DialogContentProps,
 } from "./dialog";
 export {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuPortal,
+  DropdownMenuRadioGroup,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "./dropdown-menu";
+export { HoldButton, type HoldButtonProps } from "./hold-button";
+export {
   Input,
   InputGroup,
   inputGroupVariants,
@@ -60,6 +76,21 @@ export {
   type SelectTriggerProps,
 } from "./select";
 export { Switch } from "./switch";
+export {
+  SwipeToast,
+  Toaster,
+  toast,
+  type SwipeToastAnchor,
+  type SwipeToastCloseReason,
+  type SwipeToastFuse,
+  type SwipeToastPhase,
+  type SwipeToastProps,
+  type ToastActionConfig,
+  type ToastApi,
+  type ToastInput,
+  type ToastRecord,
+  type ToastVariant,
+} from "./toast";
 export {
   Tooltip,
   TooltipContent,
