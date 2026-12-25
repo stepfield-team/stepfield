@@ -14,12 +14,12 @@ const SECTIONS = [
     body: "stepfield.dev is a static marketing site with no authentication, database connections, or server-side form API routes. Account creation and provider connections happen inside the Stepfield console (console.stepfield.dev).",
   },
   {
-    title: "2. Least-privilege product connectors",
-    body: "When the Stepfield control plane launches, provider integrations follow strict least-privilege defaults. OAuth tokens and scoped API keys stay encrypted server-side and are never passed to Claude Code, OpenAI Codex, or Cursor over Remote MCP.",
+    title: "2. Strictly read-only product connectors",
+    body: "Provider integrations request minimal read-only scopes only—never write permissions, never environment variables, and never repository source contents. OAuth tokens and scoped read keys stay encrypted server-side and are never passed to Claude Code, OpenAI Codex, or Cursor over Remote MCP.",
   },
   {
-    title: "3. Cloudflare DNS-only scope",
-    body: "Cloudflare tokens connected to Stepfield are limited strictly to DNS record inspection, routing verification, and SSL/TLS checks. Stepfield does not request Workers, R2, or broad Cloudflare account billing permissions.",
+    title: "3. Cloudflare DNS-only read scope",
+    body: "Cloudflare connections to Stepfield are limited strictly to read-only DNS inspection (zone.read and dns.read) for routing verification and SSL/TLS checks. Stepfield never requests DNS writes, Workers, R2, or broad Cloudflare account billing permissions.",
   },
   {
     title: "4. Retention, email & contact",

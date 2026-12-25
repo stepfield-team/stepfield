@@ -135,7 +135,7 @@ export function ProjectAnalyticsPanel({
               sublabel={
                 summary.kpis.deploySuccessRate !== null
                   ? `${summary.kpis.deploySuccessRate}% success${summary.kpis.avgBuildSeconds !== null ? ` · ${summary.kpis.avgBuildSeconds}s avg` : ""}`
-                  : `${summary.kpis.stepfieldDeployments} via Stepfield`
+                  : "Synced releases"
               }
               icon={<Rocket className="size-4" aria-hidden />}
             />
@@ -252,12 +252,12 @@ export function ProjectAnalyticsPanel({
                 </h3>
               </div>
               <Button variant="secondary" size="xs" onClick={onOpenAddService}>
-                Add or link service
+                Map live service
               </Button>
             </div>
             {services.length === 0 ? (
               <p className="px-4 py-6 text-center text-xs text-muted-foreground">
-                Add services on the Infra Board to track project-level health and telemetry.
+                Map live services on the Infra Board to track project-level health and telemetry.
               </p>
             ) : (
               <div className="divide-y divide-sf-line">
@@ -280,10 +280,7 @@ export function ProjectAnalyticsPanel({
                       {svc.region ? (
                         <span className="font-mono text-muted-foreground">{svc.region}</span>
                       ) : null}
-                      <StatusPill
-                        status={svc.provisionState === "draft" ? "pending" : svc.status}
-                        label={svc.provisionState === "draft" ? "Draft" : undefined}
-                      />
+                      <StatusPill status={svc.status} />
                     </div>
                   </div>
                 ))}

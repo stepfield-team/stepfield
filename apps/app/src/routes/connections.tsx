@@ -403,8 +403,8 @@ export function ConnectionsPage() {
       {/* Plain-English helper sentence */}
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
         {tab === "providers"
-          ? "Organization-level provider credentials encrypted with AES-256-GCM. Secrets stay in the vault and are never returned to browsers or MCP clients."
-          : "Connect AI coding agents over OAuth 2.1 + CIMD to api.stepfield.dev/mcp. Read tools run within policy; mutations wait in your Approval Queue."}
+          ? "Read-only organization credentials encrypted with AES-256-GCM. Stepfield never requests write access or reads environment secrets."
+          : "Connect AI coding agents over OAuth 2.1 + CIMD to api.stepfield.dev/mcp for read-only topology, analytics, deployments, spend, and redacted logs."}
       </p>
 
       {/* Providers tab body */}
@@ -632,10 +632,7 @@ export function ConnectionsPage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-3 text-xs">
-                      <span className="text-muted-foreground">
-                        Mutations require approval:{" "}
-                        {policy.requireApprovalForMutations ? "On" : "Off"}
-                      </span>
+                      <span className="text-muted-foreground">Read-only enforcement: Active</span>
                       <Button
                         variant="secondary"
                         size="xs"

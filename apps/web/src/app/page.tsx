@@ -1,5 +1,4 @@
 import { ClosingCtaSection } from "@/components/closing-cta-section";
-import { DeployProfilesSection } from "@/components/deploy-profiles-section";
 import { FaqSection } from "@/components/faq-section";
 import { HeroSection } from "@/components/hero-section";
 import { OnboardingStepsSection } from "@/components/onboarding-steps-section";
@@ -18,7 +17,6 @@ export default function HomePage() {
       <PlatformHubSection />
       <StackHubSection />
       <PipelineSection />
-      <DeployProfilesSection />
       <OnboardingStepsSection />
       <FaqSection />
       <ClosingCtaSection />

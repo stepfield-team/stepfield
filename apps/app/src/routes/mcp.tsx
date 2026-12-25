@@ -68,8 +68,8 @@ export function McpPage() {
       </div>
 
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
-        Connect Claude Code, OpenAI Codex, or Cursor over OAuth 2.1 + CIMD. Mutating tools
-        can only submit proposals to your Approval Queue.
+        Connect Claude Code, OpenAI Codex, or Cursor over OAuth 2.1 + CIMD for strictly
+        read-only access to topology, deployments, unified analytics, spend, and redacted logs.
       </p>
 
       <Card padding="default" className="rounded-xl border-sf-line bg-sf-panel">
@@ -117,10 +117,7 @@ export function McpPage() {
                   </p>
                 </div>
                 <div className="flex items-center gap-3 text-xs">
-                  <span className="text-muted-foreground">
-                    Mutations require approval:{" "}
-                    {policy.requireApprovalForMutations ? "On" : "Off"}
-                  </span>
+                  <span className="text-muted-foreground">Read-only mode: Enforced</span>
                   <Button
                     variant="secondary"
                     size="xs"

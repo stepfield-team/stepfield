@@ -10,7 +10,7 @@
     "./connections": "./src/connections.ts",
     "./operations": "./src/operations.ts",
     "./governance": "./src/governance.ts",
-    "./deploy": "./src/deploy.ts",
+    "./board": "./src/board.ts",
     "./analytics": "./src/analytics.ts"
   },
   "scripts": {

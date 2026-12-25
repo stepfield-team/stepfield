@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import type { OAuthProviderId } from "@stepfield/connectors/oauth";
-import type { PermissionProfile } from "@stepfield/connectors/manifests";
 import type { GitHubInstallOption, OAuthAttempt, OAuthAttemptStatus } from "@stepfield/contracts";
 import type { Redis } from "ioredis";
 
@@ -12,7 +11,6 @@ export interface StoredOAuthState {
   organizationId: string;
   orgSlug: string;
   userId: string;
-  profile: PermissionProfile;
   codeVerifier: string;
   returnTo: "connections" | "projects";
   mode: OAuthFlowMode;
@@ -35,7 +33,6 @@ export interface StoredGitHubSelection {
   organizationId: string;
   orgSlug: string;
   userId: string;
-  profile: PermissionProfile;
   returnTo: "connections" | "projects";
   mode: OAuthFlowMode;
   replaceConnectionId?: string;

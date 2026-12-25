@@ -81,17 +81,17 @@ export const UPCOMING_V1_SCOPE: ChangelogSection[] = [
       {
         title: "Live Infra Board",
         description:
-          "Unified multi-provider topology mapping frontends, APIs, caches, queues, and databases without migration.",
+          "Interactive multi-provider topology mapping already-deployed apps, APIs, caches, queues, DNS zones, and databases without migration or write access.",
       },
       {
-        title: "Always-On Log Sentinel",
+        title: "Unified & Project Analytics + AI Insights",
         description:
-          "24/7 Monitor-scoped log watching that correlates anomalies to recent commits and environment changes.",
+          "Combined workspace and per-project deployments, live SSE redacted log streams, traffic, errors, uptime, email, and cloud spend.",
       },
       {
-        title: "Remote MCP Control Layer",
+        title: "Read-Only Remote MCP Layer",
         description:
-          "Scoped api.stepfield.dev/mcp endpoint for Claude Code, OpenAI Codex, and Cursor with human-gated production writes.",
+          "OAuth 2.1 api.stepfield.dev/mcp endpoint exposing 6 strictly read-only analytical tools for Claude Code, OpenAI Codex, and Cursor.",
       },
     ],
   },
@@ -99,9 +99,9 @@ export const UPCOMING_V1_SCOPE: ChangelogSection[] = [
     heading: "Integrations",
     items: [
       {
-        title: "17 zero-migration connectors",
+        title: "17 read-only, zero-migration connectors",
         description:
-          "Vercel, Render, Railway, Fly.io, Netlify, Cloudflare (DNS-only), GitHub MCP, Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, and Resend.",
+          "Vercel, Render, Railway, Fly.io, Netlify, Cloudflare (DNS read-only), GitHub (Metadata/Deployments/Actions read-only), Supabase, Neon, Upstash, Inngest, Trigger.dev, Sentry, Better Stack, PostHog, Google Analytics, and Resend.",
       },
     ],
   },

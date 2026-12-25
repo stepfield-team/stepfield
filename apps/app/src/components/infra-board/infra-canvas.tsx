@@ -2,9 +2,7 @@ import type {
   BoardNode,
   Deployment,
   ProjectBoardResponse,
-  ProjectRepository,
 } from "@stepfield/contracts";
-import { Button } from "@stepfield/ui";
 import {
   Popover,
   PopoverContent,
@@ -41,7 +39,7 @@ import {
   Network,
   Plus,
   Redo2,
-  Rocket,
+  RefreshCw,
   RotateCcw,
   Undo2,
   Wrench,
@@ -63,8 +61,6 @@ import {
   repairNodeOverlaps,
   type NodePositionItem,
 } from "./board-layout";
-import { DeleteServiceDialog } from "./delete-service-dialog";
-import { DeployStackDialog } from "./deploy-stack-dialog";
 import { InfraDotConnectorEdge, type InfraDotEdge } from "./infra-dot-edge";
 import { InfraServiceNode, type InfraFlowNode } from "./infra-service-node";
 import { NodeQuickMenu, type InspectorInitialTab } from "./node-quick-menu";
@@ -123,11 +119,6 @@ function InfraCanvasInner({
   orgId,
   orgSlug,
   projectId,
-  projectSlug,
-  projectName,
-  repoFullName,
-  defaultBranch,
-  repositories = [],
   board,
   projectDeployments,
   addDialogOpen,
@@ -138,11 +129,6 @@ function InfraCanvasInner({
   orgId: string;
   orgSlug: string;
   projectId: string;
-  projectSlug: string;
-  projectName: string;
-  repoFullName?: string | null;
-  defaultBranch: string;
-  repositories?: ProjectRepository[];
   board: ProjectBoardResponse;
   projectDeployments: Deployment[];
   addDialogOpen: boolean;
@@ -160,13 +146,12 @@ function InfraCanvasInner({
     x: number;
     y: number;
   } | null>(null);
-  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [hideConnections, setHideConnections] = useState(false);
-  const [showNetworkTraffic, setShowNetworkTraffic] = useState(true);
-  const [showVariableRefs, setShowVariableRefs] = useState(true);
+  const [showDeployEdges, setShowDeployEdges] = useState(true);
+  const [showServiceLinks, setShowServiceLinks] = useState(true);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [layersMenuOpen, setLayersMenuOpen] = useState(false);
-  const [deployOpen, setDeployOpen] = useState(false);
+  const [syncingBoard, setSyncingBoard] = useState(false);
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [layoutRevision, setLayoutRevision] = useState(0);
@@ -210,7 +195,6 @@ function InfraCanvasInner({
     }),
   );
 
-  // Sync structural/metadata changes from board.nodes WITHOUT clobbering live dragged or auto-laid-out positions.
   useEffect(() => {
     setNodes((prev) => {
       const prevById = new Map(prev.map((item) => [item.id, item]));
@@ -255,7 +239,6 @@ function InfraCanvasInner({
     setLayoutRevision((r) => r + 1);
   }, [board.nodes, smartFallbackPositions, setNodes]);
 
-  // Selection changes ONLY toggle data.selected — never alter card coordinates.
   useEffect(() => {
     setNodes((curr) =>
       curr.map((item) => {
@@ -272,7 +255,6 @@ function InfraCanvasInner({
     );
   }, [selectedNodeId, setNodes]);
 
-  // Seed undo history once with initial node positions (does NOT re-run on drag frames)
   const historySeededRef = useRef(false);
   useEffect(() => {
     if (!historySeededRef.current && board.nodes.length > 0) {
@@ -290,19 +272,17 @@ function InfraCanvasInner({
     }
   }, [board.nodes, smartFallbackPositions]);
 
-  // Compute edges ONLY when board.edges, layer toggles, or committed layoutRevision changes —
-  // NEVER on every 60fps mousemove drag frame!
   const computedEdges = useMemo<InfraDotEdge[]>(() => {
     void layoutRevision;
     if (hideConnections) return [];
 
     return board.edges
       .filter((e) => {
-        if (e.edgeKind === "env_wire") return showVariableRefs;
+        if (e.edgeKind === "connects") return showServiceLinks;
         if (e.edgeKind === "deploys" || e.edgeKind === "dns_route") {
-          return showNetworkTraffic;
+          return showDeployEdges;
         }
-        return showNetworkTraffic || showVariableRefs;
+        return showDeployEdges || showServiceLinks;
       })
       .map((e) => {
         const srcPos =
@@ -320,16 +300,16 @@ function InfraCanvasInner({
           data: {
             edgeKind: e.edgeKind,
             label: e.label,
-            showLabel: e.edgeKind === "env_wire" && showVariableRefs,
-            animatedFlow: showNetworkTraffic,
+            showLabel: false,
+            animatedFlow: showDeployEdges,
           },
         };
       });
   }, [
     board.edges,
     hideConnections,
-    showNetworkTraffic,
-    showVariableRefs,
+    showDeployEdges,
+    showServiceLinks,
     layoutRevision,
     smartFallbackPositions,
   ]);
@@ -352,62 +332,33 @@ function InfraCanvasInner({
         {
           sourceServiceId: conn.source!,
           targetServiceId: conn.target!,
-          edgeKind: "env_wire",
-          envMappings: [],
+          edgeKind: "connects",
         },
         orgId,
       ),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["service-env", orgId, projectId] });
-      const keys = res.wiredKeys ?? [];
-      if (keys.length > 0 && res.sourceName && res.targetName) {
+      if (res.sourceName && res.targetName) {
         onNotice({
           kind: "ok",
-          text: `Auto-wired ${keys.join(", ")} (${res.sourceName} → ${res.targetName}).`,
-        });
-      } else if (res.edgeKind === "dns_route" && res.sourceName && res.targetName) {
-        onNotice({
-          kind: "ok",
-          text: `Connected DNS route (${res.sourceName} → ${res.targetName}).`,
+          text: `Mapped connection (${res.sourceName} → ${res.targetName}).`,
         });
       } else {
-        onNotice({ kind: "ok", text: "Connected service dependency on Infra Board." });
+        onNotice({ kind: "ok", text: "Mapped service relationship on Infra Board." });
       }
     },
   });
 
-  const deployQuickNodeMutation = useMutation({
-    mutationFn: (node: BoardNode) => api.deploySingleService(projectId, node.id, orgId),
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["deployments", orgId] });
-      onNotice({ kind: res.ok ? "ok" : "error", text: res.summary });
-    },
-    onError: (err) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
-      onNotice({
-        kind: "error",
-        text: err instanceof Error ? err.message : "Could not deploy service.",
-      });
-    },
-  });
-
   const unlinkQuickNodeMutation = useMutation({
-    mutationFn: (node: BoardNode) =>
-      api.removeBoardService(projectId, node.id, orgId, "unlink"),
-    onSuccess: (res, node) => {
+    mutationFn: (node: BoardNode) => api.removeBoardService(projectId, node.id, orgId),
+    onSuccess: (_res, node) => {
       void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
       void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] });
       if (selectedNodeId === node.id) setSelectedNodeId(null);
-      setDeleteTargetId(null);
       onNotice({
         kind: "ok",
-        text: res.deleted
-          ? `Removed draft "${node.label}" from the Infra Board.`
-          : `Unlinked "${node.label}" from this project (your cloud service remains untouched).`,
+        text: `Unlinked "${node.label}" from this project (your cloud service remains untouched).`,
       });
     },
     onError: (err) => {
@@ -418,32 +369,31 @@ function InfraCanvasInner({
     },
   });
 
-  const destroyServiceMutation = useMutation({
-    mutationFn: (node: BoardNode) =>
-      api.removeBoardService(projectId, node.id, orgId, "destroy"),
-    onSuccess: (res, node) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["deploy-plan", orgId, projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
-      void queryClient.invalidateQueries({ queryKey: ["deployments", orgId] });
-      if (selectedNodeId === node.id) setSelectedNodeId(null);
-      setDeleteTargetId(null);
-      onNotice({
-        kind: "ok",
-        text:
-          res.summary ??
-          (res.destroyedRemote
-            ? `Permanently deleted "${node.label}" from ${node.provider}.`
-            : `Removed "${node.label}" from the Infra Board.`),
-      });
-    },
-    onError: (err) => {
-      onNotice({
-        kind: "error",
-        text: err instanceof Error ? err.message : "Could not delete deployment.",
-      });
-    },
-  });
+  const activeConnectionIds = useMemo(
+    () =>
+      board.connectedProviders
+        .filter((c) => c.connected && c.connectionId)
+        .map((c) => c.connectionId!),
+    [board.connectedProviders],
+  );
+
+  const handleSyncBoard = useCallback(async () => {
+    if (syncingBoard || activeConnectionIds.length === 0) return;
+    setSyncingBoard(true);
+    try {
+      await Promise.allSettled(
+        activeConnectionIds.map((connId) => api.syncConnection(connId, orgId)),
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["deployments", orgId] }),
+        queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] }),
+      ]);
+      onNotice({ kind: "ok", text: "Synced live infrastructure from connected providers." });
+    } finally {
+      setSyncingBoard(false);
+    }
+  }, [syncingBoard, activeConnectionIds, orgId, projectId, queryClient, onNotice]);
 
   const persistPositions = useCallback(
     (snapshot: HistorySnapshot) => {
@@ -454,7 +404,6 @@ function InfraCanvasInner({
         roundedById.set(p.id, pos);
       }
 
-      // Optimistically sync positions into React Query cache so re-renders & tab switches never snap back
       queryClient.setQueryData<ProjectBoardResponse>(
         ["project-board", orgId, projectId],
         (prev) => {
@@ -554,8 +503,8 @@ function InfraCanvasInner({
   const handleResetCanvas = useCallback(() => {
     setLayoutMenuOpen(false);
     setHideConnections(false);
-    setShowNetworkTraffic(true);
-    setShowVariableRefs(true);
+    setShowDeployEdges(true);
+    setShowServiceLinks(true);
     const arranged = computeSmartAutoLayout(board.nodes, board.edges);
     applyPositions(arranged, true);
   }, [board.nodes, board.edges, applyPositions]);
@@ -639,24 +588,6 @@ function InfraCanvasInner({
   const handleMoveStart = useCallback(() => setIsInteracting(true), []);
   const handleMoveEnd = useCallback(() => setIsInteracting(false), []);
 
-  const capByProvider = useMemo(
-    () => new Map(board.capabilities.map((c) => [c.provider, c])),
-    [board.capabilities],
-  );
-
-  const canDestroyNode = useCallback(
-    (node: BoardNode | null) => {
-      if (!node || node.kind === "repo") return false;
-      if (node.provisionState === "draft") return true;
-      const cap = capByProvider.get(node.provider);
-      if (cap) return Boolean(cap.canDestroy);
-      return ["railway", "vercel", "render", "neon", "supabase", "upstash", "cloudflare_dns", "fly", "netlify"].includes(
-        node.provider,
-      );
-    },
-    [capByProvider],
-  );
-
   const selectedNode = useMemo(
     () => board.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [board.nodes, selectedNodeId],
@@ -664,10 +595,6 @@ function InfraCanvasInner({
   const quickMenuNode = useMemo(
     () => (quickMenu ? board.nodes.find((n) => n.id === quickMenu.nodeId) ?? null : null),
     [board.nodes, quickMenu],
-  );
-  const deleteTargetNode = useMemo(
-    () => (deleteTargetId ? board.nodes.find((n) => n.id === deleteTargetId) ?? null : null),
-    [board.nodes, deleteTargetId],
   );
   const lastDrawerNodeRef = useRef<BoardNode | null>(null);
   if (selectedNode) {
@@ -683,19 +610,6 @@ function InfraCanvasInner({
     setDrawerTabNonce((n) => n + 1);
   }, []);
 
-  const deployableCount = useMemo(
-    () =>
-      board.nodes.filter(
-        (n) =>
-          n.kind !== "repo" &&
-          n.kind !== "observability" &&
-          (n.provisionState === "draft" ||
-            n.provisionState === "failed" ||
-            n.managedByStepfield),
-      ).length,
-    [board.nodes],
-  );
-
   return (
     <div
       className={
@@ -704,7 +618,7 @@ function InfraCanvasInner({
           : "relative flex min-h-136 h-[calc(100dvh-15.5rem)] w-full overflow-hidden rounded-2xl border border-sf-line bg-sf-inset"
       }
     >
-      {/* Main Interactive Visual Infra Canvas */}
+      {/* Interactive Visual Production Map */}
       <div
         className={`relative min-h-0 min-w-0 flex-1 ${
           isInteracting ? "sf-board-interacting" : ""
@@ -747,41 +661,40 @@ function InfraCanvasInner({
           />
         </ReactFlow>
 
-        {/* Top-Right Action Cluster — glides smoothly left beside the Inspector Drawer when opened */}
+        {/* Top-Right Action Cluster — glides smoothly beside the Inspector Drawer */}
         <div
           className={`pointer-events-none absolute top-4 right-4 z-20 flex flex-wrap items-center justify-end gap-2 transition-[right] duration-240 ease-sf ${
             drawerOpen ? "sm:right-100" : ""
           }`}
         >
-          {deployableCount > 0 ? (
-            <Button
-              variant="accent"
-              size="sm"
-              className="pointer-events-auto shadow-md"
-              onClick={() => setDeployOpen(true)}
+          {activeConnectionIds.length > 0 ? (
+            <button
+              type="button"
+              disabled={syncingBoard}
+              onClick={() => void handleSyncBoard()}
+              className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-sf-line-strong bg-sf-panel px-3 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-sf-elevated disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-accent"
             >
-              <Rocket className="size-3.5" aria-hidden />
-              <span>
-                {board.pendingDeployCount > 0
-                  ? `Deploy stack (${board.pendingDeployCount})`
-                  : "Deploy stack"}
-              </span>
-            </Button>
+              <RefreshCw
+                className={`size-3.5 ${syncingBoard ? "animate-spin" : ""}`}
+                aria-hidden
+              />
+              <span>{syncingBoard ? "Syncing…" : "Sync"}</span>
+            </button>
           ) : null}
 
           <button
             type="button"
             onClick={() => onAddDialogOpenChange(true)}
-            className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-sf-line-strong bg-sf-panel px-3 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-sf-elevated focus-visible:outline-2 focus-visible:outline-accent"
+            className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-accent"
           >
             <Plus className="size-3.5" aria-hidden />
-            <span>Add</span>
+            <span>Map services</span>
           </button>
         </div>
 
         {/* Bottom-Left Floating Vertical Control Rail */}
         <div className="pointer-events-auto absolute bottom-4 left-4 z-20 flex flex-col gap-2">
-          {/* 1. Layout & Canvas Actions Menu (Hide Connections / Auto Layout / Repair Overlaps / Reset Canvas) */}
+          {/* 1. Layout & Canvas Actions Menu */}
           <Popover open={layoutMenuOpen} onOpenChange={setLayoutMenuOpen}>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -939,7 +852,7 @@ function InfraCanvasInner({
             </Tooltip>
           </div>
 
-          {/* 4. Visibility Layers Popover (Network Traffic + Variable References) */}
+          {/* 4. Visibility Layers Popover */}
           <Popover open={layersMenuOpen} onOpenChange={setLayersMenuOpen}>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -949,7 +862,7 @@ function InfraCanvasInner({
                     aria-label="Visibility layers"
                     aria-expanded={layersMenuOpen}
                     className={`flex size-8.5 cursor-pointer items-center justify-center rounded-xl border border-sf-line-strong bg-sf-panel shadow-md transition-colors hover:bg-sf-hover hover:text-foreground ${
-                      layersMenuOpen || (!hideConnections && (showNetworkTraffic || showVariableRefs))
+                      layersMenuOpen || (!hideConnections && (showDeployEdges || showServiceLinks))
                         ? "text-foreground"
                         : "text-muted-foreground"
                     }`}
@@ -972,24 +885,24 @@ function InfraCanvasInner({
               <div className="flex flex-col gap-1.5">
                 <button
                   type="button"
-                  aria-pressed={!hideConnections && showNetworkTraffic}
+                  aria-pressed={!hideConnections && showDeployEdges}
                   onClick={() => {
                     if (hideConnections) {
                       setHideConnections(false);
-                      setShowNetworkTraffic(true);
+                      setShowDeployEdges(true);
                     } else {
-                      setShowNetworkTraffic((v) => !v);
+                      setShowDeployEdges((v) => !v);
                     }
                   }}
                   className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    !hideConnections && showNetworkTraffic
+                    !hideConnections && showDeployEdges
                       ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
                       : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
                   }`}
                 >
                   <Network
                     className={`size-4.5 shrink-0 ${
-                      !hideConnections && showNetworkTraffic
+                      !hideConnections && showDeployEdges
                         ? "text-foreground"
                         : "text-muted-foreground"
                     }`}
@@ -997,34 +910,34 @@ function InfraCanvasInner({
                   />
                   <span className="min-w-0">
                     <span className="block text-[13.5px]/snug font-semibold text-foreground">
-                      Network Traffic
+                      Deploy &amp; DNS flow
                     </span>
                     <span className="mt-0.5 block text-xs/snug text-muted-foreground">
-                      Show traffic between services
+                      Show repo deploy and DNS routing links
                     </span>
                   </span>
                 </button>
 
                 <button
                   type="button"
-                  aria-pressed={!hideConnections && showVariableRefs}
+                  aria-pressed={!hideConnections && showServiceLinks}
                   onClick={() => {
                     if (hideConnections) {
                       setHideConnections(false);
-                      setShowVariableRefs(true);
+                      setShowServiceLinks(true);
                     } else {
-                      setShowVariableRefs((v) => !v);
+                      setShowServiceLinks((v) => !v);
                     }
                   }}
                   className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    !hideConnections && showVariableRefs
+                    !hideConnections && showServiceLinks
                       ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
                       : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
                   }`}
                 >
                   <GitCompareArrows
                     className={`size-4.5 shrink-0 ${
-                      !hideConnections && showVariableRefs
+                      !hideConnections && showServiceLinks
                         ? "text-foreground"
                         : "text-muted-foreground"
                     }`}
@@ -1032,10 +945,10 @@ function InfraCanvasInner({
                   />
                   <span className="min-w-0">
                     <span className="block text-[13.5px]/snug font-semibold text-foreground">
-                      Variable References
+                      Service relationships
                     </span>
                     <span className="mt-0.5 block text-xs/snug text-muted-foreground">
-                      Show variable connections
+                      Show mapped dependencies between nodes
                     </span>
                   </span>
                 </button>
@@ -1067,14 +980,8 @@ function InfraCanvasInner({
               isOpen={drawerOpen}
               initialTab={drawerInitialTab}
               initialTabNonce={drawerTabNonce}
-              allNodes={board.nodes}
               projectDeployments={projectDeployments}
-              canDestroyRemote={canDestroyNode(drawerNode)}
-              deployableCount={deployableCount}
-              pendingDeployCount={board.pendingDeployCount}
-              onOpenAddService={() => onAddDialogOpenChange(true)}
-              onOpenDeployStack={() => setDeployOpen(true)}
-              onRequestDestroy={(target) => setDeleteTargetId(target.id)}
+              onOpenMapServices={() => onAddDialogOpenChange(true)}
               onClose={() => setSelectedNodeId(null)}
               onNotice={onNotice}
             />
@@ -1082,21 +989,16 @@ function InfraCanvasInner({
         </div>
       </div>
 
-      {/* Double-click Node Quick Action Menu */}
+      {/* Double-click / Right-click Quick Action Menu */}
       <NodeQuickMenu
         node={quickMenuNode}
         position={quickMenu ? { x: quickMenu.x, y: quickMenu.y } : null}
         allNodes={board.nodes}
         edges={board.edges}
-        canDestroyRemote={canDestroyNode(quickMenuNode)}
         onOpenChange={(open) => {
           if (!open) setQuickMenu(null);
         }}
         onInspect={handleInspectTab}
-        onDeploy={(target) => {
-          setQuickMenu(null);
-          deployQuickNodeMutation.mutate(target);
-        }}
         onCopyUrl={(url, label) => {
           setQuickMenu(null);
           void navigator.clipboard.writeText(url).then(() => {
@@ -1112,7 +1014,7 @@ function InfraCanvasInner({
             targetHandle: null,
           });
         }}
-        onOpenAddService={() => {
+        onOpenMapServices={() => {
           setQuickMenu(null);
           onAddDialogOpenChange(true);
         }}
@@ -1120,30 +1022,7 @@ function InfraCanvasInner({
           setQuickMenu(null);
           unlinkQuickNodeMutation.mutate(target);
         }}
-        onRequestDelete={(target) => {
-          setQuickMenu(null);
-          setDeleteTargetId(target.id);
-        }}
       />
-
-      {/* Destructive Hold-to-Delete Confirmation Dialog (mounted only when active) */}
-      {deleteTargetNode ? (
-        <DeleteServiceDialog
-          node={deleteTargetNode}
-          edges={board.edges}
-          allNodes={board.nodes}
-          open
-          onOpenChange={(open) => {
-            if (!open) setDeleteTargetId(null);
-          }}
-          pending={
-            destroyServiceMutation.isPending || unlinkQuickNodeMutation.isPending
-          }
-          canDestroyRemote={canDestroyNode(deleteTargetNode)}
-          onConfirmDestroy={(target) => destroyServiceMutation.mutate(target)}
-          onFallbackUnlink={(target) => unlinkQuickNodeMutation.mutate(target)}
-        />
-      ) : null}
 
       <AddServiceDialog
         open={addDialogOpen}
@@ -1151,28 +1030,9 @@ function InfraCanvasInner({
         orgId={orgId}
         orgSlug={orgSlug}
         projectId={projectId}
-        projectSlug={projectSlug}
-        repoFullName={repoFullName}
-        defaultBranch={defaultBranch}
-        repositories={repositories}
-        existingNodes={board.nodes}
-        capabilities={board.capabilities}
+        connectedProviders={board.connectedProviders}
         onActionNotice={onNotice}
       />
-
-      {deployOpen ? (
-        <DeployStackDialog
-          open={deployOpen}
-          onOpenChange={setDeployOpen}
-          orgId={orgId}
-          orgSlug={orgSlug}
-          projectId={projectId}
-          projectName={projectName}
-          onDeployed={(res) =>
-            onNotice({ kind: res.ok ? "ok" : "error", text: res.summary })
-          }
-        />
-      ) : null}
     </div>
   );
 }

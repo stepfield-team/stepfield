@@ -1,7 +1,6 @@
 import { createHash, createSign, randomBytes } from "node:crypto";
 import type { ProviderId } from "@stepfield/contracts";
 import { normalizeBaseUrl, providerFetch } from "./http";
-import type { PermissionProfile } from "./manifests";
 import type { ConnectorCredentials } from "./types";
 
 export const OAUTH_PROVIDER_IDS = [
@@ -238,40 +237,31 @@ function parseScopes(scopeStr: string | undefined, fallback: string[]): string[]
   return parts.length > 0 ? parts : fallback;
 }
 
-function profileScopes(provider: OAuthProviderId, profile: PermissionProfile): string[] {
+/**
+ * Strictly minimal read-only OAuth scopes for every Stepfield provider.
+ * Zero write permissions and zero environment variable read permissions.
+ */
+function readOnlyScopes(provider: OAuthProviderId): string[] {
   switch (provider) {
     case "cloudflare_dns":
-      return profile === "deploy"
-        ? ["zone.read", "dns.read", "dns.write"]
-        : ["zone.read", "dns.read"];
+      return ["zone.read", "dns.read"];
     case "railway":
-      return profile === "deploy"
-        ? [
-            "openid",
-            "email",
-            "profile",
-            "offline_access",
-            "workspace:member",
-            "project:member",
-          ]
-        : [
-            "openid",
-            "email",
-            "profile",
-            "offline_access",
-            "workspace:viewer",
-            "project:viewer",
-          ];
+      return [
+        "openid",
+        "email",
+        "profile",
+        "offline_access",
+        "workspace:viewer",
+        "project:viewer",
+      ];
     case "sentry":
-      return profile === "deploy"
-        ? ["org:read", "project:read", "project:write", "event:read"]
-        : ["org:read", "project:read", "event:read"];
+      return ["org:read", "project:read", "event:read"];
     case "posthog":
       return ["organization:read", "project:read", "query:read", "event_definition:read"];
     case "google_analytics":
       return ["https://www.googleapis.com/auth/analytics.readonly"];
     case "resend":
-      // Resend OAuth 2.1 currently exposes `emails:send` and `full_access` only.
+      // Resend OAuth 2.1 currently exposes `emails:send` and `full_access` only; Stepfield only issues GET reads.
       return ["full_access"];
     default:
       return [];
@@ -381,13 +371,12 @@ export function buildAuthorizeUrl(args: {
   env: ProviderOAuthEnv;
   redirectUri: string;
   state: string;
-  profile: PermissionProfile;
   codeChallenge: string;
   regionUrl?: string;
   intent?: "default" | "install";
 }): string {
-  const { provider, env, redirectUri, state, profile, codeChallenge, regionUrl, intent } = args;
-  const scopes = profileScopes(provider, profile);
+  const { provider, env, redirectUri, state, codeChallenge, regionUrl, intent } = args;
+  const scopes = readOnlyScopes(provider);
 
   switch (provider) {
     case "github": {
@@ -606,12 +595,11 @@ function basicAuthHeader(clientId: string, clientSecret: string): Record<string,
 export async function exchangeOAuthCode(args: {
   provider: OAuthProviderId;
   env: ProviderOAuthEnv;
-  profile: PermissionProfile;
   callback: OAuthCallbackInput;
   fetchImpl?: typeof fetch;
 }): Promise<OAuthExchangeResult> {
-  const { provider, env, profile, callback, fetchImpl = fetch } = args;
-  const fallbackScopes = profileScopes(provider, profile);
+  const { provider, env, callback, fetchImpl = fetch } = args;
+  const fallbackScopes = readOnlyScopes(provider);
 
   switch (provider) {
     case "github": {

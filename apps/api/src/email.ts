@@ -31,7 +31,7 @@ export interface StepfieldMailer extends StepfieldEmailSender {
 /**
  * Zero-dependency Resend REST email adapter implementing Stepfield's Better Auth
  * email hooks (invites, verification, welcome, password resets, and 2FA email OTP)
- * plus a generic `sendRendered` helper for operational alerts, approvals, and billing.
+ * plus a generic `sendRendered` helper for operational alerts and billing notices.
  */
 export function createResendEmailSender(
   options: ResendEmailSenderOptions,

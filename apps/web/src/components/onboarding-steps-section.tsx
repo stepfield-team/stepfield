@@ -24,25 +24,25 @@ const MCP_POLICIES: PolicyToggle[] = [
   {
     id: "read-logs",
     title: "Read live logs & topology",
-    desc: "Claude Code, Codex, and Cursor inspect under Monitor scope",
+    desc: "Claude Code, Codex, and Cursor stream redacted logs and board state",
     defaultOn: true,
   },
   {
-    id: "dry-run",
-    title: "Validate dry-run rollback diffs",
-    desc: "Simulates config & deploy patches safely first",
+    id: "analytics",
+    title: "Query unified analytics & spend",
+    desc: "Inspect deploys, traffic, Sentry errors, uptime, and spend rollups",
     defaultOn: true,
   },
   {
-    id: "human-gate",
-    title: "Require human sign-off on writes",
-    desc: "Every production change waits for named approval",
+    id: "release-trace",
+    title: "Correlate incidents to commits",
+    desc: "Trace open incidents back to recent release SHAs automatically",
     defaultOn: true,
   },
   {
     id: "direct-write",
-    title: "Unapproved production mutations",
-    desc: "Blocked across production hosts by default",
+    title: "Write access & env var reads",
+    desc: "Not supported — Stepfield is strictly read-only across all connectors",
     defaultOn: false,
   },
 ];
@@ -136,8 +136,8 @@ export function OnboardingStepsSection() {
           </h2>
           <Reveal delay={0.05}>
             <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[17px]">
-              Keep your apps and databases right where they run. Wire your coding agents
-              over MCP and put every production fix behind clear evidence.
+              Keep your apps and databases right where they run. Map live infrastructure
+              onto one board and wire your coding agents over read-only MCP.
             </p>
           </Reveal>
         </div>
@@ -154,16 +154,16 @@ export function OnboardingStepsSection() {
                 Connect your existing providers
               </h3>
               <p className="mt-3.5 max-w-105 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[16px]">
-                Authorize GitHub MCP, Vercel, Render, Railway, Supabase, and Cloudflare
-                DNS over OAuth or scoped tokens. Stepfield maps your live board
-                automatically with zero lock-in.
+                Authorize GitHub, Vercel, Render, Railway, Supabase, Neon, and Cloudflare
+                DNS with minimal read-only OAuth or viewer tokens. Map your live stack on
+                one board with zero lock-in.
               </p>
 
               <ul className="mt-8 flex flex-col gap-3 text-foreground/90 text-sm/snug lg:mt-auto">
                 {[
                   "Zero hosting or database migration required",
-                  "Auto-discovers services, env parity, and DNS/SSL health",
-                  "Choose Monitor (read) or Deploy (provision & write) per provider",
+                  "Auto-discovers live services, deployments, and DNS/TLS health",
+                  "Strictly read-only scopes — never requests writes or env vars",
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
                     <Check
@@ -190,7 +190,7 @@ export function OnboardingStepsSection() {
                     Connect stack to acme-prod
                   </p>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    Authorize providers via OAuth or scoped Monitor / Deploy tokens.
+                    Authorize providers via read-only OAuth or viewer tokens.
                   </p>
 
                   {/* Provider chip tray (Arclight Invite chip tray craft) */}
@@ -208,9 +208,9 @@ export function OnboardingStepsSection() {
 
                   {/* Scope selector row */}
                   <div className="mt-3 flex items-center justify-between rounded-xl border border-white/7 bg-[#0e0f12] px-3 py-2 text-xs">
-                    <span className="text-muted-foreground">Permission profile</span>
-                    <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                      Monitor or Deploy
+                    <span className="text-muted-foreground">Access scope</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-status-ok">
+                      Read-only · zero writes
                       <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     </span>
                   </div>
@@ -260,19 +260,19 @@ export function OnboardingStepsSection() {
                 02
               </span>
               <h3 className="mt-6 text-[clamp(1.5rem,2.4vw,2rem)] leading-[1.12] font-medium tracking-[-0.03em] text-balance text-foreground">
-                Govern coding agents over Remote MCP
+                Give coding agents safe Remote MCP context
               </h3>
               <p className="mt-3.5 max-w-105 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[16px]">
-                Point Claude Code, Codex, and Cursor at one Remote MCP endpoint. Agents
-                get live logs, release diffs, and pool metrics—without holding raw cloud
-                admin keys.
+                Point Claude Code, Codex, and Cursor at one read-only Remote MCP endpoint.
+                Agents read live logs, release traces, analytics, and spend—without ever
+                holding raw cloud keys.
               </p>
 
               <ul className="mt-8 flex flex-col gap-3 text-foreground/90 text-sm/snug lg:mt-auto">
                 {[
                   "One Remote MCP endpoint across terminal & IDE agents",
-                  "Per-environment read, dry-run, and approval policies",
-                  "Zero raw Vercel, Render, or Postgres secrets in local .env",
+                  "Strictly read-only OAuth 2.1 + CIMD scopes with instant revocation",
+                  "Zero raw Vercel, Render, Railway, or Postgres secrets in local .env",
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
                     <Check
@@ -375,18 +375,18 @@ export function OnboardingStepsSection() {
                 03
               </span>
               <h3 className="mt-6 text-[clamp(1.5rem,2.4vw,2rem)] leading-[1.12] font-medium tracking-[-0.03em] text-balance text-foreground">
-                Approve fixes with full release evidence
+                Inspect every release with unified analytics
               </h3>
               <p className="mt-3.5 max-w-105 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[16px]">
-                Every sentinel alert arrives with root cause, commit diff, blast radius,
-                and a dry-run rollback ready to approve—plus an immutable audit record of
-                every human and agent step.
+                See combined metrics across all projects or isolate one app—tying
+                deployments, live logs, error spikes, traffic, uptime, and spend into one
+                clear operational timeline.
               </p>
 
               <ul className="mt-8 flex flex-col gap-3 text-foreground/90 text-sm/snug lg:mt-auto">
                 {[
-                  "Correlates 502 spikes, slow queries, and spend surges to commits",
-                  "Coordinated one-click rollbacks across connected providers",
+                  "Correlates 502 spikes, slow builds, and spend shifts to commits",
+                  "Combined workspace dashboard plus per-project drill-down",
                   "Immutable audit trail for solo builders, teams, and agencies",
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
@@ -411,32 +411,32 @@ export function OnboardingStepsSection() {
                 {/* Floating top-right sentinel notification chip (Arclight Owners reminded chip style) */}
                 <div className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-white/14 bg-[#181a1f]/95 px-3 py-1.5 text-xs text-foreground shadow-xl backdrop-blur-md sm:absolute sm:-top-5 sm:-right-3 sm:mb-0">
                   <Bell className="size-3.5 text-accent" aria-hidden="true" />
-                  <span>Sentinel alerted #prod-ops</span>
+                  <span>Release trace ready</span>
                 </div>
 
                 <div className="rounded-2xl border border-white/11 bg-linear-to-b from-[#1a1b1f] to-[#131417] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_26px_60px_-18px_rgba(0,0,0,0.9)]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-medium text-accent-ink">
-                      <Check className="size-3 text-accent" strokeWidth={2.2} aria-hidden="true" />
-                      Decision
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-status-ok/15 px-2.5 py-0.5 text-xs font-medium text-status-ok">
+                      <Check className="size-3 text-status-ok" strokeWidth={2.2} aria-hidden="true" />
+                      Correlated
                     </span>
                     <span className="font-mono text-xs text-muted-foreground">
-                      Stream #8841
+                      Trace #8841
                     </span>
                   </div>
 
                   <p className="mt-3.5 font-semibold tracking-[-0.015em] text-foreground text-base/snug">
-                    Rollback core-api · restore pool_max to 64
+                    core-api 502 spike isolated to PR #418
                   </p>
                   <p className="mt-1 font-mono text-xs text-muted-foreground">
-                    Correlated to PR #418 · Verified via Claude Code MCP
+                    Inspected read-only via Claude Code MCP
                   </p>
 
                   <ul className="mt-4 space-y-2.5 border-t border-white/7 pt-3.5 text-xs text-foreground/90">
                     {[
-                      "Env parity verified across Vercel and Railway",
-                      "Previous healthy snapshot dpl_8b2f09a pinned",
-                      "0% webhook 502s confirmed post-cutover",
+                      "Vercel, Railway, and Supabase timelines joined automatically",
+                      "Redacted build and runtime logs streamed live via SSE",
+                      "Zero write credentials or env secrets accessed",
                     ].map((check) => (
                       <li key={check} className="flex items-center gap-2.5">
                         <span className="flex size-4.5 shrink-0 items-center justify-center rounded-md bg-accent text-[#0a0a09]">
@@ -448,7 +448,7 @@ export function OnboardingStepsSection() {
                   </ul>
 
                   <p className="mt-4 border-t border-white/6 pt-3 font-mono text-xs text-muted-foreground">
-                    Signed off by engineering · audited at 14:22 UTC
+                    Recorded in audit.audit_events · 14:22 UTC
                   </p>
                 </div>
               </div>

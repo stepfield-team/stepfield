@@ -48,7 +48,6 @@ import Pulse from "reicon-react/icons/Pulse";
 import Rocket from "reicon-react/icons/Rocket";
 import Search from "reicon-react/icons/Search";
 import Settings from "reicon-react/icons/Settings";
-import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import SidebarLeft from "reicon-react/icons/SidebarLeft";
 import SidebarRight from "reicon-react/icons/SidebarRight";
 import Sort from "reicon-react/icons/Sort";
@@ -106,7 +105,6 @@ const NAV_GROUPS: ReadonlyArray<{
     label: "Control",
     items: [
       { section: "connections", label: "Connections", icon: Plug },
-      { section: "approvals", label: "Approvals", icon: ShieldCheck },
     ],
   },
 ];
@@ -179,7 +177,6 @@ const SECTION_LABELS: Record<string, string> = {
   logs: "Logs",
   spend: "Spend",
   connections: "Connections",
-  approvals: "Approvals",
   mcp: "Remote MCP",
   audit: "Audit Trail",
   billing: "Billing & Plan",
@@ -387,12 +384,6 @@ export function AppShell({ children }: { children: ReactNode }) {
     enabled: Boolean(session?.user && resolvedOrgId),
   });
 
-  const overviewQuery = useQuery({
-    queryKey: ["overview", resolvedOrgId],
-    queryFn: () => api.getOverview(resolvedOrgId),
-    enabled: Boolean(session?.user && resolvedOrgId),
-  });
-
   useEffect(() => {
     if (!sessionPending && !session?.user) {
       const search = typeof window !== "undefined" ? window.location.search : "";
@@ -468,12 +459,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
     source.addEventListener("deployment.updated", refresh);
     source.addEventListener("incident.updated", refresh);
-    source.addEventListener("approval.created", refresh);
-    source.addEventListener("approval.decided", refresh);
     source.addEventListener("connection.synced", refresh);
     source.addEventListener("connection.updated", refresh);
-    source.addEventListener("stack.run.updated", refresh);
-    source.addEventListener("stack.step.updated", refresh);
     source.addEventListener("topology.updated", refresh);
     source.addEventListener("analytics.synced", refresh);
     source.onerror = () => setLiveStatus("offline");
@@ -608,7 +595,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       ? 0.16
       : Math.min(1, projectsUsed / projectsLimit);
   const projectsAtLimit = projectsLimit !== null && projectsUsed >= projectsLimit;
-  const pendingApprovals = overviewQuery.data?.counts.pendingApprovals ?? 0;
   const activeProject = projectSlug
     ? projectList.find((p) => p.slug === projectSlug) ?? null
     : null;
@@ -955,16 +941,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                           ? currentSection === "projects" && !projectSlug
                           : currentSection === item.section;
 
-                      const badgeDot =
-                        item.section === "approvals" && pendingApprovals > 0 ? "ember" : null;
-
-                      const tooltipText =
-                        item.section === "approvals" && pendingApprovals > 0
-                          ? `Approvals (${pendingApprovals})`
-                          : item.label;
-
                       return (
-                        <RailTooltip key={item.section || "overview"} enabled={isNarrow} label={tooltipText}>
+                        <RailTooltip key={item.section || "overview"} enabled={isNarrow} label={item.label}>
                           <a
                             href={buildWorkspacePath(resolvedSlug, item.section)}
                             aria-label={isNarrow ? item.label : undefined}
@@ -984,15 +962,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                               <NavIcon icon={Icon} size={isNarrow ? 19 : 16} active={active} />
                               {!isNarrow ? <span className="truncate">{item.label}</span> : null}
                             </span>
-
-                            {!isNarrow && badgeDot === "ember" ? (
-                              <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums text-accent-ink">
-                                {pendingApprovals}
-                                <span className="size-1.5 rounded-full bg-accent" />
-                              </span>
-                            ) : isNarrow && badgeDot === "ember" ? (
-                              <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />
-                            ) : null}
                           </a>
                         </RailTooltip>
                       );

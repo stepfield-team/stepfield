@@ -14,7 +14,6 @@ import Plug from "reicon-react/icons/Plug";
 import Pulse from "reicon-react/icons/Pulse";
 import Search from "reicon-react/icons/Search";
 import Settings from "reicon-react/icons/Settings";
-import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import Warning from "reicon-react/icons/Warning";
 import { api } from "~/lib/api";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
@@ -64,12 +63,6 @@ const WORKSPACE_PAGES: ReadonlyArray<{
     label: "Connections",
     keywords: "integrations providers github vercel cloudflare",
     icon: Plug,
-  },
-  {
-    section: "approvals",
-    label: "Approvals",
-    keywords: "queue rollbacks mutations",
-    icon: ShieldCheck,
   },
   {
     section: "mcp",

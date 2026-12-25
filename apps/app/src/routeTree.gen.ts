@@ -10,7 +10,6 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as ApprovalsRouteImport } from './routes/approvals'
 import { Route as AuditRouteImport } from './routes/audit'
 import { Route as BoardRouteImport } from './routes/board'
 import { Route as ConnectionsRouteImport } from './routes/connections'
@@ -36,11 +35,6 @@ import { Route as OauthSelectOrgRouteImport } from './routes/oauth.select-org'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApprovalsRoute = ApprovalsRouteImport.update({
-  id: '/approvals',
-  path: '/approvals',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuditRoute = AuditRouteImport.update({
@@ -151,7 +145,6 @@ const OauthSelectOrgRoute = OauthSelectOrgRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/approvals': typeof ApprovalsRoute
   '/audit': typeof AuditRoute
   '/board': typeof BoardRoute
   '/connections': typeof ConnectionsRoute
@@ -176,7 +169,6 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/approvals': typeof ApprovalsRoute
   '/audit': typeof AuditRoute
   '/board': typeof BoardRoute
   '/connections': typeof ConnectionsRoute
@@ -202,7 +194,6 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/approvals': typeof ApprovalsRoute
   '/audit': typeof AuditRoute
   '/board': typeof BoardRoute
   '/connections': typeof ConnectionsRoute
@@ -229,7 +220,6 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/approvals'
     | '/audit'
     | '/board'
     | '/connections'
@@ -254,7 +244,6 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/approvals'
     | '/audit'
     | '/board'
     | '/connections'
@@ -279,7 +268,6 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
-    | '/approvals'
     | '/audit'
     | '/board'
     | '/connections'
@@ -305,7 +293,6 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  ApprovalsRoute: typeof ApprovalsRoute
   AuditRoute: typeof AuditRoute
   BoardRoute: typeof BoardRoute
   ConnectionsRoute: typeof ConnectionsRoute
@@ -336,13 +323,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/approvals': {
-      id: '/approvals'
-      path: '/approvals'
-      fullPath: '/approvals'
-      preLoaderRoute: typeof ApprovalsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/audit': {
@@ -497,7 +477,6 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  ApprovalsRoute: ApprovalsRoute,
   AuditRoute: AuditRoute,
   BoardRoute: BoardRoute,
   ConnectionsRoute: ConnectionsRoute,

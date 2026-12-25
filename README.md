@@ -10,7 +10,7 @@
 
 **Follow the release.**
 
-An AI-first operating layer for live production across Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub, databases, background jobs, and observability—governed over Remote MCP for Claude Code, Codex, and Cursor.
+A strictly read-only production intelligence, live topology, and unified analytics control plane across Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub, databases, background jobs, and observability—plus read-only Remote MCP for Claude Code, Codex, and Cursor.
 
 [![Website](https://img.shields.io/badge/site-stepfield.dev-0a0a09?style=flat-square&labelColor=1d1d1b)](https://stepfield.dev)
 [![Console](https://img.shields.io/badge/console-console.stepfield.dev-0a0a09?style=flat-square&labelColor=1d1d1b)](https://console.stepfield.dev)
@@ -34,12 +34,12 @@ An AI-first operating layer for live production across Vercel, Render, Railway, 
 
 Modern apps rarely live in one PaaS. Teams ship frontends on **Vercel**, APIs on **Render** or **Railway**, Postgres on **Supabase** or **Neon**, Redis on **Upstash**, background jobs on **Inngest** or **Trigger.dev**, DNS on **Cloudflare**, and errors on **Sentry**.
 
-Stepfield sits directly above the providers you already run—no migration required:
+Stepfield sits directly above the providers you already run—**100% read-only, zero migration, zero write permissions, and zero environment-variable reads**:
 
-- **Monitor safely or Deploy from GitHub:** Choose a read-only **Monitor** profile for telemetry, release diffs, env-key parity, and logs, or opt into **Deploy** scopes per provider for rollbacks and planned one-click full-stack provisioning.
-- **Unified production topology:** Map frontends, APIs, databases, caches, queues, DNS zones, and repositories on one live board tied to exact commit SHAs.
-- **Human-gated Remote MCP:** Connect **Claude Code**, **OpenAI Codex**, and **Cursor** over OAuth 2.1 + CIMD to `https://api.stepfield.dev/mcp`. Agents inspect live telemetry and propose dry-run fixes; production mutations wait in your **Approval Queue**.
-- **Append-only audit trail:** Every control-plane and auth event writes to PostgreSQL trigger-guarded `audit.audit_events` rows (`BEFORE UPDATE / DELETE / TRUNCATE` blocked at the database layer).
+- **Live Infra Board:** Sync already-deployed apps, APIs, databases, caches, queues, and DNS zones from your connected accounts and map them visually per project with live SSE log streaming.
+- **Unified & project-wise analytics + AI insights:** Combine deployments, PostHog/GA4 traffic, Sentry errors, Better Stack uptime, Resend delivery, and provider spend across all active projects—or isolate them to a single project.
+- **Read-only Remote MCP:** Connect **Claude Code**, **OpenAI Codex**, and **Cursor** over OAuth 2.1 + CIMD to `https://api.stepfield.dev/mcp`. Exposes strictly 6 read-only analytical tools with zero write endpoints and zero raw provider keys.
+- **Append-only audit trail:** Every sync, board mapping change, and MCP query writes to PostgreSQL trigger-guarded `audit.audit_events` rows (`BEFORE UPDATE / DELETE / TRUNCATE` blocked at the database layer).
 
 ---
 
@@ -49,17 +49,17 @@ Stepfield sits directly above the providers you already run—no migration requi
   <tr>
     <td width="50%">
       <img src="./docs/assets/platform.png" alt="Stepfield Platform overview" />
-      <p align="center"><sub><strong>Platform</strong> — Four connected surfaces sharing one release graph.</sub></p>
+      <p align="center"><sub><strong>Platform</strong> — Live topology, redacted logs, unified analytics, and read-only MCP.</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/assets/integrations.png" alt="Stepfield Integrations directory" />
-      <p align="center"><sub><strong>Integrations</strong> — 17 provider connectors with Monitor / Deploy scopes.</sub></p>
+      <p align="center"><sub><strong>Integrations</strong> — 17 strictly read-only connectors with minimal scopes.</sub></p>
     </td>
   </tr>
   <tr>
     <td colspan="2">
-      <img src="./docs/assets/mcp.png" alt="Stepfield Remote MCP control layer" />
-      <p align="center"><sub><strong>Remote MCP</strong> — Policy-scoped tool access for Claude Code, Codex, and Cursor.</sub></p>
+      <img src="./docs/assets/mcp.png" alt="Stepfield Remote MCP layer" />
+      <p align="center"><sub><strong>Remote MCP</strong> — Strictly read-only analytical tools for Claude Code, Codex, and Cursor.</sub></p>
     </td>
   </tr>
 </table>
@@ -68,21 +68,21 @@ Stepfield sits directly above the providers you already run—no migration requi
 
 ## Integrations
 
-Stepfield ships **17 live connectors** with a unified OAuth 2.0 / PKCE / GitHub App engine and AES-256-GCM encrypted token vault.
+Stepfield ships **17 strictly read-only connectors** with a unified OAuth 2.0 / PKCE / GitHub App engine and AES-256-GCM encrypted token vault.
 
-| Category | Providers | Auth | Notes |
+| Category | Providers | Auth | Minimal Read-Only Scopes |
 |---|---|---|---|
-| **Source control** | GitHub | GitHub App / Fine-grained PAT | Required to create projects; auto-detects stack from repo tree + `package.json` |
-| **Hosting** | Vercel, Railway, Netlify | OAuth 2.0 / Token | Vercel connection also covers Web Analytics |
-| **Hosting (token)** | Render, Fly.io | API Key / Macaroon Token | Zero server env vars required |
-| **DNS** | Cloudflare DNS | OAuth 2.0 + PKCE / DNS Token | Strictly DNS-only (`zone.read`, `dns.read`, `dns.write`) — never Workers, R2, or Billing |
-| **Databases & cache** | Supabase, Neon, Upstash | OAuth 2.1 / API Key / Basic Auth | Upstash uses HTTP Basic Auth (`email` + Developer API key) |
-| **Background jobs** | Inngest, Trigger.dev | API Key / Signing Key / PAT | Correlates run failures to active deployments |
-| **Observability** | Sentry, Better Stack | OAuth 2.0 + PKCE / Team Token | Sentry supports EU/self-hosted region hosts |
-| **Analytics** | PostHog, Google Analytics | OAuth 2.0 + PKCE | GA4 uses `analytics.readonly` with offline refresh tokens |
-| **Email** | Resend | OAuth 2.1 + PKCE / API Key | Domain delivery health & transactional email templates |
+| **Source control** | GitHub | GitHub App / Fine-grained PAT | `Metadata: Read-only`, `Deployments: Read-only`, `Actions: Read-only` (no `Contents` access) |
+| **Hosting** | Vercel, Railway, Netlify | OAuth 2.0 / Token | Projects, deployments, and logs read-only (no env-var reads) |
+| **Hosting (token)** | Render, Fly.io | Read-Only API Key / Token | Custom read-only Render key / `fly tokens org --read-only` |
+| **DNS** | Cloudflare DNS | OAuth 2.0 + PKCE / DNS Token | Strictly `zone.read` + `dns.read` — never DNS writes, Workers, R2, or Billing |
+| **Databases & cache** | Supabase, Neon, Upstash | OAuth 2.1 / API Key / Basic Auth | Project/database metadata, metrics & spend read-only |
+| **Background jobs** | Inngest, Trigger.dev | Read-Only API Key / PAT | Correlates run failures to active deployments |
+| **Observability** | Sentry, Better Stack | OAuth 2.0 + PKCE / Team Token | `org:read`, `project:read`, `event:read` / Uptime & incidents read |
+| **Analytics** | PostHog, Google Analytics | OAuth 2.0 + PKCE | Read-only query scopes & GA4 `analytics.readonly` |
+| **Email** | Resend | OAuth 2.1 + PKCE / API Key | Read-only domain & email delivery health (`GET` only) |
 
-> Full registration steps, exact redirect URIs, checkboxes, and required permissions for every provider live in [`docs/integrations-setup-guide.md`](./docs/integrations-setup-guide.md).
+> Full registration steps, exact redirect URIs, checkboxes, and minimal permissions for every provider live in [`docs/integrations-setup-guide.md`](./docs/integrations-setup-guide.md).
 
 ---
 
@@ -96,8 +96,8 @@ flowchart LR
 
   subgraph API["apps/api (Hono v5)"]
     Auth["Better Auth 1.7<br/>auth.stepfield.dev"]
-    CP["Control Plane API<br/>/api/v1/*"]
-    MCP["Remote MCP Server<br/>/mcp (OAuth 2.1 + CIMD)"]
+    CP["Read-Only Control Plane<br/>/api/v1/*"]
+    MCP["Read-Only Remote MCP<br/>/mcp (OAuth 2.1 + CIMD)"]
     OAuth["Provider OAuth &<br/>Refresh Engine"]
   end
 
@@ -106,7 +106,7 @@ flowchart LR
     Redis[("Redis<br/>Sessions · Rate Limits ·<br/>Revocation Epochs · OAuth State")]
   end
 
-  Providers["17 Cloud Providers<br/>(AES-256-GCM Vault)"]
+  Providers["17 Cloud Providers<br/>(Read-Only · AES-256-GCM Vault)"]
 
   Console -->|HTTPS + Cookies| Auth
   Console -->|HTTPS + Org Context| CP
@@ -118,7 +118,7 @@ flowchart LR
   MCP --> PG
   MCP --> Redis
   CP --> OAuth
-  OAuth --> Providers
+  OAuth -->|Read-Only GET/GraphQL| Providers
 ```
 
 ### Monorepo Layout
@@ -126,15 +126,15 @@ flowchart LR
 | Path | Package | Description |
 |---|---|---|
 | `apps/web` | `web` | Public marketing, integrations, MCP, pricing, changelog, and contact site (`stepfield.dev`). Strictly zero auth, DB, or API routes. |
-| `apps/app` | `@stepfield/app` | Product console (`console.stepfield.dev`) built with TanStack Start, Vite 8, Nitro, and Dark / Light / System themes. |
-| `apps/api` | `@stepfield/api` | Hono v5 control plane (`api.stepfield.dev`), Better Auth issuer (`auth.stepfield.dev`), Inngest v4 jobs, Resend email templates, and Remote MCP server. |
-| `packages/ui` | `@stepfield/ui` | Shared Radix UI + CVA primitives and design tokens (`tokens.css`). |
+| `apps/app` | `@stepfield/app` | Strictly read-only product console (`console.stepfield.dev`) built with TanStack Start, Vite 8, Nitro, and Dark / Light / System themes. |
+| `apps/api` | `@stepfield/api` | Hono v5 control plane (`api.stepfield.dev`), Better Auth issuer (`auth.stepfield.dev`), Inngest v4 sync jobs, Resend email templates, and Read-Only Remote MCP server. |
+| `packages/ui` | `@stepfield/ui` | Shared Radix UI + CVA primitives, ReactBits SwipeToast, and design tokens (`tokens.css`). |
 | `packages/icons` | `@stepfield/icons` | Shared rounded icon components. |
 | `packages/db` | `@stepfield/db` | Drizzle ORM (`pg`) client, single-identity `./operators`, and `auth` / `public` / `audit` schemas. |
-| `packages/auth` | `@stepfield/auth` | Better Auth `1.7.31` config with org RBAC, passkeys, 2FA, org API keys, Remote MCP OAuth 2.1 + CIMD, and Redis revocation epochs. |
+| `packages/auth` | `@stepfield/auth` | Better Auth `1.7.31` config with org RBAC, passkeys, 2FA, org API keys, Read-Only Remote MCP OAuth 2.1 + CIMD, and Redis revocation epochs. |
 | `packages/crypto` | `@stepfield/crypto` | AES-256-GCM envelope encryption, AAD binding, KEK rotation ring, and secret redaction. |
-| `packages/contracts` | `@stepfield/contracts` | Shared Zod v4 schemas and billing entitlements across API, Console, and MCP. |
-| `packages/connectors` | `@stepfield/connectors` | All 17 provider adapters, `ConnectManifest` registry, zero-clone GitHub stack detection, and OAuth 2.0 / PKCE / GitHub App engine. |
+| `packages/contracts` | `@stepfield/contracts` | Shared Zod v4 schemas (`./board`, analytics, billing, operations, governance) across API, Console, and MCP. |
+| `packages/connectors` | `@stepfield/connectors` | All 17 strictly read-only provider adapters, `ConnectManifest` registry, and OAuth 2.0 / PKCE / GitHub App engine. |
 
 ---
 
@@ -179,7 +179,7 @@ pnpm dev:web          # Run apps/web only
 pnpm dev:app          # Run apps/app only
 pnpm dev:api          # Run apps/api only
 pnpm typecheck        # Typecheck all 10 workspace packages
-pnpm test             # Run unit tests (auth, crypto, connectors, email templates)
+pnpm test             # Run unit tests (auth, crypto, connectors, migrations, email)
 pnpm build            # Build all apps via Turborepo
 pnpm dev:infra:down   # Stop local Docker containers
 ```
@@ -190,6 +190,7 @@ pnpm dev:infra:down   # Stop local Docker containers
 
 ## Security
 
+- **Strictly read-only:** Zero write endpoints, zero environment-variable reads, zero GitHub `Contents` access, and zero destructive MCP tools.
 - **Envelope-encrypted vault:** Every provider credential (tokens, refresh tokens, GitHub App installation IDs, webhook secrets) is encrypted with a per-row data key wrapped by `STEPFIELD_KEK_BASE64` using AES-256-GCM bound to `{organizationId, provider, externalAccountId}` AAD.
 - **No raw secrets in clients:** Credentials stay strictly on `apps/api` and are never returned to browsers or MCP coding agents.
 - **Instant MCP revocation:** Per-user, per-membership, and per-organization Redis revocation epochs invalidate short-lived OAuth 2.1 JWTs immediately on member removal or role downgrade.
@@ -203,7 +204,7 @@ pnpm dev:infra:down   # Stop local Docker containers
 - [`PRODUCT.md`](./PRODUCT.md) — Product positioning, capabilities, and principles
 - [`DESIGN.md`](./DESIGN.md) — Visual tokens, layout rhythm, and console density rules
 - [`AGENTS.md`](./AGENTS.md) — Monorepo engineering conventions and hard boundaries
-- [`docs/integrations-setup-guide.md`](./docs/integrations-setup-guide.md) — Step-by-step setup for all 17 providers and login OAuth apps
+- [`docs/integrations-setup-guide.md`](./docs/integrations-setup-guide.md) — Step-by-step minimal read-only setup for all 17 providers and login OAuth apps
 - Brand kit assets live in [`public/brand/`](./public/brand/) (`node scripts/generate-brand-assets.mjs` regenerates all PNGs, ICOs, Apple touch icons, and SVGs)
 
 ---

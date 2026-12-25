@@ -21,8 +21,6 @@ export const DeploymentSeriesPointSchema = z.object({
   ready: z.number().int(),
   error: z.number().int(),
   building: z.number().int(),
-  stepfield: z.number().int(),
-  github: z.number().int(),
 });
 export type DeploymentSeriesPoint = z.infer<typeof DeploymentSeriesPointSchema>;
 
@@ -68,7 +66,6 @@ export const ProjectAnalyticsRowSchema = z.object({
   totalServices: z.number().int(),
   onlineServices: z.number().int(),
   deploymentsCount: z.number().int(),
-  stepfieldDeploysCount: z.number().int(),
   deploySuccessRate: z.number().nullable(),
   latestDeploymentStatus: z.string().nullable(),
   latestDeploymentAt: z.string().nullable(),
@@ -89,14 +86,11 @@ export const AnalyticsSummarySchema = z.object({
   kpis: z.object({
     totalProjects: z.number().int(),
     totalDeployments: z.number().int(),
-    stepfieldDeployments: z.number().int(),
-    githubDeployments: z.number().int(),
     deploySuccessRate: z.number().nullable(),
     avgBuildSeconds: z.number().nullable(),
     onlineServices: z.number().int(),
     totalServices: z.number().int(),
     openIncidents: z.number().int(),
-    pendingApprovals: z.number().int(),
     pageviews: z.number().nullable(),
     uniqueVisitors: z.number().nullable(),
     errorEvents: z.number().nullable(),

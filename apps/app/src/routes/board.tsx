@@ -54,7 +54,7 @@ export function BoardPage() {
             Infra Board
           </h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Design, wire, and one-click deploy services across your connected cloud accounts.
+            Map live production services, databases, domains, and telemetry across your connected read-only cloud accounts.
           </p>
         </div>
         <ProjectFilter
@@ -71,7 +71,7 @@ export function BoardPage() {
       ) : !activeProject || !boardQuery.data || !orgId ? (
         <EmptyState
           title="Create a project to open its Infra Board"
-          description="Each project has an interactive visual canvas where you can deploy and wire services across Vercel, Render, Railway, Neon, Supabase, Upstash, and Cloudflare DNS."
+          description="Each project has a live visual map where you link deployed services from Vercel, Render, Railway, Neon, Supabase, Upstash, Cloudflare DNS, Sentry, and PostHog."
           action={
             <Button asChild variant="primary" size="sm">
               <WorkspaceLink
@@ -87,10 +87,6 @@ export function BoardPage() {
           orgId={orgId}
           orgSlug={activeSlug}
           projectId={activeProject.id}
-          projectSlug={activeProject.slug}
-          projectName={activeProject.name}
-          repoFullName={activeProject.repoFullName}
-          defaultBranch={activeProject.defaultBranch ?? "main"}
           board={boardQuery.data}
           projectDeployments={depsQuery.data?.items ?? []}
           addDialogOpen={addOpen}

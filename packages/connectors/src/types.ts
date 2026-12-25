@@ -17,23 +17,10 @@ export interface ConnectorCredentials {
 }
 
 export interface ConnectorCapabilities {
-  canProvision: boolean;
-  canDeploy: boolean;
-  canSyncEnv: boolean;
-  canReadEnv?: boolean;
-  canDestroy?: boolean;
-  canRollback: boolean;
   canFetchAnalytics: boolean;
   canFetchSpend: boolean;
-}
-
-export interface ConnectorEnvVar {
-  key: string;
-  value: string | null;
-  isSecret: boolean;
-  externalEnvId?: string | null;
-  targets?: string[];
-  readOnly?: boolean;
+  canTailLogs?: boolean;
+  canCheckDeployStatus?: boolean;
 }
 
 export interface ConnectorVerifyResult {
@@ -86,92 +73,6 @@ export interface ConnectorLogEntry {
   message: string;
 }
 
-export interface ConnectorDryRunResult {
-  ok: boolean;
-  action: string;
-  summary: string;
-  diff: Record<string, unknown>;
-  warnings: string[];
-}
-
-export interface ConnectorExecuteResult {
-  ok: boolean;
-  summary: string;
-  externalActionId?: string;
-  metadata?: Record<string, unknown>;
-}
-
-export interface SourceRepositoryAuth {
-  provider: "github";
-  token: string;
-}
-
-export interface ProvisionResourceInput {
-  name: string;
-  kind: SyncedService["kind"];
-  region?: string | null;
-  repoFullName?: string | null;
-  branch?: string | null;
-  rootDirectory?: string | null;
-  installCommand?: string | null;
-  buildCommand?: string | null;
-  startCommand?: string | null;
-  outputDirectory?: string | null;
-  framework?: string | null;
-  dockerImage?: string | null;
-  envVars?: Record<string, string>;
-  sourceAuth?: SourceRepositoryAuth;
-  dnsRecord?: {
-    zoneId?: string;
-    domain?: string;
-    type: "CNAME" | "A" | "TXT";
-    name: string;
-    content: string;
-    proxied?: boolean;
-  };
-  extra?: Record<string, unknown>;
-}
-
-export interface ProvisionResourceResult {
-  ok: boolean;
-  externalId?: string;
-  name?: string;
-  url?: string | null;
-  region?: string | null;
-  /** Server-side-only outputs (e.g. DATABASE_URL, REDIS_URL, PUBLIC_URL). Never echoed to browsers. */
-  outputs?: Record<string, string>;
-  deployment?: SyncedDeployment;
-  metadata?: Record<string, unknown>;
-  message?: string;
-}
-
-export interface DeployServiceInput {
-  externalId: string;
-  name: string;
-  repoFullName?: string | null;
-  branch?: string | null;
-  rootDirectory?: string | null;
-  installCommand?: string | null;
-  buildCommand?: string | null;
-  startCommand?: string | null;
-  outputDirectory?: string | null;
-  framework?: string | null;
-  environment?: string;
-  envVars?: Record<string, string>;
-  sourceAuth?: SourceRepositoryAuth;
-  metadata?: Record<string, unknown>;
-}
-
-export interface DeployServiceResult {
-  ok: boolean;
-  externalDeploymentId?: string;
-  status?: SyncedDeployment["status"];
-  url?: string | null;
-  commitSha?: string | null;
-  summary: string;
-  metadata?: Record<string, unknown>;
-}
-
 export interface ConnectorAnalyticsSample {
   serviceExternalId?: string | null;
   category: "traffic" | "errors" | "uptime" | "email" | "database" | "cache" | "jobs";
@@ -189,6 +90,11 @@ export interface ConnectorSpendSample {
   breakdown: Record<string, unknown>;
 }
 
+/**
+ * Strictly read-only production intelligence connector contract.
+ * Stepfield never provisions, deploys, modifies env vars, rolls back, or destroys
+ * external cloud resources.
+ */
 export interface ProviderConnector {
   readonly provider: ProviderId;
   readonly fetchImpl?: typeof fetch;
@@ -212,47 +118,7 @@ export interface ProviderConnector {
     url?: string | null;
     rawStatus?: string | null;
   } | null>;
-  dryRun(
-    creds: ConnectorCredentials,
-    action: string,
-    payload: Record<string, unknown>,
-  ): Promise<ConnectorDryRunResult>;
-  execute(
-    creds: ConnectorCredentials,
-    action: string,
-    payload: Record<string, unknown>,
-  ): Promise<ConnectorExecuteResult>;
   verifyWebhook(rawBody: string, signatureHeader: string | undefined, secret: string): boolean;
-  provision?(
-    creds: ConnectorCredentials,
-    input: ProvisionResourceInput,
-  ): Promise<ProvisionResourceResult>;
-  deploy?(
-    creds: ConnectorCredentials,
-    input: DeployServiceInput,
-  ): Promise<DeployServiceResult>;
-  syncEnvVars?(
-    creds: ConnectorCredentials,
-    externalId: string,
-    vars: Record<string, string>,
-    metadata?: Record<string, unknown>,
-  ): Promise<{ ok: boolean; syncedCount: number; message?: string }>;
-  listEnvVars?(
-    creds: ConnectorCredentials,
-    externalId: string,
-    metadata?: Record<string, unknown>,
-  ): Promise<{ ok: boolean; items: ConnectorEnvVar[]; message?: string }>;
-  deleteEnvVar?(
-    creds: ConnectorCredentials,
-    externalId: string,
-    key: string,
-    metadata?: Record<string, unknown>,
-  ): Promise<{ ok: boolean; message?: string }>;
-  destroy?(
-    creds: ConnectorCredentials,
-    externalId: string,
-    metadata?: Record<string, unknown>,
-  ): Promise<{ ok: boolean; summary: string }>;
   fetchAnalytics?(
     creds: ConnectorCredentials,
     options: { resourceIds?: string[]; since: Date; until: Date },

@@ -116,8 +116,6 @@ export const ServiceSchema = z.object({
   url: z.string().nullable(),
   region: z.string().nullable(),
   status: ServiceStatusSchema,
-  provisionState: z.enum(["linked", "draft", "provisioning", "live", "failed"]).optional(),
-  managedByStepfield: z.boolean().optional(),
   positionX: z.number().nullable().optional(),
   positionY: z.number().nullable().optional(),
   config: z.record(z.string(), z.unknown()).optional(),
@@ -127,7 +125,6 @@ export const ServiceSchema = z.object({
 export type Service = z.infer<typeof ServiceSchema>;
 
 export const DeploymentOriginSchema = z.enum([
-  "stepfield",
   "github_repo",
   "provider_sync",
   "legacy_unscoped",
@@ -148,7 +145,6 @@ export const DeploymentSchema = z.object({
   organizationId: z.string(),
   projectId: z.string().nullable(),
   serviceId: z.string().nullable(),
-  stackDeployRunId: z.string().nullable().optional(),
   provider: ProviderIdSchema,
   externalDeploymentId: z.string(),
   origin: DeploymentOriginSchema.optional(),
@@ -240,12 +236,10 @@ export const OverviewSummarySchema = z.object({
     connections: z.number().int(),
     services: z.number().int(),
     openIncidents: z.number().int(),
-    pendingApprovals: z.number().int(),
     deployments24h: z.number().int(),
   }),
   recentDeployments: z.array(DeploymentSchema),
   openIncidents: z.array(IncidentSchema),
-  pendingApprovalsCount: z.number().int(),
 });
 export type OverviewSummary = z.infer<typeof OverviewSummarySchema>;
 
@@ -266,13 +260,9 @@ export const StreamEventSchema = z.object({
     "heartbeat",
     "deployment.updated",
     "incident.updated",
-    "approval.created",
-    "approval.decided",
     "connection.synced",
     "connection.updated",
     "audit.recorded",
-    "stack.run.updated",
-    "stack.step.updated",
     "topology.updated",
     "analytics.synced",
   ]),

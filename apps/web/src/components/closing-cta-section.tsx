@@ -29,16 +29,16 @@ export function ClosingCtaSection() {
             >
               <BurnHeading
                 segments={[
-                  { text: "Let AI watch production.", breakAfter: "" },
-                  { text: "Keep final control." },
+                  { text: "See all of production.", breakAfter: "" },
+                  { text: "Grant zero write access." },
                 ]}
               />
             </h2>
 
             <Reveal delay={0.06}>
               <p className="mt-5 max-w-125 text-[17px] leading-relaxed text-pretty text-foreground/75 sm:text-xl/normal">
-                Connect your existing providers with zero migration. Start watching your
-                stack and governing MCP agents in minutes.
+                Connect your existing providers read-only with zero migration. Map live
+                infrastructure, unify analytics, and plug in your coding agents in minutes.
               </p>
             </Reveal>
 

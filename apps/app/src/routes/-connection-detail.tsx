@@ -60,10 +60,6 @@ function authMethodLabel(method: ConnectionSummary["authMethod"]): string {
   return "API Token";
 }
 
-function inferProfile(scopes: readonly string[]): "Deploy" | "Monitor" {
-  return scopes.includes("profile:deploy") ? "Deploy" : "Monitor";
-}
-
 function ConnectionsTabStrip({
   orgSlug,
   active,
@@ -478,11 +474,9 @@ export function ConnectionDetailPage({
               <div className="flex items-center justify-between gap-4 px-4 py-3">
                 <dt className="inline-flex items-center gap-2.5 text-muted-foreground">
                   <ShieldCheck size={15} weight="Outline" aria-hidden />
-                  <span>Permission profile</span>
+                  <span>Access level</span>
                 </dt>
-                <dd className="text-right font-medium text-foreground">
-                  {inferProfile(activeConn.scopes)}
-                </dd>
+                <dd className="text-right font-medium text-status-ok">Read-only</dd>
               </div>
 
               <div className="flex items-center justify-between gap-4 px-4 py-3">
@@ -791,12 +785,10 @@ export function ConnectionDetailPage({
               <div className="flex items-center justify-between gap-4 px-4 py-3">
                 <dt className="inline-flex items-center gap-2.5 text-muted-foreground">
                   <ShieldCheck size={15} weight="Outline" aria-hidden />
-                  <span>Permission profiles</span>
+                  <span>Access level</span>
                 </dt>
-                <dd className="text-right font-medium text-foreground">
-                  {manifest.supportsDeployProfile
-                    ? "Monitor (default) · Deploy (approval-gated)"
-                    : "Monitor (read-only)"}
+                <dd className="text-right font-medium text-status-ok">
+                  Read-only (zero write scopes)
                 </dd>
               </div>
 

@@ -1,10 +1,7 @@
-import { randomBytes } from "node:crypto";
 import { basicAuthHeaders, bearerHeaders, providerFetch, safeIsoDate } from "../http";
 import type {
   ConnectorAnalyticsSample,
   ConnectorCredentials,
-  ConnectorDryRunResult,
-  ConnectorExecuteResult,
   ConnectorSpendSample,
   ConnectorVerifyResult,
   ProviderConnector,
@@ -18,27 +15,6 @@ const UPSTASH_API = "https://api.upstash.com/v2";
 const INNGEST_API = "https://api.inngest.com/v2";
 const TRIGGER_API = "https://api.trigger.dev/api/v1";
 
-function dryRunStub(
-  providerName: string,
-  action: string,
-  payload: Record<string, unknown>,
-): ConnectorDryRunResult {
-  return {
-    ok: true,
-    action,
-    summary: `Dry-run validated for ${providerName} action "${action}".`,
-    diff: payload,
-    warnings: [`Human approval required before modifying ${providerName} state.`],
-  };
-}
-
-function executeStub(providerName: string, action: string): ConnectorExecuteResult {
-  return {
-    ok: false,
-    summary: `Automated "${action}" execution on ${providerName} is pending rollout.`,
-  };
-}
-
 export function createSupabaseConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
@@ -46,11 +22,6 @@ export function createSupabaseConnector(
     provider: "supabase",
     fetchImpl,
     capabilities: {
-      canProvision: true,
-      canDeploy: false,
-      canSyncEnv: false,
-      canDestroy: true,
-      canRollback: false,
       canFetchAnalytics: false,
       canFetchSpend: false,
     },
@@ -136,118 +107,6 @@ export function createSupabaseConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Supabase", action, payload);
-    },
-    async provision(creds, input) {
-      let orgId = typeof input.extra?.organizationId === "string" ? input.extra.organizationId : "";
-      if (!orgId) {
-        const orgRes = await providerFetch(fetchImpl, `${SUPABASE_API}/organizations`, {
-          headers: bearerHeaders(creds.token),
-        });
-        if (!orgRes.ok) {
-          return {
-            ok: false,
-            message: `Supabase organization lookup failed (${orgRes.status}).`,
-          };
-        }
-        const orgs = (await orgRes.json()) as Array<{ id?: string }>;
-        orgId = orgs[0]?.id ?? "";
-      }
-      if (!orgId) {
-        return {
-          ok: false,
-          message: "No Supabase organization found for this token.",
-        };
-      }
-
-      const dbPass = randomBytes(18).toString("base64url");
-      const region = input.region || "us-east-1";
-      const res = await providerFetch(fetchImpl, `${SUPABASE_API}/projects`, {
-        method: "POST",
-        headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          name: input.name,
-          organization_id: orgId,
-          region,
-          db_pass: dbPass,
-          plan: "free",
-        }),
-      });
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        return {
-          ok: false,
-          message: `Supabase project creation failed (${res.status}): ${text.slice(0, 200)}`,
-        };
-      }
-      const proj = (await res.json()) as { id: string; name: string; region?: string };
-      const supabaseUrl = `https://${proj.id}.supabase.co`;
-      const dbUrl = `postgresql://postgres:${encodeURIComponent(dbPass)}@db.${proj.id}.supabase.co:5432/postgres`;
-
-      const outputs: Record<string, string> = {
-        DATABASE_URL: dbUrl,
-        DIRECT_URL: dbUrl,
-        SUPABASE_URL: supabaseUrl,
-        NEXT_PUBLIC_SUPABASE_URL: supabaseUrl,
-      };
-
-      // Best-effort fetch of project API keys if immediately available
-      try {
-        const keysRes = await providerFetch(
-          fetchImpl,
-          `${SUPABASE_API}/projects/${encodeURIComponent(proj.id)}/api-keys`,
-          { headers: bearerHeaders(creds.token) },
-        );
-        if (keysRes.ok) {
-          const keys = (await keysRes.json()) as Array<{ name?: string; api_key?: string }>;
-          const anon = keys.find((k) => k.name === "anon")?.api_key;
-          const serviceRole = keys.find((k) => k.name === "service_role")?.api_key;
-          if (anon) {
-            outputs.SUPABASE_ANON_KEY = anon;
-            outputs.NEXT_PUBLIC_SUPABASE_ANON_KEY = anon;
-          }
-          if (serviceRole) outputs.SUPABASE_SERVICE_ROLE_KEY = serviceRole;
-        }
-      } catch {
-        // Keys can still be fetched once Supabase finishes booting
-      }
-
-      return {
-        ok: true,
-        externalId: proj.id,
-        name: proj.name,
-        url: `https://supabase.com/dashboard/project/${proj.id}`,
-        region: proj.region ?? region,
-        outputs,
-        metadata: { organizationId: orgId, supabaseUrl },
-      };
-    },
-
-    async execute(_creds, action) {
-      return executeStub("Supabase", action);
-    },
-    async destroy(creds, externalId) {
-      if (!externalId || externalId.startsWith("draft:")) {
-        return { ok: true, summary: "Removed draft Supabase database." };
-      }
-      const res = await providerFetch(
-        fetchImpl,
-        `${SUPABASE_API}/projects/${encodeURIComponent(externalId)}`,
-        {
-          method: "DELETE",
-          headers: bearerHeaders(creds.token),
-        },
-      );
-      if (!res.ok && res.status !== 404) {
-        const text = await res.text().catch(() => "");
-        return {
-          ok: false,
-          summary: `Supabase project deletion failed (${res.status}): ${text.slice(0, 180)}`,
-        };
-      }
-      return { ok: true, summary: `Deleted Supabase project ${externalId}.` };
-    },
     verifyWebhook() {
       return false;
     },
@@ -268,11 +127,6 @@ export function createNeonConnector(
     provider: "neon",
     fetchImpl,
     capabilities: {
-      canProvision: true,
-      canDeploy: false,
-      canSyncEnv: false,
-      canDestroy: true,
-      canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: true,
     },
@@ -351,58 +205,6 @@ export function createNeonConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Neon", action, payload);
-    },
-    async provision(creds, input) {
-      const regionId = input.region || "aws-us-east-2";
-      const body: Record<string, unknown> = {
-        project: {
-          name: input.name,
-          region_id: regionId,
-          pg_version: 16,
-        },
-      };
-      const res = await providerFetch(fetchImpl, neonUrl("/projects", creds), {
-        method: "POST",
-        headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        return {
-          ok: false,
-          message: `Neon database creation failed (${res.status}): ${text.slice(0, 200)}`,
-        };
-      }
-      const data = (await res.json()) as {
-        project?: { id: string; name: string; region_id?: string; pg_version?: number };
-        connection_uris?: Array<{ connection_uri?: string }>;
-        branch?: { id?: string; name?: string };
-      };
-      const proj = data.project;
-      if (!proj?.id) {
-        return { ok: false, message: "Neon API returned an unexpected project payload." };
-      }
-      const uri = data.connection_uris?.[0]?.connection_uri;
-      const outputs: Record<string, string> = {};
-      if (uri) {
-        outputs.DATABASE_URL = uri;
-        outputs.DIRECT_URL = uri;
-      }
-      return {
-        ok: true,
-        externalId: proj.id,
-        name: proj.name,
-        url: `https://console.neon.tech/app/projects/${proj.id}`,
-        region: proj.region_id ?? regionId,
-        outputs,
-        metadata: {
-          pgVersion: proj.pg_version ?? 16,
-          branch: data.branch?.name ?? "main",
-        },
-      };
-    },
 
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       const params = new URLSearchParams({
@@ -464,7 +266,6 @@ export function createNeonConnector(
         (sum, s) => sum + (s.metrics.computeSeconds ?? 0) / 3600,
         0,
       );
-      // Estimate Neon compute rate ($0.16 / CU-hr) only when real consumption is reported
       const cents = Math.round(computeHours * 16);
       return [
         {
@@ -478,30 +279,6 @@ export function createNeonConnector(
       ];
     },
 
-    async execute(_creds, action) {
-      return executeStub("Neon", action);
-    },
-    async destroy(creds, externalId) {
-      if (!externalId || externalId.startsWith("draft:")) {
-        return { ok: true, summary: "Removed draft Neon database." };
-      }
-      const res = await providerFetch(
-        fetchImpl,
-        neonUrl(`/projects/${encodeURIComponent(externalId)}`, creds),
-        {
-          method: "DELETE",
-          headers: bearerHeaders(creds.token),
-        },
-      );
-      if (!res.ok && res.status !== 404) {
-        const text = await res.text().catch(() => "");
-        return {
-          ok: false,
-          summary: `Neon project deletion failed (${res.status}): ${text.slice(0, 180)}`,
-        };
-      }
-      return { ok: true, summary: `Deleted Neon Postgres project ${externalId}.` };
-    },
     verifyWebhook() {
       return false;
     },
@@ -515,11 +292,6 @@ export function createUpstashConnector(
     provider: "upstash",
     fetchImpl,
     capabilities: {
-      canProvision: true,
-      canDeploy: false,
-      canSyncEnv: false,
-      canDestroy: true,
-      canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: true,
     },
@@ -577,66 +349,6 @@ export function createUpstashConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Upstash", action, payload);
-    },
-    async provision(creds, input) {
-      if (!creds.email?.trim()) {
-        return {
-          ok: false,
-          message: "Upstash provisioning requires your Upstash account email alongside the API key.",
-        };
-      }
-      const region = input.region || "us-east-1";
-      const res = await providerFetch(fetchImpl, `${UPSTASH_API}/redis/database`, {
-        method: "POST",
-        headers: {
-          ...basicAuthHeaders(creds.email.trim(), creds.token),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          name: input.name,
-          region: "global",
-          primary_region: region,
-          tls: true,
-        }),
-      });
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        return {
-          ok: false,
-          message: `Upstash Redis creation failed (${res.status}): ${text.slice(0, 200)}`,
-        };
-      }
-      const db = (await res.json()) as {
-        database_id: string;
-        database_name: string;
-        endpoint?: string;
-        port?: number;
-        password?: string;
-        rest_token?: string;
-        region?: string;
-      };
-      const restUrl = db.endpoint ? `https://${db.endpoint}` : "";
-      const redisUrl =
-        db.endpoint && db.password
-          ? `rediss://default:${encodeURIComponent(db.password)}@${db.endpoint}:${db.port ?? 6379}`
-          : "";
-      const outputs: Record<string, string> = {};
-      if (redisUrl) outputs.REDIS_URL = redisUrl;
-      if (restUrl) outputs.UPSTASH_REDIS_REST_URL = restUrl;
-      if (db.rest_token) outputs.UPSTASH_REDIS_REST_TOKEN = db.rest_token;
-
-      return {
-        ok: true,
-        externalId: db.database_id,
-        name: db.database_name,
-        url: restUrl || null,
-        region: db.region ?? region,
-        outputs,
-        metadata: { endpoint: db.endpoint ?? null, state: "active" },
-      };
-    },
 
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       if (!creds.email?.trim()) return [];
@@ -651,9 +363,10 @@ export function createUpstashConnector(
         if (!res.ok) continue;
         const stats = (await res.json()) as {
           total_monthly_requests?: number;
-          total_monthly_storage?: number;
-          current_memory?: number;
-          daily_net_commands?: Array<{ x?: string; y?: number }>;
+          total_monthly_read_requests?: number;
+          total_monthly_write_requests?: number;
+          hit_rate?: number;
+          current_storage?: number;
         };
         const now = new Date();
         const dayStart = new Date(
@@ -665,8 +378,11 @@ export function createUpstashConnector(
           bucketStart: dayStart,
           bucketEnd: new Date(dayStart.getTime() + 24 * 60 * 60 * 1000),
           metrics: {
-            monthlyRequests: stats.total_monthly_requests ?? 0,
-            memoryBytes: stats.current_memory ?? 0,
+            commands: stats.total_monthly_requests ?? 0,
+            readCommands: stats.total_monthly_read_requests ?? 0,
+            writeCommands: stats.total_monthly_write_requests ?? 0,
+            hitRatePct: Number(((stats.hit_rate ?? 0) * 100).toFixed(1)),
+            storageBytes: stats.current_storage ?? 0,
           },
         });
       }
@@ -700,36 +416,6 @@ export function createUpstashConnector(
       return samples;
     },
 
-    async execute(_creds, action) {
-      return executeStub("Upstash", action);
-    },
-    async destroy(creds, externalId) {
-      if (!externalId || externalId.startsWith("draft:")) {
-        return { ok: true, summary: "Removed draft Upstash Redis database." };
-      }
-      if (!creds.email?.trim()) {
-        return {
-          ok: false,
-          summary: "Upstash deletion requires your Upstash account email alongside the API key.",
-        };
-      }
-      const res = await providerFetch(
-        fetchImpl,
-        `${UPSTASH_API}/redis/database/${encodeURIComponent(externalId)}`,
-        {
-          method: "DELETE",
-          headers: basicAuthHeaders(creds.email.trim(), creds.token),
-        },
-      );
-      if (!res.ok && res.status !== 404) {
-        const text = await res.text().catch(() => "");
-        return {
-          ok: false,
-          summary: `Upstash Redis deletion failed (${res.status}): ${text.slice(0, 180)}`,
-        };
-      }
-      return { ok: true, summary: `Deleted Upstash Redis database ${externalId}.` };
-    },
     verifyWebhook() {
       return false;
     },
@@ -763,6 +449,10 @@ export function createInngestConnector(
   return {
     provider: "inngest",
     fetchImpl,
+    capabilities: {
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const res = await providerFetch(fetchImpl, `${INNGEST_API}/apps`, {
@@ -847,12 +537,6 @@ export function createInngestConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Inngest", action, payload);
-    },
-    async execute(_creds, action) {
-      return executeStub("Inngest", action);
-    },
     verifyWebhook() {
       return false;
     },
@@ -873,6 +557,10 @@ export function createTriggerDevConnector(
   return {
     provider: "trigger_dev",
     fetchImpl,
+    capabilities: {
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const res = await providerFetch(fetchImpl, runsPath(creds, 1), {
@@ -940,12 +628,6 @@ export function createTriggerDevConnector(
 
     async tailLogs() {
       return [];
-    },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Trigger.dev", action, payload);
-    },
-    async execute(_creds, action) {
-      return executeStub("Trigger.dev", action);
     },
     verifyWebhook() {
       return false;

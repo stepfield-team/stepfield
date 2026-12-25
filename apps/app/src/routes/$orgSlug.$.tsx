@@ -1,6 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { EmptyState, primaryButtonClass } from "~/components/ui";
-import { ApprovalsPage } from "./approvals";
 import { AuditPage } from "./audit";
 import { BillingPage } from "./-billing";
 import { BoardPage } from "./board";
@@ -57,8 +56,6 @@ function WorkspaceSectionRouter() {
       return <SpendPage />;
     case "connections":
       return <ConnectionsPage />;
-    case "approvals":
-      return <ApprovalsPage />;
     case "mcp":
       return <McpPage />;
     case "audit":

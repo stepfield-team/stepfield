@@ -66,8 +66,8 @@ export function AuditPage() {
       </div>
 
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
-        Append-only record of workspace auth events, provider mutations, MCP tool
-        invocations, and human approvals.
+        Append-only record of workspace auth events, connection syncs, Infra Board
+        mappings, and read-only MCP tool invocations.
       </p>
 
       {audit.isLoading ? (

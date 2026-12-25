@@ -15,18 +15,16 @@ import {
  * Stepfield organization RBAC statement.
  *
  * Uses `as const` so Better Auth infers exact resource/action unions end-to-end.
- * Note: mutating production actions (deploys, rollbacks, env changes) are governed
- * through `approval` records rather than silent direct execution by AI agents.
+ * Stepfield is strictly read-only against external cloud providers (zero deploy,
+ * rollback, or environment mutation permissions).
  */
 export const statement = {
   ...defaultStatements,
   project: ["read", "create", "update", "delete"],
   connection: ["read", "create", "update", "delete"],
-  deployment: ["read", "propose", "execute", "rollback"],
-  env: ["read", "propose", "update"],
+  deployment: ["read"],
   spend: ["read"],
   policy: ["read", "update"],
-  approval: ["read", "propose", "decide"],
   agent: ["read", "manage", "revoke"],
   auditLog: ["read", "export"],
   apiKey: ["read", "create", "update", "delete"],
@@ -40,7 +38,6 @@ export const viewer = ac.newRole({
   deployment: ["read"],
   spend: ["read"],
   policy: ["read"],
-  approval: ["read"],
   agent: ["read"],
   auditLog: ["read"],
 });
@@ -49,11 +46,9 @@ export const operator = ac.newRole({
   ...memberAc.statements,
   project: ["read", "create", "update"],
   connection: ["read"],
-  deployment: ["read", "propose"],
-  env: ["read", "propose"],
+  deployment: ["read"],
   spend: ["read"],
   policy: ["read"],
-  approval: ["read", "propose"],
   agent: ["read"],
   auditLog: ["read"],
   apiKey: ["read"],
@@ -69,11 +64,9 @@ export const admin = ac.newRole({
   ...adminAc.statements,
   project: ["read", "create", "update", "delete"],
   connection: ["read", "create", "update", "delete"],
-  deployment: ["read", "propose", "execute", "rollback"],
-  env: ["read", "propose", "update"],
+  deployment: ["read"],
   spend: ["read"],
   policy: ["read", "update"],
-  approval: ["read", "propose", "decide"],
   agent: ["read", "manage", "revoke"],
   auditLog: ["read", "export"],
   apiKey: ["read", "create", "update", "delete"],
@@ -83,11 +76,9 @@ export const owner = ac.newRole({
   ...ownerAc.statements,
   project: ["read", "create", "update", "delete"],
   connection: ["read", "create", "update", "delete"],
-  deployment: ["read", "propose", "execute", "rollback"],
-  env: ["read", "propose", "update"],
+  deployment: ["read"],
   spend: ["read"],
   policy: ["read", "update"],
-  approval: ["read", "propose", "decide"],
   agent: ["read", "manage", "revoke"],
   auditLog: ["read", "export"],
   apiKey: ["read", "create", "update", "delete"],

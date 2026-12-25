@@ -95,7 +95,6 @@ export function DeploymentsAnalyticsCard({
   title?: string;
   subtitle?: string;
 }) {
-  const [mode, setMode] = useState<"status" | "origin">("status");
   const data = summary.series.deployments;
   const hasAny = summary.kpis.totalDeployments > 0;
 
@@ -106,34 +105,8 @@ export function DeploymentsAnalyticsCard({
           <h2 className="text-[14px] font-medium text-foreground">{title}</h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {subtitle ??
-              `${summary.kpis.totalDeployments} deploys · ${summary.kpis.stepfieldDeployments} from Stepfield · ${summary.kpis.githubDeployments} via GitHub repos`}
+              `${summary.kpis.totalDeployments} synced release${summary.kpis.totalDeployments === 1 ? "" : "s"}${summary.kpis.deploySuccessRate !== null ? ` · ${summary.kpis.deploySuccessRate}% ready` : ""}`}
           </p>
-        </div>
-
-        <div
-          role="group"
-          aria-label="Chart breakdown"
-          className="inline-flex rounded-lg border border-sf-line bg-sf-inset p-0.5"
-        >
-          {(
-            [
-              { id: "status" as const, label: "Status" },
-              { id: "origin" as const, label: "Origin" },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setMode(opt.id)}
-              className={`h-6.5 cursor-pointer rounded-md px-2.5 text-xs font-medium transition-colors ${
-                mode === opt.id
-                  ? "bg-sf-elevated text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
         </div>
       </div>
 
@@ -144,8 +117,7 @@ export function DeploymentsAnalyticsCard({
               No deployments recorded in this window
             </p>
             <p className="mt-1 max-w-xs text-xs text-muted-foreground">
-              Only deployments for added project GitHub repos and deployments launched
-              from Stepfield appear here.
+              Synced deployments for your mapped project repositories and hosting services appear here.
             </p>
           </div>
         ) : (
@@ -168,48 +140,27 @@ export function DeploymentsAnalyticsCard({
                 width={28}
               />
               <Tooltip contentStyle={TOOLTIP_STYLE} />
-              {mode === "status" ? (
-                <>
-                  <Bar
-                    dataKey="ready"
-                    name="Ready"
-                    stackId="dep"
-                    fill="var(--status-ok)"
-                    radius={[4, 4, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="building"
-                    name="Building"
-                    stackId="dep"
-                    fill="var(--status-warn)"
-                    radius={[4, 4, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="error"
-                    name="Failed"
-                    stackId="dep"
-                    fill="var(--status-alert)"
-                    radius={[4, 4, 0, 0]}
-                  />
-                </>
-              ) : (
-                <>
-                  <Bar
-                    dataKey="stepfield"
-                    name="Stepfield deploy"
-                    stackId="orig"
-                    fill="var(--accent)"
-                    radius={[4, 4, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="github"
-                    name="GitHub repo"
-                    stackId="orig"
-                    fill="var(--muted-foreground)"
-                    radius={[4, 4, 0, 0]}
-                  />
-                </>
-              )}
+              <Bar
+                dataKey="ready"
+                name="Ready"
+                stackId="dep"
+                fill="var(--status-ok)"
+                radius={[4, 4, 0, 0]}
+              />
+              <Bar
+                dataKey="building"
+                name="Building"
+                stackId="dep"
+                fill="var(--status-warn)"
+                radius={[4, 4, 0, 0]}
+              />
+              <Bar
+                dataKey="error"
+                name="Failed"
+                stackId="dep"
+                fill="var(--status-alert)"
+                radius={[4, 4, 0, 0]}
+              />
             </BarChart>
           </ResponsiveContainer>
         )}

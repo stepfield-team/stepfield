@@ -48,3 +48,14 @@ test("migration 0006 uses idempotent DDL statements for safe startup auto-migrat
   const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
   assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0006 must use IF NOT EXISTS");
 });
+
+test("migration 0008 uses idempotent DROP IF EXISTS statements", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0008_read_only_observability.sql"),
+    "utf8",
+  );
+  const dropTables = sql.match(/DROP TABLE\s+(?!IF EXISTS)/gi) ?? [];
+  assert.equal(dropTables.length, 0, "all DROP TABLE statements in 0008 must use IF EXISTS");
+  const dropCols = sql.match(/DROP COLUMN\s+(?!IF EXISTS)/gi) ?? [];
+  assert.equal(dropCols.length, 0, "all DROP COLUMN statements in 0008 must use IF EXISTS");
+});

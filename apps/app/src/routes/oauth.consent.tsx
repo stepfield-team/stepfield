@@ -53,7 +53,7 @@ function OAuthConsentPage() {
   return (
     <AuthCard
       title="Authorize Remote MCP client"
-      description="Grant scoped access to a single Stepfield workspace. Mutating scopes can only queue human approvals."
+      description="Grant strictly read-only analytical access to a single Stepfield workspace. Stepfield never exposes write tools or environment secrets."
     >
       <div className="space-y-4">
         <div className="rounded-xl border border-border bg-muted/60 p-3.5 text-xs">

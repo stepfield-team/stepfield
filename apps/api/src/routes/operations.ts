@@ -8,16 +8,14 @@ import {
 } from "@stepfield/contracts";
 import { redactSecrets } from "@stepfield/crypto";
 import {
-  approvalRequests,
   deployments,
   incidents,
   projects,
   providerConnections,
   services,
   spendSnapshots,
-  stackDeploySteps,
 } from "@stepfield/db/schema";
-import { and, count, desc, eq, gte, isNotNull, ne, or } from "@stepfield/db/operators";
+import { and, count, desc, eq, gte, isNotNull, ne } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { ApiEnvVariables, ApiServices } from "../context";
@@ -44,16 +42,9 @@ export function createOperationsRouter(api: ApiServices) {
           ne(incidents.status, "resolved"),
         )
       : and(eq(incidents.organizationId, orgId), ne(incidents.status, "resolved"));
-    const appPendingWhere = projectId
-      ? and(
-          eq(approvalRequests.organizationId, orgId),
-          eq(approvalRequests.projectId, projectId),
-          eq(approvalRequests.status, "pending"),
-        )
-      : and(eq(approvalRequests.organizationId, orgId), eq(approvalRequests.status, "pending"));
     const depScopedClause = and(
       ne(deployments.origin, "legacy_unscoped"),
-      or(isNotNull(deployments.projectId), eq(deployments.origin, "stepfield")),
+      isNotNull(deployments.projectId),
     );
     const dep24hWhere = projectId
       ? and(
@@ -80,7 +71,6 @@ export function createOperationsRouter(api: ApiServices) {
       connCount,
       svcCount,
       openIncCount,
-      pendingAppCount,
       dep24hCount,
       recentDepRows,
       openIncRows,
@@ -95,7 +85,6 @@ export function createOperationsRouter(api: ApiServices) {
         .where(eq(providerConnections.organizationId, orgId)),
       api.db.select({ v: count() }).from(services).where(svcWhere),
       api.db.select({ v: count() }).from(incidents).where(incOpenWhere),
-      api.db.select({ v: count() }).from(approvalRequests).where(appPendingWhere),
       api.db.select({ v: count() }).from(deployments).where(dep24hWhere),
       api.db
         .select()
@@ -118,7 +107,6 @@ export function createOperationsRouter(api: ApiServices) {
         connections: Number(connCount[0]?.v ?? 0),
         services: Number(svcCount[0]?.v ?? 0),
         openIncidents: Number(openIncCount[0]?.v ?? 0),
-        pendingApprovals: Number(pendingAppCount[0]?.v ?? 0),
         deployments24h: Number(dep24hCount[0]?.v ?? 0),
       },
       recentDeployments: recentDepRows.map((d) => ({
@@ -132,7 +120,6 @@ export function createOperationsRouter(api: ApiServices) {
         detectedAt: i.detectedAt.toISOString(),
         resolvedAt: i.resolvedAt ? i.resolvedAt.toISOString() : null,
       })),
-      pendingApprovalsCount: Number(pendingAppCount[0]?.v ?? 0),
     });
   });
 
@@ -333,10 +320,10 @@ export function createOperationsRouter(api: ApiServices) {
     const conditions = [
       eq(deployments.organizationId, actor.organizationId),
       ne(deployments.origin, "legacy_unscoped"),
-      or(isNotNull(deployments.projectId), eq(deployments.origin, "stepfield")),
+      isNotNull(deployments.projectId),
     ];
     if (projectId) conditions.push(eq(deployments.projectId, projectId));
-    if (originFilter === "stepfield" || originFilter === "github_repo") {
+    if (originFilter === "github_repo" || originFilter === "provider_sync") {
       conditions.push(eq(deployments.origin, originFilter));
     }
 
@@ -478,16 +465,14 @@ export function createOperationsRouter(api: ApiServices) {
     deploymentId: string | null;
     status: "queued" | "building" | "ready" | "error" | "canceled" | "rolled_back" | null;
     serviceStatus: string;
-    provisionState: string;
     changed: boolean;
   }> {
     const connector = getConnector(targetSvc.provider as ProviderId);
-    if (!connector?.getDeploymentStatus || targetSvc.externalId.startsWith("draft:")) {
+    if (!connector?.getDeploymentStatus) {
       return {
         deploymentId: deploymentIdHint ?? null,
         status: null,
         serviceStatus: targetSvc.status,
-        provisionState: targetSvc.provisionState,
         changed: false,
       };
     }
@@ -522,7 +507,6 @@ export function createOperationsRouter(api: ApiServices) {
             | "rolled_back"
             | undefined) ?? null,
           serviceStatus: targetSvc.status,
-          provisionState: targetSvc.provisionState,
           changed: false,
         };
       }
@@ -535,12 +519,6 @@ export function createOperationsRouter(api: ApiServices) {
             : live.status === "building" || live.status === "queued"
               ? "unknown"
               : targetSvc.status;
-      const nextProvState =
-        live.status === "error"
-          ? "failed"
-          : live.status === "ready"
-            ? "live"
-            : targetSvc.provisionState;
 
       let changed = false;
       const now = new Date();
@@ -559,12 +537,11 @@ export function createOperationsRouter(api: ApiServices) {
         changed = true;
       }
 
-      if (targetSvc.status !== nextSvcStatus || targetSvc.provisionState !== nextProvState) {
+      if (targetSvc.status !== nextSvcStatus) {
         await api.db
           .update(services)
           .set({
             status: nextSvcStatus,
-            provisionState: nextProvState,
             ...(live.url ? { url: live.url } : {}),
             lastSeenAt: now,
             updatedAt: now,
@@ -592,7 +569,6 @@ export function createOperationsRouter(api: ApiServices) {
         deploymentId: live.deploymentId,
         status: live.status,
         serviceStatus: nextSvcStatus,
-        provisionState: nextProvState,
         changed,
       };
     } catch {
@@ -600,7 +576,6 @@ export function createOperationsRouter(api: ApiServices) {
         deploymentId: deploymentIdHint ?? null,
         status: null,
         serviceStatus: targetSvc.status,
-        provisionState: targetSvc.provisionState,
         changed: false,
       };
     }
@@ -620,25 +595,7 @@ export function createOperationsRouter(api: ApiServices) {
 
       const emitBatch = async () => {
         if (closed) return;
-        const stepWhere = serviceId
-          ? and(
-              eq(stackDeploySteps.organizationId, actor.organizationId),
-              eq(stackDeploySteps.serviceId, serviceId),
-            )
-          : projectId
-            ? and(
-                eq(stackDeploySteps.organizationId, actor.organizationId),
-                eq(stackDeploySteps.projectId, projectId),
-              )
-            : eq(stackDeploySteps.organizationId, actor.organizationId);
-
-        const [stepRows, svcRows, conns] = await Promise.all([
-          api.db
-            .select()
-            .from(stackDeploySteps)
-            .where(stepWhere)
-            .orderBy(desc(stackDeploySteps.finishedAt), desc(stackDeploySteps.startedAt))
-            .limit(20),
+        const [svcRows, conns] = await Promise.all([
           serviceId
             ? api.db
                 .select()
@@ -665,21 +622,7 @@ export function createOperationsRouter(api: ApiServices) {
         const targetSvc = svcRows[0] ?? null;
         const batch: LogEntry[] = [];
 
-        for (const st of stepRows) {
-          if (!st.summary) continue;
-          const ts = (st.finishedAt ?? st.startedAt ?? new Date()).toISOString();
-          batch.push({
-            id: `sf-step-${st.id}-${st.status}`,
-            timestamp: ts,
-            level: st.status === "failed" ? "error" : st.status === "skipped" ? "warn" : "info",
-            provider: st.provider,
-            serviceName: targetSvc?.name ?? st.provider,
-            deploymentId: st.externalDeploymentId,
-            message: `[${st.action}] ${redactSecrets(st.summary)}`,
-          });
-        }
-
-        if (targetSvc && !targetSvc.externalId.startsWith("draft:")) {
+        if (targetSvc) {
           const conn = conns.find((cn) => cn.provider === targetSvc.provider);
           const connector = conn ? getConnector(targetSvc.provider as ProviderId) : null;
           if (conn && connector) {
@@ -689,7 +632,7 @@ export function createOperationsRouter(api: ApiServices) {
               conn,
               deploymentId,
             );
-            const statusKey = `${liveState.status ?? ""}:${liveState.serviceStatus}:${liveState.provisionState}`;
+            const statusKey = `${liveState.status ?? ""}:${liveState.serviceStatus}`;
             if (statusKey !== lastStatusKey) {
               lastStatusKey = statusKey;
               await stream.writeSSE({
@@ -699,7 +642,6 @@ export function createOperationsRouter(api: ApiServices) {
                   deploymentId: liveState.deploymentId,
                   deploymentStatus: liveState.status,
                   serviceStatus: liveState.serviceStatus,
-                  provisionState: liveState.provisionState,
                 }),
               });
             }
@@ -728,7 +670,6 @@ export function createOperationsRouter(api: ApiServices) {
           }
         }
 
-        // Send chronologically oldest -> newest so terminal streams naturally downward
         batch.sort((a, b) => (a.timestamp > b.timestamp ? 1 : -1));
         const fresh = batch.filter((entry) => {
           if (seenIds.has(entry.id)) return false;
@@ -781,26 +722,7 @@ export function createOperationsRouter(api: ApiServices) {
 
     const entries: LogEntry[] = [];
 
-    // 1. Always surface Stepfield deploy/provision step logs (including failures before provider deployment exists)
-    const stepWhere = serviceId
-      ? and(
-          eq(stackDeploySteps.organizationId, actor.organizationId),
-          eq(stackDeploySteps.serviceId, serviceId),
-        )
-      : projectId
-        ? and(
-            eq(stackDeploySteps.organizationId, actor.organizationId),
-            eq(stackDeploySteps.projectId, projectId),
-          )
-        : eq(stackDeploySteps.organizationId, actor.organizationId);
-
-    const [stepRows, scopedSvcs, conns] = await Promise.all([
-      api.db
-        .select()
-        .from(stackDeploySteps)
-        .where(stepWhere)
-        .orderBy(desc(stackDeploySteps.finishedAt), desc(stackDeploySteps.startedAt))
-        .limit(30),
+    const [scopedSvcs, conns] = await Promise.all([
       api.db
         .select()
         .from(services)
@@ -825,33 +747,17 @@ export function createOperationsRouter(api: ApiServices) {
         ),
     ]);
 
-    const svcNameById = new Map(scopedSvcs.map((s) => [s.id, s.name]));
-    for (const st of stepRows) {
-      if (!st.summary) continue;
-      const ts = (st.finishedAt ?? st.startedAt ?? new Date()).toISOString();
-      entries.push({
-        id: `sf-step-${st.id}`,
-        timestamp: ts,
-        level: st.status === "failed" ? "error" : st.status === "skipped" ? "warn" : "info",
-        provider: st.provider,
-        serviceName: svcNameById.get(st.serviceId) ?? st.provider,
-        deploymentId: st.externalDeploymentId,
-        message: `[${st.action}] ${redactSecrets(st.summary)}`,
-      });
-    }
-
     const connByProvider = new Map<string, typeof providerConnections.$inferSelect>();
     for (const conn of conns) {
       if (!connByProvider.has(conn.provider)) connByProvider.set(conn.provider, conn);
     }
 
-    // 2. Service-scoped live provider log streaming (exact resourceId + latest real deploymentId)
     if (serviceId) {
       const targetSvc = scopedSvcs[0];
       if (targetSvc) {
         const conn = connByProvider.get(targetSvc.provider);
         const connector = conn ? getConnector(targetSvc.provider as ProviderId) : null;
-        if (conn && connector && !targetSvc.externalId.startsWith("draft:")) {
+        if (conn && connector) {
           try {
             const liveState = await reconcileLiveServiceStatus(
               actor.organizationId,
@@ -878,7 +784,7 @@ export function createOperationsRouter(api: ApiServices) {
               });
             }
           } catch {
-            // Keep step logs even if provider log endpoint fails
+            // Skip unreadable provider gracefully
           }
         }
       }
@@ -886,10 +792,8 @@ export function createOperationsRouter(api: ApiServices) {
       return c.json({ items: entries.slice(0, limit) });
     }
 
-    // 3. Project-scoped or org-wide live provider logs
     if (projectId) {
       for (const svc of scopedSvcs.slice(0, 8)) {
-        if (svc.externalId.startsWith("draft:")) continue;
         const conn = connByProvider.get(svc.provider);
         const connector = conn ? getConnector(svc.provider as ProviderId) : null;
         if (!conn || !connector) continue;

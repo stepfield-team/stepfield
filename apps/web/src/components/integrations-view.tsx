@@ -10,7 +10,6 @@ import {
   useTransform,
   type MotionValue,
 } from "motion/react";
-import { FileDiff } from "@stepfield/icons/FileDiff";
 import { McpAgent } from "@stepfield/icons/McpAgent";
 import ArrowRight from "reicon-react/icons/ArrowRight";
 import ArrowUpRight from "reicon-react/icons/ArrowUpRight";
@@ -45,7 +44,7 @@ interface CatalogItem {
 const CATEGORIES: { id: CategoryFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "deployment", label: "Deployment" },
-  { id: "dns-source", label: "DNS & GitHub MCP" },
+  { id: "dns-source", label: "DNS & GitHub" },
   { id: "data", label: "Databases" },
   { id: "jobs", label: "Background jobs" },
   { id: "observability", label: "Observability & analytics" },
@@ -66,51 +65,66 @@ const CATALOG: CatalogItem[] = [
     name: "Claude Code",
     role: "MCP agent",
     category: "agents",
-    method: "Remote MCP",
-    signals: "Reads live logs and release diffs; drafts rollbacks behind human approval gates.",
+    method: "Read-only Remote MCP",
+    signals: "Reads live topology, logs, analytics, and release traces over read-only Remote MCP.",
   },
   {
     id: "codex",
     name: "OpenAI Codex",
     role: "MCP agent",
     category: "agents",
-    method: "Remote MCP",
-    signals: "Inspects live topology and validates dry-run fixes without holding raw provider tokens.",
+    method: "Read-only Remote MCP",
+    signals: "Inspects live deployments, spend, and error spikes without holding raw provider tokens.",
   },
   {
     id: "cursor",
     name: "Cursor",
     role: "MCP agent",
     category: "agents",
-    method: "Remote MCP",
-    signals: "Streams production context straight into the editor over policy-scoped MCP tools.",
+    method: "Read-only Remote MCP",
+    signals: "Streams read-only production context straight into the editor over OAuth 2.1 MCP.",
   },
 ];
 
 const DEFINITION_TEXT =
-  "Stepfield connects natively to Vercel, Render, Railway, Fly.io, and Netlify for deployments, to Cloudflare for DNS management, to GitHub for repositories and MCP tools, and to your databases, job runners, observability, and analytics tools. Start on a Monitor profile for visibility or opt into Deploy for one-click stack provisioning—with every action recorded in an append-only audit log.";
+  "Stepfield connects natively with minimal read-only permissions to Vercel, Render, Railway, Fly.io, and Netlify for deployments, to Cloudflare for DNS inspection, to GitHub for repository metadata and Actions status, and to your databases, job runners, observability, and analytics tools—never reading environment secrets or modifying live infrastructure, with every access recorded in an append-only audit log.";
 const DEFINITION_WORDS = DEFINITION_TEXT.split(" ");
 
 const ACCESS_PRINCIPLES = [
   {
-    id: "permission-profiles",
-    title: "Monitor or Deploy profiles",
-    summary: "Pick read-only Monitor tokens for visibility, or opt into Deploy scopes per provider for provisioning and writes.",
+    id: "read-only-scopes",
+    title: "Strictly read-only scopes",
+    summary: "Every provider connection uses minimal read-only OAuth or token scopes—zero write permissions exist anywhere.",
     icon: Eye,
-    badge: "Two-tier",
+    badge: "Read-only",
     target: "All 17 connectors",
     rows: [
-      { label: "Deployment logs & status", state: "Monitor", active: true },
-      { label: "Env key names & drift", state: "Monitor", active: true },
-      { label: "One-click service provisioning", state: "Deploy", active: true },
-      { label: "Unapproved agent writes", state: "Blocked", active: false },
+      { label: "Deployment status & live logs", state: "Allowed", active: true },
+      { label: "Service topology & health", state: "Allowed", active: true },
+      { label: "Analytics, incidents & spend", state: "Allowed", active: true },
+      { label: "Live infrastructure writes", state: "Never granted", active: false },
     ],
-    footer: "You choose per provider connection whether to grant Monitor or Deploy scopes.",
+    footer: "Stepfield cannot deploy, restart, edit, or delete services in your cloud accounts.",
+  },
+  {
+    id: "zero-env-reads",
+    title: "Zero env-var reads",
+    summary: "Stepfield never requests or reads environment variables, database passwords, or runtime secrets from your hosts.",
+    icon: ShieldCheck,
+    badge: "0 secrets",
+    target: "Hosting & DB connectors",
+    rows: [
+      { label: "Service names & domains", state: "Allowed", active: true },
+      { label: "Commit SHA & build status", state: "Allowed", active: true },
+      { label: "Redacted live log streams", state: "Allowed", active: true },
+      { label: "Environment variable values", state: "Excluded", active: false },
+    ],
+    footer: "Keep runtime secrets strictly inside your hosting providers—Stepfield never pulls them.",
   },
   {
     id: "dns-scope",
-    title: "Cloudflare DNS only",
-    summary: "Tokens are strictly scoped to DNS records and TLS checks—never Workers or R2.",
+    title: "Cloudflare DNS-only read",
+    summary: "Tokens are strictly scoped to read DNS records and TLS checks—never DNS writes, Workers, or R2.",
     icon: Lock,
     badge: "zone:dns:read",
     target: "Cloudflare DNS zones",
@@ -118,69 +132,54 @@ const ACCESS_PRINCIPLES = [
       { label: "A, AAAA, CNAME & TXT records", state: "Allowed", active: true },
       { label: "SSL/TLS verification drift", state: "Allowed", active: true },
       { label: "Proxy & propagation state", state: "Allowed", active: true },
-      { label: "Workers, R2 & account settings", state: "Excluded", active: false },
+      { label: "DNS edits, Workers & R2", state: "Excluded", active: false },
     ],
     footer: "Broad Cloudflare account permissions are neither requested nor stored.",
   },
   {
     id: "no-raw-keys",
     title: "No raw keys in agent .env",
-    summary: "Coding agents call api.stepfield.dev/mcp instead of holding Vercel, Render, or Postgres keys.",
-    icon: ShieldCheck,
-    badge: "MCP",
+    summary: "Coding agents call api.stepfield.dev/mcp with OAuth 2.1 instead of holding raw Vercel, Render, or Postgres keys.",
+    icon: Plug,
+    badge: "OAuth 2.1",
     target: "Claude Code · Codex · Cursor",
     rows: [
-      { label: "Claude Code session token", state: "Scoped", active: true },
-      { label: "OpenAI Codex session token", state: "Scoped", active: true },
+      { label: "Claude Code read-only token", state: "Scoped", active: true },
+      { label: "OpenAI Codex read-only token", state: "Scoped", active: true },
       { label: "Cursor editor MCP stream", state: "Scoped", active: true },
-      { label: "Raw provider admin secrets", state: "Sealed", active: false },
+      { label: "Raw provider credentials", state: "Sealed", active: false },
     ],
-    footer: "Provider credentials remain encrypted inside server-side connectors.",
+    footer: "Provider credentials remain encrypted server-side and are never exposed to agents.",
   },
   {
-    id: "dry-run",
-    title: "Dry-run diffs first",
-    summary: "Rollbacks, env fixes, and job replays validate against live state with a readable diff.",
-    icon: FileDiff,
-    badge: "Dry-run",
-    target: "GitHub MCP · Jobs · Deploys",
-    rows: [
-      { label: "Snapshot target verification", state: "Verified", active: true },
-      { label: "Rollback diff artifact", state: "Ready", active: true },
-      { label: "Env parity comparison", state: "Checked", active: true },
-      { label: "Unreviewed live apply", state: "Blocked", active: false },
-    ],
-    footer: "Every proposed change outputs a reviewable diff before execution.",
-  },
-  {
-    id: "sign-off",
-    title: "Human approval gates",
-    summary: "Production mutations pause until a named teammate signs off inside Stepfield.",
+    id: "project-scoped",
+    title: "Scoped to active projects",
+    summary: "Only repositories and deployed services you map to a Stepfield project show up in your boards and timelines.",
     icon: Check,
-    badge: "Gated",
-    target: "Production environments",
+    badge: "Project-scoped",
+    target: "GitHub & mapped services",
     rows: [
-      { label: "Staging preview rollbacks", state: "Fast path", active: true },
-      { label: "Production service rollbacks", state: "Approval", active: true },
-      { label: "Inngest / Trigger.dev replays", state: "Approval", active: true },
-      { label: "Anonymous agent writes", state: "Blocked", active: false },
+      { label: "Repos attached to projects", state: "Tracked", active: true },
+      { label: "Mapped live board services", state: "Tracked", active: true },
+      { label: "Unrelated account repos", state: "Ignored", active: false },
+      { label: "Repository source contents", state: "Excluded", active: false },
     ],
-    footer: "Separate policies keep staging nimble and production strictly gated.",
+    footer: "GitHub uses Metadata, Deployments, and Actions read-only—never Contents access.",
   },
   {
     id: "audit",
     title: "Every call on record",
-    summary: "Each connector read, GitHub MCP tool call, and approved rollback lands in one audit trail.",
+    summary: "Each connector sync, board link, and Remote MCP query lands in one append-only audit trail.",
     icon: TerminalSquare,
     badge: "Audit",
-    target: "Immutable event stream",
+    target: "Append-only event stream",
     rows: [
       { label: "Actor & agent identity", state: "Signed", active: true },
-      { label: "Diff & rollback target SHA", state: "Recorded", active: true },
-      { label: "Timestamp & approval link", state: "Recorded", active: true },
+      { label: "Provider sync & MCP queries", state: "Recorded", active: true },
+      { label: "Timestamp & workspace scope", state: "Recorded", active: true },
       { label: "Retroactive log edits", state: "Locked", active: false },
     ],
-    footer: "Tamper-evident history links every incident to the exact approver.",
+    footer: "Trigger-protected audit.audit_events records every workspace action permanently.",
   },
 ];
 
@@ -190,15 +189,15 @@ const RUN_MATRIX: {
   marks: BrandMarkId[];
   triggers: string;
   reads: string;
-  writes: string;
+  neverTouched: string;
 }[] = [
   {
     id: "deployment",
-    label: "Deployment",
+    label: "Deployment hosts",
     marks: ["vercel", "render", "railway"],
     triggers: "Deploy events, failed builds, crash loops, 5xx spikes (Vercel, Render, Railway, Fly.io, Netlify)",
-    reads: "Build output, runtime logs, active revisions, env key names, health checks",
-    writes: "Coordinated rollbacks and restarts only after named human approval",
+    reads: "Build output, redacted runtime logs, active revisions, domains, health checks",
+    neverTouched: "Never deploys, restarts, deletes services, or reads environment variables",
   },
   {
     id: "cloudflare",
@@ -206,70 +205,70 @@ const RUN_MATRIX: {
     marks: ["cloudflare"],
     triggers: "Propagation drift, SSL expiry warnings, failed domain checks",
     reads: "A, AAAA, CNAME, and TXT records, proxy state, TLS verification status",
-    writes: "Read-only verification; record patches proposed as reviewable diffs",
+    neverTouched: "Never modifies DNS records or accesses Workers, R2, Pages, or billing",
   },
   {
     id: "github",
-    label: "GitHub MCP",
+    label: "GitHub",
     marks: ["github"],
-    triggers: "Push to main, merged PRs, failing Actions runs, issue mentions",
-    reads: "Commits, diffs, PR checks, Actions logs, and repo metadata via GitHub MCP",
-    writes: "Draft rollback PRs, incident comments, and review links via scoped MCP tools",
+    triggers: "Deployments and Actions status for repositories linked to active projects",
+    reads: "Repository metadata, GitHub Deployments status, and Actions workflow runs",
+    neverTouched: "Never requests Contents access, reads source code, or opens/pushes PRs",
   },
   {
     id: "data",
     label: "Databases & Redis",
     marks: ["supabase", "neon", "upstash"],
     triggers: "Pool saturation, branch drift, latency spikes, eviction bursts",
-    reads: "Connection pools, slow-query summaries, branch status, Redis hit rate",
-    writes: "Read-only diagnostics and dry-run config diffs (never destructive SQL)",
+    reads: "Project/database metadata, branch health, throughput, and usage telemetry",
+    neverTouched: "Never runs SQL queries, reads customer rows, or creates/drops databases",
   },
   {
     id: "jobs",
     label: "Background jobs",
     marks: ["inngest", "trigger"],
     triggers: "Failed durable steps, retry storms, dead-letter queue buildup",
-    reads: "Run timelines, step payloads, retry backoffs, scheduled crons",
-    writes: "Targeted job replays queued strictly behind environment approval policy",
+    reads: "Run timelines, step failure counts, retry backoffs, scheduled crons",
+    neverTouched: "Never triggers, cancels, modifies, or replays live jobs",
   },
   {
     id: "observability",
     label: "Observability & analytics",
     marks: ["sentry", "posthog", "google-analytics"],
     triggers: "Error bursts, uptime alerts, bounce spikes, traffic & Web Vitals drops",
-    reads: "Traces, uptime checks, GA4 & PostHog metrics, Resend delivery",
-    writes: "Read-only correlation; incident summaries posted to alert channels",
+    reads: "Traces, uptime checks, GA4 & PostHog metrics, Resend delivery stats",
+    neverTouched: "Never alters alert rules, deletes telemetry, or sends emails on your behalf",
   },
   {
     id: "agents",
     label: "MCP coding agents",
     marks: ["claude", "codex", "cursor"],
-    triggers: "On-demand investigation or sentinel-linked incident handoff",
-    reads: "Scoped telemetry, logs, and topology via api.stepfield.dev/mcp",
-    writes: "Allowlisted dry-run actions only; mutations wait for human sign-off",
+    triggers: "On-demand investigation inside Claude Code, Codex, or Cursor",
+    reads: "Topology, analytics, deployments, logs, release traces & spend via api.stepfield.dev/mcp",
+    neverTouched: "Zero write tools exposed — strictly 6 read-only analytical tools",
   },
 ];
 
 const INTEGRATION_FAQS = [
   {
     q: "Do we have to migrate off Vercel, Render, Railway, Fly.io, or Netlify?",
-    a: "No. Stepfield connects above your existing deployment accounts via OAuth, webhooks, and scoped API keys. Your apps, previews, and databases stay exactly where they run.",
+    a: "No. Stepfield connects above your existing accounts with minimal read-only OAuth or scoped read tokens. Your apps, previews, and databases stay exactly where they run.",
   },
   {
-    q: "How does Stepfield integrate with Cloudflare?",
-    a: "Strictly for DNS management. Stepfield uses a narrowly scoped DNS token to inspect records (A, AAAA, CNAME, TXT), SSL/TLS verification, and domain routing drift. It does not require Workers, R2, or broad Cloudflare account permissions.",
+    q: "Does Stepfield ever read our environment variables or modify production?",
+    a: "Never. Stepfield is 100% read-only by architecture. We do not request write permissions or environment-variable scopes from any host, and we do not expose any mutation endpoints or write MCP tools.",
+  },
+  {
+    q: "What permissions does Stepfield request on GitHub and Cloudflare?",
+    a: "On GitHub, only Metadata (Read-only), Deployments (Read-only), and Actions (Read-only)—we do not even request Contents access. On Cloudflare, strictly Zone Read and DNS Read—never DNS writes, Workers, or R2.",
   },
   {
     q: "Do analytics tools like Google Analytics and PostHog live under Observability?",
-    a: "Yes. Google Analytics (GA4) and PostHog sit in Observability & analytics right beside Sentry, Better Stack, and Resend so traffic drops correlate directly to deploys. Vercel Web Analytics is read directly through your Vercel connection.",
+    a: "Yes. Google Analytics (GA4) and PostHog sit in Observability & analytics right beside Sentry, Better Stack, and Resend so traffic shifts correlate directly to deploys and project-level health.",
   },
   {
-    q: "What do GitHub MCP tools handle inside Stepfield?",
-    a: "GitHub MCP tools give both the sentinel and your coding agents scoped access to commits, PR diffs, Actions logs, and issues—making it easy to pinpoint the exact change behind an outage and open a clean rollback pull request.",
-  },
-  {
-    q: "Can we restrict access to specific services, databases, or repos?",
-    a: "Yes. Every connector lets you pick exact projects, repositories, DNS zones, and environments. Production mutations stay disabled until you enable an explicit approval gate.",
+    q: "Can we choose which deployed services appear on a project's Infra Board?",
+    a: "Yes. Sync your connected providers, then pick the exact already-deployed apps, APIs, databases, caches, and DNS zones you want to map onto each project's Infra Board.",
   },
 ];
 
@@ -287,9 +286,9 @@ const NATIVE_RING_MARKS: { id: BrandMarkId; x: string; y: string }[] = [
 ];
 
 const MCP_NODES: { id: BrandMarkId; label: string; meta: string }[] = [
-  { id: "github", label: "GitHub MCP", meta: "PRs & Actions" },
-  { id: "claude", label: "Claude Code", meta: "Read · dry-run" },
-  { id: "codex", label: "OpenAI Codex", meta: "Read · dry-run" },
+  { id: "github", label: "Release traces", meta: "Deploys & Actions" },
+  { id: "claude", label: "Claude Code", meta: "Read-only MCP" },
+  { id: "codex", label: "OpenAI Codex", meta: "Read-only MCP" },
   { id: "cursor", label: "Cursor", meta: "IDE telemetry" },
 ];
 
@@ -381,8 +380,8 @@ export function IntegrationsView() {
 
             <p className="mt-5 max-w-155 animate-appear text-[16px] leading-[1.55] text-pretty text-[#4c4a45] [animation-delay:150ms] sm:text-[18px]">
               Connect Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub,
-              databases, background jobs, and analytics—choose Monitor or Deploy scopes
-              per provider with zero lock-in.
+              databases, background jobs, and analytics with minimal read-only scopes and
+              zero env-var reads.
             </p>
 
             <div className="mt-8 flex animate-appear flex-wrap items-center justify-center gap-2 [animation-delay:220ms] sm:gap-3">
@@ -402,7 +401,7 @@ export function IntegrationsView() {
                 href="/mcp"
                 className="inline-flex h-10 shrink-0 items-center justify-center rounded-full border border-[#d5d2ca] bg-white/85 px-3.5 text-[13px]/none font-medium whitespace-nowrap text-[#0d0d0c] backdrop-blur-md transition-colors hover:border-[#0d0d0c]/40 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c2410c] sm:h-12 sm:px-6 sm:text-[15px]/none"
               >
-                Inspect MCP policies
+                Explore Remote MCP
               </Link>
             </div>
           </div>
@@ -447,8 +446,8 @@ export function IntegrationsView() {
             </h2>
             <Reveal delay={0.05}>
               <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-[#55534e] sm:text-[17px]">
-                17 zero-migration connectors across deployment, DNS, GitHub MCP, data,
-                jobs, and analytics—plus 3 coding agents over Remote MCP.
+                17 read-only, zero-migration connectors across hosting, DNS, GitHub,
+                data, jobs, and analytics—plus 3 coding agents over Remote MCP.
               </p>
             </Reveal>
           </div>
@@ -493,9 +492,8 @@ export function IntegrationsView() {
               const highlighted = item.id === "cloudflare" || item.id === "github";
               return (
                 <li key={item.id} className="flex">
-                  <button
-                    type="button"
-                    onClick={() => open(`integration-${item.id}`)}
+                  <a
+                    href={CONSOLE_SIGN_UP_URL}
                     className="group relative flex min-h-57 flex-1 cursor-pointer flex-col items-start overflow-hidden rounded-2xl border border-[#e3e0d9] bg-white p-5 text-left transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#0d0d0c] hover:bg-[#fcfcfa] hover:shadow-[0_14px_34px_-20px_rgba(13,13,12,0.22)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c2410c] sm:min-h-67 sm:p-6"
                   >
                     <div className="flex w-full items-start justify-between gap-3">
@@ -530,10 +528,10 @@ export function IntegrationsView() {
                       </span>
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52504a]">
                         <Check className="size-3.5 text-[#0f7b52]" strokeWidth={2.2} aria-hidden="true" />
-                        Zero migration
+                        Read-only
                       </span>
                     </div>
-                  </button>
+                  </a>
                 </li>
               );
             })}
@@ -553,8 +551,8 @@ export function IntegrationsView() {
             </h2>
             <Reveal delay={0.05}>
               <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[17px]">
-                Connect directly with native provider APIs, or use scoped MCP for GitHub
-                and coding agents—without hosting Stepfield inside your cloud account.
+                Sync your cloud accounts over minimal read-only APIs, and give your coding
+                agents live context over read-only Remote MCP.
               </p>
             </Reveal>
           </div>
@@ -635,8 +633,8 @@ export function IntegrationsView() {
                         api.stepfield.dev/mcp
                       </span>
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-white/7 px-2.5 py-0.5 font-mono text-xs text-foreground/85">
-                        <span className="size-1.5 rounded-full bg-accent" />
-                        Gated
+                        <span className="size-1.5 rounded-full bg-status-ok" />
+                        Read-only
                       </span>
                     </div>
 
@@ -669,13 +667,12 @@ export function IntegrationsView() {
                     <span>Model Context Protocol</span>
                   </div>
                   <h3 className="mt-3 text-[24px] leading-[1.12] font-normal tracking-[-0.03em] text-foreground sm:text-[30px]">
-                    Every other tool through MCP
+                    Every coding agent through Remote MCP
                   </h3>
                   <p className="mt-2.5 max-w-[44ch] text-[15px] leading-[1.58] text-pretty text-foreground/65 sm:mt-3">
-                    Connect GitHub MCP tools, Claude Code, Codex, Cursor, or internal
-                    services over one policy-scoped endpoint. Agents inspect live logs and
-                    draft dry-run diffs while every production write waits for your
-                    approval.
+                    Connect Claude Code, Codex, and Cursor over one OAuth 2.1 endpoint.
+                    Agents inspect live topology, logs, analytics, and spend with zero
+                    write permissions and zero raw provider tokens.
                   </p>
                 </div>
               </li>
@@ -699,8 +696,8 @@ export function IntegrationsView() {
             </h2>
             <Reveal delay={0.05}>
               <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-[#55534e] sm:text-[17px]">
-                These guardrails apply equally to native providers, Cloudflare DNS, GitHub
-                MCP tools, and coding agents.
+                These read-only guardrails apply equally to native providers, Cloudflare
+                DNS, GitHub, and coding agents.
               </p>
             </Reveal>
           </div>
@@ -845,12 +842,12 @@ export function IntegrationsView() {
               id="matrix-title"
               className="max-w-135 text-[clamp(1.75rem,3.4vw,2.75rem)] leading-[1.08] font-medium tracking-[-0.03em] text-balance"
             >
-              <BurnHeading text="What each integration does in a run" />
+              <BurnHeading text="What each integration reads—and never touches" />
             </h2>
             <Reveal delay={0.05}>
               <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[17px]">
-                Every trigger, read, and write declared before you connect—and recorded on
-                every run.
+                Every signal and strict read-only boundary declared before you connect—and
+                recorded in your audit log.
               </p>
             </Reveal>
           </div>
@@ -865,10 +862,10 @@ export function IntegrationsView() {
               className="hidden grid-cols-[minmax(0,1.6fr)_minmax(0,2.6fr)_minmax(0,2.6fr)_minmax(0,2.8fr)] gap-8 border-b border-white/25 pb-3.5 text-xs font-medium text-muted-foreground lg:grid"
             >
               <span role="columnheader">Tool</span>
-              <span role="columnheader">Starts runs</span>
+              <span role="columnheader">Signals tracked</span>
               <span role="columnheader">Stepfield reads</span>
               <span role="columnheader" className="text-foreground">
-                Stepfield writes
+                Never touched
               </span>
             </div>
 
@@ -893,7 +890,7 @@ export function IntegrationsView() {
 
                   <p role="cell" className="text-foreground/65">
                     <span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">
-                      Starts runs
+                      Signals tracked
                     </span>
                     {row.triggers}
                   </p>
@@ -905,9 +902,9 @@ export function IntegrationsView() {
                   </p>
                   <p role="cell" className="text-foreground">
                     <span className="mb-1 block text-xs font-medium text-accent-ink lg:hidden">
-                      Stepfield writes
+                      Never touched
                     </span>
-                    {row.writes}
+                    {row.neverTouched}
                   </p>
                 </div>
               ))}
@@ -916,7 +913,7 @@ export function IntegrationsView() {
 
           <p className="mt-6 flex items-center gap-2 text-[14px] text-muted-foreground">
             <Lock className="size-4 shrink-0 text-accent" strokeWidth={1.6} aria-hidden="true" />
-            <span>Every read and write is logged in the run&apos;s audit trail.</span>
+            <span>Every sync and MCP query is recorded in your append-only audit trail.</span>
           </p>
         </div>
       </section>

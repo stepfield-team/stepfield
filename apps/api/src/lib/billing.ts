@@ -103,9 +103,8 @@ export async function getOrgBillingSummary(
       maxMembersPerOrg: entitlements.maxMembersPerOrg,
       logRetentionDays: entitlements.logRetentionDays,
       auditRetentionDays: entitlements.auditRetentionDays,
-      approvalsEnabled: entitlements.approvalsEnabled,
-      multiApproverEnabled: entitlements.multiApproverEnabled,
-      rollbacksEnabled: entitlements.rollbacksEnabled,
+      aiInsightsEnabled: entitlements.aiInsightsEnabled,
+      customMcpPoliciesEnabled: entitlements.customMcpPoliciesEnabled,
     },
     usage: {
       orgsOwned: {

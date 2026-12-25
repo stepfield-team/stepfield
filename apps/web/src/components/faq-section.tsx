@@ -11,27 +11,27 @@ import { Reveal } from "./reveal";
 const FAQS = [
   {
     q: "Do we have to migrate our hosting or databases to Stepfield?",
-    a: "No. Stepfield connects above your existing accounts via OAuth, scoped API tokens, webhooks, and GitHub MCP tools. Your apps stay on Vercel, Render, Railway, Fly.io, Netlify, Supabase, or Neon—with Cloudflare scoped strictly to DNS management.",
+    a: "No. Stepfield connects strictly read-only above your existing accounts via OAuth or viewer tokens. Your apps stay on Vercel, Render, Railway, Fly.io, Netlify, Supabase, or Neon—with Cloudflare scoped strictly to DNS read access.",
   },
   {
-    q: "What is the difference between Monitor and Deploy permission profiles?",
-    a: "Monitor connects scoped read credentials so Stepfield watches logs, deployments, DNS/SSL drift, and spend without touching live services. Deploy unlocks write scopes per provider so Stepfield can provision backends, frontends, and databases from GitHub, inject env vars, and execute approval-gated rollbacks.",
+    q: "Does Stepfield ever request write access or read environment variables?",
+    a: "Never. Stepfield is designed as a 100% read-only analytical control plane. We never request deploy, restart, delete, or DNS write scopes, and we never read or store your application environment variables or runtime secrets.",
   },
   {
-    q: "Can Stepfield deploy a full stack across multiple providers in one click?",
-    a: "Yes. With Deploy scopes enabled, Stepfield provisions databases, caches, APIs, frontends, and Cloudflare DNS in dependency order inside your own accounts—wiring connection URLs server-side with zero hosting lock-in.",
+    q: "How does the Project Infra Board work without write permissions?",
+    a: "After connecting your cloud accounts, Stepfield syncs your already-deployed services, databases, caches, and DNS zones. You pick which live resources belong to each project to visualize topology, inspect deploy history, and stream redacted logs.",
   },
   {
     q: "How is the audit log protected against tampering?",
-    a: "Every recorded event lands in a dedicated PostgreSQL audit.audit_events table guarded by BEFORE UPDATE, DELETE, and TRUNCATE triggers at the database layer. Events track actor type (user, agent, api_key, system), action, resource, organization, and request ID, and can only be read by authorized org members.",
+    a: "Every recorded event lands in a dedicated PostgreSQL audit.audit_events table guarded by BEFORE UPDATE, DELETE, and TRUNCATE triggers at the database layer. Events track actor type (user, agent, api_key, system), action, resource, organization, and request ID.",
   },
   {
-    q: "How do workspace analytics and deployment tracking work?",
-    a: "Your main dashboard combines deployments, traffic, errors, uptime, email delivery, and spend across all projects, while each project isolates its own stack. Deployments track strictly your project GitHub repos and Stepfield deploys.",
+    q: "How do workspace analytics and Remote MCP work together?",
+    a: "Your main dashboard combines deployments, PostHog/GA4 traffic, Sentry errors, Better Stack uptime, Resend email delivery, and cloud spend across all projects—while Claude Code, Codex, and Cursor can query the same read-only telemetry over api.stepfield.dev/mcp.",
   },
   {
     q: "How does Stepfield pricing work?",
-    a: "Solo builders can start on the Free Starter tier, with transparent Pro and Team tiers for always-on root-cause diagnosis, human-gated MCP rollbacks, and multi-workspace isolation. See the Pricing page for full details.",
+    a: "Solo builders can start on the Free Starter tier, with transparent Pro and Team tiers for unlimited mapped services, all 17 read-only connectors, extended retention, and multi-workspace isolation. See the Pricing page for full details.",
   },
 ];
 

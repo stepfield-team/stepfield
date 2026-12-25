@@ -7,7 +7,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { GitBranch, Globe, HardDrive, KeyRound, Loader2 } from "lucide-react";
+import { Activity, GitBranch, Globe, HardDrive, Loader2, Server } from "lucide-react";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 
 export type InfraFlowNodeData = {
@@ -23,31 +23,9 @@ function getStatusVisual(node: BoardNode): {
   textClass: string;
   spinning?: boolean;
 } {
-  if (node.provisionState === "provisioning") {
+  if (node.latestDeploymentStatus === "error" || node.status === "down") {
     return {
-      label: "Provisioning…",
-      dotClass: "bg-accent",
-      textClass: "text-accent-ink",
-      spinning: true,
-    };
-  }
-  if (node.provisionState === "draft") {
-    return {
-      label: "Draft · Ready to deploy",
-      dotClass: "bg-status-warn",
-      textClass: "text-status-warn",
-    };
-  }
-  if (
-    node.provisionState === "failed" ||
-    node.latestDeploymentStatus === "error" ||
-    node.status === "down"
-  ) {
-    return {
-      label:
-        node.provisionState === "failed" || node.latestDeploymentStatus === "error"
-          ? "Deploy failed"
-          : "Offline",
+      label: node.latestDeploymentStatus === "error" ? "Deploy failed" : "Offline",
       dotClass: "bg-status-alert",
       textClass: "text-status-alert",
     };
@@ -70,6 +48,13 @@ function getStatusVisual(node: BoardNode): {
       textClass: "text-status-warn",
     };
   }
+  if (node.status === "unknown") {
+    return {
+      label: "Synced",
+      dotClass: "bg-muted-foreground",
+      textClass: "text-muted-foreground",
+    };
+  }
   return {
     label: "Online",
     dotClass: "bg-status-ok",
@@ -87,8 +72,10 @@ function FooterIcon({ kind }: { kind: BoardNode["kind"] }) {
     case "database":
     case "cache":
       return <HardDrive className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
+    case "observability":
+      return <Activity className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
     default:
-      return <KeyRound className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
+      return <Server className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
   }
 }
 
@@ -101,15 +88,10 @@ export const InfraServiceNode = memo(function InfraServiceNode({
 }: NodeProps<InfraFlowNode>) {
   const { node } = data;
   const visual = getStatusVisual(node);
-  const isDraft = node.provisionState === "draft";
   const isSelected = selected || data.selected;
   const isConnecting = useConnection((c) => c.inProgress);
 
-  const footerText =
-    node.attachedLabel ??
-    (node.envVarCount > 0
-      ? `${node.envVarCount} env var${node.envVarCount === 1 ? "" : "s"}`
-      : node.accountLabel ?? node.provider);
+  const footerText = node.attachedLabel ?? node.accountLabel ?? node.provider;
 
   const slotVisibility = isConnecting
     ? "opacity-100 scale-100"
@@ -148,9 +130,7 @@ export const InfraServiceNode = memo(function InfraServiceNode({
         className={`w-full overflow-hidden rounded-xl border bg-sf-panel text-left transition-[border-color,box-shadow,background-color] duration-150 ${
           isSelected
             ? "border-accent/80 shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_35%,transparent),0_14px_30px_-14px_rgba(0,0,0,0.55)]"
-            : isDraft
-              ? "border-dashed border-sf-line-strong hover:border-foreground/40"
-              : "border-sf-line-strong/85 hover:border-foreground/30"
+            : "border-sf-line-strong/85 hover:border-foreground/30"
         }`}
       >
         <div className="px-4 pt-3.5 pb-3">
@@ -164,11 +144,7 @@ export const InfraServiceNode = memo(function InfraServiceNode({
                 {node.label}
               </span>
             </div>
-            {isDraft ? (
-              <span className="shrink-0 rounded-full bg-status-warn/14 px-2 py-0.5 text-xs font-medium text-status-warn">
-                Draft
-              </span>
-            ) : node.latestCommitSha ? (
+            {node.latestCommitSha ? (
               <span className="shrink-0 font-mono text-xs text-muted-foreground">
                 {node.latestCommitSha}
               </span>
@@ -198,9 +174,9 @@ export const InfraServiceNode = memo(function InfraServiceNode({
               <FooterIcon kind={node.kind} />
               <span className="truncate font-mono">{footerText}</span>
             </span>
-            {node.envVarCount > 0 ? (
+            {node.region ? (
               <span className="shrink-0 font-mono text-xs text-muted-foreground/80">
-                {node.envVarCount} env
+                {node.region}
               </span>
             ) : null}
           </div>

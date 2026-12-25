@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import {
   createResendEmailSender,
   escapeHtml,
-  renderApprovalRequestedEmail,
   renderBillingNoticeEmail,
   renderIncidentAlertEmail,
   renderInvitationEmail,
@@ -25,7 +24,7 @@ describe("escapeHtml", () => {
 });
 
 describe("Stepfield email templates", () => {
-  it("renders all 10 templates with dark-safe shell, table mark, escaping, and plain-text parity", () => {
+  it("renders all 9 templates with dark-safe shell, table mark, escaping, and plain-text parity", () => {
     const rendered = [
       renderWelcomeEmail({ name: "Ada <Admin>", consoleUrl: "https://console.stepfield.dev" }),
       renderVerificationEmail({
@@ -54,19 +53,9 @@ describe("Stepfield email templates", () => {
       renderProviderConnectedEmail({
         organizationName: "Acme",
         providerName: "GitHub",
-        profile: "deploy",
         authMethodLabel: "GitHub App",
         actorLabel: "Ada",
         connectionsUrl: "https://console.stepfield.dev/acme/connections",
-      }),
-      renderApprovalRequestedEmail({
-        organizationName: "Acme",
-        action: "deployment:rollback",
-        providerName: "Vercel",
-        target: "storefront-web",
-        requestedBy: "Claude Code",
-        summary: "Rollback requested after elevated 5xx responses.",
-        approvalsUrl: "https://console.stepfield.dev/acme/approvals",
       }),
       renderIncidentAlertEmail({
         organizationName: "Acme",

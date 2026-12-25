@@ -206,10 +206,10 @@ function SentinelBentoStage() {
       <div className="relative z-10 flex items-center justify-between gap-2 text-xs text-white/90">
         <span className="inline-flex items-center gap-2 font-mono">
           <Radio className="size-3.5 text-white" strokeWidth={1.8} aria-hidden="true" />
-          sentinel · live tail
+          live logs · SSE tail
         </span>
         <span className="rounded-full bg-black/50 px-2.5 py-0.5 font-mono text-xs text-white/90 backdrop-blur-sm">
-          Monitor
+          Read-only
         </span>
       </div>
 
@@ -259,20 +259,20 @@ const MCP_AGENTS: {
   {
     id: "claude",
     name: "Claude Code",
-    scope: "logs · topology · diffs",
-    mode: "Dry-run",
+    scope: "topology · logs · traces",
+    mode: "Read-only",
   },
   {
     id: "codex",
     name: "OpenAI Codex",
-    scope: "logs · rollback draft",
-    mode: "Approval",
+    scope: "deploys · analytics · spend",
+    mode: "Read-only",
   },
   {
     id: "cursor",
     name: "Cursor",
-    scope: "monitor telemetry",
-    mode: "Monitor",
+    scope: "live production telemetry",
+    mode: "Read-only",
   },
 ];
 
@@ -318,9 +318,9 @@ function McpBentoStage() {
 /* -------------------------------------------------------------------------- */
 
 const READINESS_GATES = [
-  { label: "Env & secrets parity", detail: "Vercel ↔ Railway", ok: true },
-  { label: "Cloudflare DNS & TLS", detail: "DNS-only · valid", ok: true },
-  { label: "Rollback snapshot", detail: "dpl_8b2f09a pinned", ok: true },
+  { label: "Cloudflare DNS & TLS", detail: "DNS-only read · valid", ok: true },
+  { label: "Read-only OAuth scopes", detail: "0 write grants", ok: true },
+  { label: "Env secrets excluded", detail: "Never requested", ok: true },
 ];
 
 const SPEND_BARS = [
@@ -336,7 +336,7 @@ function ReadinessSpendStage() {
       <OrganicMist palette="champagne-bronze" metallic grain={0.07} seed={4.2} />
 
       <div className="relative z-10 flex items-center justify-between gap-2 text-xs text-white/90">
-        <span className="font-mono">release-readiness · sample forecast</span>
+        <span className="font-mono">analytics &amp; health · sample forecast</span>
         <span className="rounded-full bg-black/50 px-2.5 py-0.5 font-mono text-xs text-white/95 backdrop-blur-sm tabular-nums">
           $1,840/mo
         </span>
@@ -395,7 +395,7 @@ function ReadinessSpendStage() {
 /* -------------------------------------------------------------------------- */
 
 interface TraceStep {
-  id: "detect" | "correlate" | "propose" | "approve";
+  id: "detect" | "correlate" | "inspect" | "verify";
   label: string;
   surface: string;
   heading: string;
@@ -406,68 +406,68 @@ interface TraceStep {
 const TRACE_STEPS: TraceStep[] = [
   {
     id: "detect",
-    label: "Detect",
-    surface: "Always-On Log Sentinel",
-    heading: "Anomaly spotted before users file tickets",
+    label: "Sync",
+    surface: "Read-Only Telemetry Sync",
+    heading: "Anomaly spotted across every connected cloud",
     description:
-      "Runtime logs, status codes, and queue depths stream continuously under Monitor scope. Transient blips are filtered out before anything wakes your team.",
+      "Deploy status, runtime logs, traffic, errors, and queue depths sync continuously with strictly read-only scopes—never touching live services.",
     payload: [
       `event:     "http.502_spike"`,
       `service:   "core-api (Railway)"`,
       `window:    "18 errors / 90s"`,
       `endpoint:  "POST /webhooks/stripe"`,
-      `profile:   "Monitor · no mutation"`,
+      `access:    "read-only · 0 writes"`,
     ],
   },
   {
     id: "correlate",
     label: "Correlate",
-    surface: "Release Graph",
-    heading: "Tied straight back to the commit and env change",
+    surface: "Release Graph & Insights",
+    heading: "Tied straight back to the deployment SHA and bottleneck",
     description:
-      "Instead of paging with an isolated stack trace, Stepfield joins the spike against recent GitHub merges, provider deploys, and pool saturation across clouds.",
+      "Instead of jumping between six provider dashboards, Stepfield links the spike against recent GitHub deployments, live logs, and database pool saturation.",
     payload: [
       `commit:    "9c4a12f (PR #418)"`,
-      `change:    "DATABASE_POOL_MAX: 64 -> 40"`,
+      `deploy:    "core-api@dpl_9c4a12f"`,
       `upstream:  "web-app (Vercel)"`,
       `storage:   "postgres-db (Supabase · 96%)"`,
       `queue:     "inngest-worker (3 retrying)"`,
     ],
   },
   {
-    id: "propose",
-    label: "Propose",
-    surface: "Remote MCP Layer",
-    heading: "Draft rollback validated in dry-run first",
+    id: "inspect",
+    label: "Inspect via MCP",
+    surface: "Read-Only Remote MCP",
+    heading: "Coding agents read live context with zero admin keys",
     description:
-      "Claude Code, Codex, or Cursor reads the correlated incident over api.stepfield.dev/mcp and generates a reviewable rollback diff without holding raw admin keys.",
+      "Claude Code, Codex, or Cursor queries topology, redacted logs, analytics, and release traces over api.stepfield.dev/mcp so you fix the bug locally in seconds.",
     payload: [
       `agent:     "claude-code"`,
-      `tool:      "stepfield.rollback.preview"`,
-      `target:    "dpl_8b2f09a (healthy pin)"`,
-      `diff:      "pool_max 40 -> 64"`,
-      `dry_run:   "passed · 0 DNS drift"`,
+      `tool:      "stepfield_release_trace"`,
+      `target:    "core-api@dpl_9c4a12f"`,
+      `logs:      "42 redacted lines returned"`,
+      `writes:    "disabled (read-only MCP)"`,
     ],
   },
   {
-    id: "approve",
-    label: "Approve",
-    surface: "Audit & Sign-Off",
-    heading: "Nothing mutates production without a name on it",
+    id: "verify",
+    label: "Verify",
+    surface: "Analytics & Audit Trail",
+    heading: "Watch the fix recover in one unified timeline",
     description:
-      "The proposal pauses in the approval queue until an authorized teammate signs off. Execution, actor, and diff are appended to one immutable audit stream.",
+      "Push your fix through your normal CI/CD flow. Stepfield immediately confirms healthy deploys, recovering traffic, and records every read in audit.audit_events.",
     payload: [
-      `gate:      "prod.write_approval"`,
-      `approver:  "named teammate required"`,
-      `rollback:  "coordinated Railway + env"`,
+      `status:    "healthy · 0 errors / 5m"`,
+      `traffic:   "PostHog & GA4 recovered"`,
+      `dns_tls:   "Cloudflare DNS valid"`,
       `audit_id:  "aud_2026_12_418 (sample)"`,
-      `status:    "awaiting sign-off"`,
+      `env_reads: "0 (never requested)"`,
     ],
   },
 ];
 
 /* -------------------------------------------------------------------------- */
-/*  New Section: Graduated Autonomy Per Environment                           */
+/*  New Section: Strictly Read-Only Across Every Environment                  */
 /* -------------------------------------------------------------------------- */
 
 type EnvId = "dev" | "preview" | "prod";
@@ -476,17 +476,17 @@ const ENV_TABS: { id: EnvId; label: string; summary: string }[] = [
   {
     id: "dev",
     label: "Development",
-    summary: "Fast iteration for coding agents with scoped branch previews.",
+    summary: "Read-only topology, deploys, and logs across local and dev branches.",
   },
   {
     id: "preview",
     label: "Preview",
-    summary: "Dry-run diffs and automated readiness checks on every pull request.",
+    summary: "Inspect PR preview deploys, build logs, and DNS checks without granting write access.",
   },
   {
     id: "prod",
     label: "Production",
-    summary: "Monitor scope by default. Deploy profile unlocks provisioning and gated production actions.",
+    summary: "100% read-only analytical base—zero writes, zero env-var reads, full audit trail.",
   },
 ];
 
@@ -495,43 +495,43 @@ const ENV_POLICIES: {
   values: Record<EnvId, { label: string; tone: "ok" | "warn" | "gate" | "muted" }>;
 }[] = [
   {
-    action: "Read runtime logs, traces & deploy events",
+    action: "Read runtime logs, deploy status & commit SHAs",
     values: {
-      dev: { label: "Allowed", tone: "ok" },
-      preview: { label: "Allowed", tone: "ok" },
-      prod: { label: "Allowed", tone: "ok" },
+      dev: { label: "Read-only", tone: "ok" },
+      preview: { label: "Read-only", tone: "ok" },
+      prod: { label: "Read-only", tone: "ok" },
     },
   },
   {
-    action: "Inspect env parity & Cloudflare DNS-only records",
+    action: "Inspect Cloudflare DNS-only records & TLS expiry",
     values: {
-      dev: { label: "Allowed", tone: "ok" },
-      preview: { label: "Allowed", tone: "ok" },
-      prod: { label: "Monitor", tone: "ok" },
+      dev: { label: "Read-only", tone: "ok" },
+      preview: { label: "Read-only", tone: "ok" },
+      prod: { label: "Read-only", tone: "ok" },
     },
   },
   {
-    action: "Apply config or environment patch via MCP",
+    action: "Query topology, analytics & spend via Remote MCP",
     values: {
-      dev: { label: "Allowed", tone: "ok" },
-      preview: { label: "Dry-run + notify", tone: "warn" },
-      prod: { label: "Human approval", tone: "gate" },
+      dev: { label: "Read-only", tone: "ok" },
+      preview: { label: "Read-only", tone: "ok" },
+      prod: { label: "Read-only", tone: "ok" },
     },
   },
   {
-    action: "Roll back service to pinned healthy snapshot",
+    action: "Read environment variables or runtime secrets",
     values: {
-      dev: { label: "Allowed", tone: "ok" },
-      preview: { label: "Allowed", tone: "ok" },
-      prod: { label: "Human approval", tone: "gate" },
+      dev: { label: "Never requested", tone: "muted" },
+      preview: { label: "Never requested", tone: "muted" },
+      prod: { label: "Never requested", tone: "muted" },
     },
   },
   {
-    action: "Modify Cloudflare DNS record or delete volume",
+    action: "Deploy, restart, delete, or edit DNS / databases",
     values: {
-      dev: { label: "N/A", tone: "muted" },
-      preview: { label: "Dry-run only", tone: "warn" },
-      prod: { label: "Blocked for agents", tone: "gate" },
+      dev: { label: "Disabled", tone: "gate" },
+      preview: { label: "Disabled", tone: "gate" },
+      prod: { label: "Disabled", tone: "gate" },
     },
   },
 ];
@@ -544,33 +544,33 @@ const BOUNDARIES = [
   {
     title: "Read continuously",
     dot: "bg-status-ok",
-    body: "Default zero-risk visibility into what is live right now.",
+    body: "Zero-risk analytical visibility into everything running live right now.",
     items: [
       "Deploys, build status & commit SHAs",
-      "Runtime logs, 5xx spikes & queue depths",
+      "Redacted runtime logs, 5xx spikes & queue depths",
       "Cloudflare DNS-only records & TLS expiry",
-      "Cross-provider usage & billing metadata",
+      "Traffic, errors, uptime, email & cloud spend",
     ],
   },
   {
-    title: "Proposed as dry-run",
+    title: "Never read",
     dot: "bg-status-warn",
-    body: "Reviewable diffs validated before anything touches production.",
+    body: "Sensitive runtime configuration and source code stay out of reach.",
     items: [
-      "Rollbacks back to pinned healthy snapshots",
-      "Env & secrets parity patches across hosts",
-      "DNS record corrections for routing drift",
-      "Scaling threshold recommendations",
+      "Environment variables & runtime secrets",
+      "GitHub repository source contents",
+      "Customer database rows & SQL contents",
+      "Cloudflare Workers, R2, or billing admin",
     ],
   },
   {
-    title: "Always stays yours",
+    title: "Never modified",
     dot: "bg-accent",
-    body: "Clear ownership boundaries—zero lock-in or credential sprawl.",
+    body: "Clear ownership boundaries—zero write surface across every account.",
     items: [
-      "Source code hosting & database storage",
-      "Raw OAuth tokens & provider admin keys",
-      "Final sign-off on every production write",
+      "Live deployments, rollouts & container state",
+      "DNS records, databases & Redis caches",
+      "GitHub branches, commits & pull requests",
       "Instant connector revocation anytime",
     ],
   },
@@ -583,18 +583,18 @@ const PRINCIPLES = [
     icon: Server,
   },
   {
-    title: "Correlate before paging",
-    body: "Every anomaly is tied directly to the commit, env var change, or pooler shift that triggered it before an alert fires.",
+    title: "Correlate everything",
+    body: "Every error spike, traffic dip, and spend jump is joined with your project topology, live logs, and exact deployment SHA.",
     icon: GitBranch,
   },
   {
-    title: "Dry-run before write",
-    body: "Agents inspect freely and validate diffs in dry-run, never mutating live infrastructure without explicit human sign-off.",
+    title: "Strictly read-only",
+    body: "No write tokens, no env-var reads, and no destructive MCP tools. Connect production safely in minutes.",
     icon: ShieldCheck,
   },
   {
     title: "One immutable record",
-    body: "Every sentinel alert, MCP tool invocation, approval click, and rollback lands in one inspectable audit timeline.",
+    body: "Every provider sync, board mapping, and Remote MCP query lands in one append-only audit timeline.",
     icon: Workflow,
   },
 ];
@@ -633,9 +633,9 @@ export function PlatformView() {
             </h1>
 
             <p className="mt-5 max-w-150 animate-appear text-[16px] leading-[1.55] text-pretty text-foreground/75 [animation-delay:150ms] sm:text-[18px]">
-              Stepfield brings together your multi-provider topology, always-on log
-              sentinel, release correlation graph, and human-gated Remote MCP control in
-              one system.
+              Stepfield brings together your multi-provider topology, live redacted log
+              streams, combined and project-wise analytics, and read-only Remote MCP
+              context in one system.
             </p>
 
             <div className="mt-8 flex animate-appear flex-wrap items-center justify-center gap-2 [animation-delay:220ms] sm:gap-3">
@@ -715,11 +715,11 @@ export function PlatformView() {
                 <SentinelBentoStage />
                 <div className="px-1 pb-1">
                   <h3 className="text-xl/snug font-medium tracking-[-0.02em] text-foreground">
-                    Always-On Log Sentinel
+                    Live Log Streams
                   </h3>
                   <p className="mt-1.5 text-[15px] leading-[1.55] text-pretty text-muted-foreground">
-                    Continuously watches runtime logs 24/7 and pins each spike to the
-                    exact commit before notifying your team.
+                    Stream redacted build and runtime logs from every mapped service and
+                    pin spikes straight back to the deployment SHA.
                   </p>
                 </div>
               </article>
@@ -732,11 +732,11 @@ export function PlatformView() {
                 <div className="flex flex-col gap-3 px-1 pb-1 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <h3 className="text-xl/snug font-medium tracking-[-0.02em] text-foreground">
-                      Remote MCP Control
+                      Read-Only Remote MCP
                     </h3>
                     <p className="mt-1.5 text-[15px] leading-[1.55] text-pretty text-muted-foreground">
-                      One endpoint giving Claude Code, Codex, and Cursor live context with
-                      human-gated writes.
+                      One OAuth 2.1 endpoint giving Claude Code, Codex, and Cursor live
+                      production context with zero write permissions.
                     </p>
                   </div>
                   <Link
@@ -760,11 +760,11 @@ export function PlatformView() {
                 <div className="flex flex-col gap-4 px-1 pb-1 sm:flex-row sm:items-end sm:justify-between">
                   <div className="max-w-120">
                     <h3 className="text-xl/snug font-medium tracking-[-0.02em] text-foreground">
-                      Readiness, Rollbacks &amp; Spend
+                      Analytics, DNS &amp; Spend
                     </h3>
                     <p className="mt-1.5 text-[15px] leading-[1.55] text-pretty text-muted-foreground">
-                      Verify env parity, DNS/TLS health, and pinned rollback snapshots
-                      while tracking cross-provider monthly run-rate.
+                      Verify Cloudflare DNS-only records and TLS health while tracking
+                      combined or per-project traffic, errors, and cloud spend.
                     </p>
                   </div>
                   <Link
@@ -873,7 +873,7 @@ export function PlatformView() {
                 id="environments-title"
                 className="max-w-135 text-[clamp(1.75rem,3.4vw,2.75rem)] leading-[1.08] font-medium tracking-[-0.03em] text-balance"
               >
-                <BurnHeading text="Stricter guardrails where traffic is live" />
+                <BurnHeading text="Zero writes across every environment" />
               </h2>
               <p className="mt-3 max-w-115 text-[15px] leading-[1.6] text-muted-foreground sm:text-[17px]">
                 {activeEnv.summary}
@@ -997,7 +997,7 @@ export function PlatformView() {
               id="principles-title"
               className="max-w-135 text-[clamp(1.75rem,3.4vw,2.75rem)] leading-[1.08] font-medium tracking-[-0.03em] text-balance"
             >
-              <BurnHeading text="Built for human authority over automated production" />
+              <BurnHeading text="Built for clear visibility without write risk" />
             </h2>
             <Reveal delay={0.05}>
               <p className="max-w-105 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[17px]">

@@ -2,40 +2,31 @@ import type {
   AgentPolicy,
   AnalyticsRange,
   AnalyticsSummary,
-  ApprovalRequest,
   AuditEvent,
   BillingSummary,
-  BlueprintPresetInput,
   ConnectionSummary,
   ConnectionUpsertResult,
-  CreateApprovalRequestInput,
   CreateConnectionInput,
-  CreateDraftServiceInput,
   CreateProjectInput,
   CreateServiceEdgeInput,
-  DecideApprovalInput,
   Deployment,
-  DeployPlanResponse,
   GitHubInstallOption,
   Incident,
+  LinkBoardServicesInput,
   LogEntry,
   OAuthAttempt,
   OverviewSummary,
   Project,
   ProjectBoardResponse,
-  ProjectDetectedAppsResponse,
   SaveBoardLayoutInput,
   Service,
-  ServiceEnvVarItem,
   SpendSnapshot,
-  StackDeployRun,
   TopologyResponse,
   UpdateAgentPolicyInput,
   UpdateProjectInput,
-  UpsertServiceEnvVarInput,
 } from "@stepfield/contracts";
 import type { ProviderCatalogEntry } from "@stepfield/connectors/catalog";
-import type { GitHubRepoSummary, GitHubStackDetection } from "@stepfield/connectors/github";
+import type { GitHubRepoSummary } from "@stepfield/connectors/github";
 import { CONSOLE_CONFIG } from "./config";
 
 export class ApiClientError extends Error {
@@ -162,7 +153,6 @@ export const api = {
   startOAuthConnection: (
     provider: string,
     options: {
-      profile?: "monitor" | "deploy";
       returnTo?: "connections" | "projects";
       mode?: "popup" | "redirect";
       intent?: "default" | "install";
@@ -172,7 +162,6 @@ export const api = {
     orgId?: string,
   ) => {
     const params = new URLSearchParams();
-    if (options.profile) params.set("profile", options.profile);
     if (options.returnTo) params.set("returnTo", options.returnTo);
     if (options.mode) params.set("mode", options.mode);
     if (options.intent) params.set("intent", options.intent);
@@ -206,12 +195,6 @@ export const api = {
   listGitHubRepos: (orgId?: string) =>
     apiRequest<{ items: GitHubRepoSummary[] }>(
       "/api/v1/connections/github/repos",
-      {},
-      orgId,
-    ),
-  detectGitHubRepoStack: (owner: string, repo: string, branch?: string, orgId?: string) =>
-    apiRequest<GitHubStackDetection>(
-      `/api/v1/connections/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/detect${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`,
       {},
       orgId,
     ),
@@ -250,7 +233,7 @@ export const api = {
   listDeployments: (
     orgId?: string,
     projectId?: string | null,
-    origin?: "all" | "stepfield" | "github_repo",
+    origin?: "all" | "github_repo" | "provider_sync",
   ) =>
     apiRequest<{ items: Deployment[] }>(
       withProject("/api/v1/deployments", projectId, {
@@ -284,7 +267,7 @@ export const api = {
   listSpend: (orgId?: string, projectId?: string | null) =>
     apiRequest<{ items: SpendSnapshot[] }>(withProject("/api/v1/spend", projectId), {}, orgId),
 
-  // Analytics (All Projects Combined & Project-Wise)
+  // Unified Analytics (All Projects Combined & Project-Wise)
   getAnalyticsSummary: (
     range: AnalyticsRange = "7d",
     projectId?: string | null,
@@ -300,22 +283,19 @@ export const api = {
     projectId?: string | null,
     orgId?: string,
   ) =>
-    apiRequest<{ sync: { ok: boolean; snapshotsUpserted: number; spendUpserted: number; skipped?: boolean }; summary: AnalyticsSummary }>(
+    apiRequest<{
+      sync: { ok: boolean; snapshotsUpserted: number; spendUpserted: number; skipped?: boolean };
+      summary: AnalyticsSummary;
+    }>(
       withProject("/api/v1/analytics/refresh", projectId, { range }),
       { method: "POST" },
       orgId,
     ),
 
-  // Project Infra Board & One-Click Stack Deploy
+  // Read-Only Project Infra Board (Map & Observe Live Production Infrastructure)
   getProjectBoard: (projectIdOrSlug: string, orgId?: string) =>
     apiRequest<ProjectBoardResponse>(
       `/api/v1/projects/${encodeURIComponent(projectIdOrSlug)}/board`,
-      {},
-      orgId,
-    ),
-  getProjectDetectedApps: (projectIdOrSlug: string, orgId?: string) =>
-    apiRequest<ProjectDetectedAppsResponse>(
-      `/api/v1/projects/${encodeURIComponent(projectIdOrSlug)}/board/detected-apps`,
       {},
       orgId,
     ),
@@ -325,55 +305,26 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(input) },
       orgId,
     ),
-  addDraftBoardService: (
-    projectId: string,
-    input: CreateDraftServiceInput,
-    orgId?: string,
-  ) =>
-    apiRequest<{
-      service: Service;
-      deployResult: { ok: boolean; runId: string; summary: string } | null;
-    }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services`,
+  linkBoardServices: (projectId: string, input: LinkBoardServicesInput, orgId?: string) =>
+    apiRequest<{ ok: boolean; linkedCount: number; serviceIds: string[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/link`,
       { method: "POST", body: JSON.stringify(input) },
       orgId,
     ),
-  applyBoardBlueprint: (
-    projectId: string,
-    input: BlueprintPresetInput,
-    orgId?: string,
-  ) =>
-    apiRequest<{ ok: boolean; createdIds: Record<string, string> }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/board/blueprint`,
-      { method: "POST", body: JSON.stringify(input) },
-      orgId,
-    ),
-  removeBoardService: (
-    projectId: string,
-    serviceId: string,
-    orgId?: string,
-    mode: "unlink" | "destroy" = "unlink",
-  ) =>
-    apiRequest<{
-      ok: boolean;
-      deleted: boolean;
-      destroyedRemote?: boolean;
-      summary?: string;
-    }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services/${encodeURIComponent(serviceId)}${mode === "destroy" ? "?mode=destroy" : ""}`,
+  removeBoardService: (projectId: string, serviceId: string, orgId?: string) =>
+    apiRequest<{ ok: boolean; id: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services/${encodeURIComponent(serviceId)}`,
       { method: "DELETE" },
       orgId,
     ),
   createBoardEdge: (projectId: string, input: CreateServiceEdgeInput, orgId?: string) =>
     apiRequest<{
-      ok: boolean;
       id: string;
-      edgeKind?: string;
-      sourceServiceId?: string;
-      targetServiceId?: string;
-      sourceName?: string | null;
-      targetName?: string | null;
-      wiredKeys?: string[];
+      edgeKind: string;
+      sourceServiceId: string;
+      targetServiceId: string;
+      sourceName: string | null;
+      targetName: string | null;
     }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/board/edges`,
       { method: "POST", body: JSON.stringify(input) },
@@ -391,78 +342,6 @@ export const api = {
       {},
       orgId,
     ),
-  listServiceEnvVars: (
-    projectId: string,
-    serviceId: string,
-    orgId?: string,
-    includeLive = true,
-  ) =>
-    apiRequest<{
-      items: ServiceEnvVarItem[];
-      liveSyncSupported?: boolean;
-      liveSynced?: boolean;
-      liveError?: string | null;
-    }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env${includeLive ? "?includeLive=true" : "?includeLive=false"}`,
-      {},
-      orgId,
-    ),
-  upsertServiceEnvVar: (
-    projectId: string,
-    serviceId: string,
-    input: UpsertServiceEnvVarInput,
-    orgId?: string,
-  ) =>
-    apiRequest<{
-      ok: boolean;
-      key: string;
-      syncedToProvider?: boolean;
-      syncWarning?: string | null;
-    }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env`,
-      { method: "PUT", body: JSON.stringify(input) },
-      orgId,
-    ),
-  deleteServiceEnvVar: (
-    projectId: string,
-    serviceId: string,
-    key: string,
-    orgId?: string,
-    syncToProvider = true,
-  ) =>
-    apiRequest<{
-      ok: boolean;
-      deletedOnProvider?: boolean;
-      syncWarning?: string | null;
-    }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env/${encodeURIComponent(key)}${syncToProvider ? "?syncToProvider=true" : "?syncToProvider=false"}`,
-      { method: "DELETE" },
-      orgId,
-    ),
-  getDeployPlan: (projectId: string, serviceId?: string, orgId?: string) =>
-    apiRequest<DeployPlanResponse>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/deploy-plan${serviceId ? `?serviceId=${encodeURIComponent(serviceId)}` : ""}`,
-      {},
-      orgId,
-    ),
-  deployProjectStack: (projectId: string, serviceIds?: string[], orgId?: string) =>
-    apiRequest<{ ok: boolean; runId: string; summary: string }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/deploy-stack`,
-      { method: "POST", body: JSON.stringify(serviceIds ? { serviceIds } : {}) },
-      orgId,
-    ),
-  deploySingleService: (projectId: string, serviceId: string, orgId?: string) =>
-    apiRequest<{ ok: boolean; runId: string; summary: string }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/deploy`,
-      { method: "POST" },
-      orgId,
-    ),
-  listDeployRuns: (projectId: string, orgId?: string) =>
-    apiRequest<{ items: StackDeployRun[] }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/deploy-runs`,
-      {},
-      orgId,
-    ),
 
   listPolicies: (orgId?: string) =>
     apiRequest<{ items: AgentPolicy[] }>("/api/v1/policies", {}, orgId),
@@ -470,25 +349,6 @@ export const api = {
     apiRequest<AgentPolicy>(
       `/api/v1/policies/${encodeURIComponent(id)}`,
       { method: "PATCH", body: JSON.stringify(input) },
-      orgId,
-    ),
-
-  listApprovals: (orgId?: string, status?: string, projectId?: string | null) =>
-    apiRequest<{ items: ApprovalRequest[] }>(
-      withProject("/api/v1/approvals", projectId, status ? { status } : undefined),
-      {},
-      orgId,
-    ),
-  createApproval: (input: CreateApprovalRequestInput, orgId?: string) =>
-    apiRequest<ApprovalRequest>(
-      "/api/v1/approvals",
-      { method: "POST", body: JSON.stringify(input) },
-      orgId,
-    ),
-  decideApproval: (id: string, input: DecideApprovalInput, orgId?: string) =>
-    apiRequest<{ approval: ApprovalRequest; execution: { ok: boolean; summary: string } | null }>(
-      `/api/v1/approvals/${encodeURIComponent(id)}/decide`,
-      { method: "POST", body: JSON.stringify(input) },
       orgId,
     ),
 

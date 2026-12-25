@@ -11,15 +11,15 @@ export const metadata: Metadata = {
 const SECTIONS = [
   {
     title: "1. Service overview",
-    body: "Stepfield (stepfield.dev) provides product information and interactive sample previews. Account authentication, live provider integrations, and Remote MCP governance operate inside the Stepfield console (console.stepfield.dev).",
+    body: "Stepfield (stepfield.dev) provides product information and interactive sample previews. Account authentication, read-only provider integrations, analytics, and Remote MCP access operate inside the Stepfield console (console.stepfield.dev).",
   },
   {
     title: "2. Pricing & billing",
     body: "Pricing listed on stepfield.dev (Starter $0, Pro $19/mo or $15/mo billed yearly, Team $59/mo or $47/mo billed yearly) is listed in USD. No payment card is required to start on Starter. For invoices, plan changes, or billing questions, email billing@stepfield.dev.",
   },
   {
-    title: "3. Human responsibility for production changes",
-    body: "Stepfield is designed around read-only defaults and explicit human sign-off gates. Users remain responsible for reviewing proposed dry-run diffs, rollback targets, and scoped permissions before authorizing changes in connected third-party accounts.",
+    title: "3. Strictly read-only architecture",
+    body: "Stepfield operates strictly as a read-only analytical and topology control plane. Stepfield never requests write permissions or environment variable access from connected third-party accounts, and users retain full operational responsibility for any changes they apply directly in their own cloud providers.",
   },
   {
     title: "4. Questions & updates",

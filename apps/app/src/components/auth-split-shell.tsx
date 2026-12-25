@@ -521,7 +521,7 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
                   aria-hidden="true"
                 />
                 <span>
-                  Monitor or Deploy profiles ·{" "}
+                  Strictly read-only scopes ·{" "}
                   <span className="font-medium text-foreground/90">append-only audit log</span>
                 </span>
               </div>

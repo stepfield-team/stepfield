@@ -2,8 +2,7 @@ import { Inngest } from "inngest";
 import { serve as serveInngest } from "inngest/hono";
 import type { ApiServices } from "../context";
 import { syncOrganizationAnalytics } from "./analytics-sync";
-import { executeApprovedAction, syncConnection } from "./processor";
-import { runStackDeploy } from "./stack-deployer";
+import { syncConnection } from "./processor";
 
 export function createStepfieldInngest(
   api: ApiServices,
@@ -29,38 +28,6 @@ export function createStepfieldInngest(
     },
   );
 
-  const executeApprovalFn = client.createFunction(
-    {
-      id: "execute-approved-action",
-      retries: 2,
-      triggers: [{ event: "stepfield/approval.execute" }],
-    },
-    async ({ event, step }) => {
-      const data = event.data as { approvalId: string; approverUserId: string };
-      return await step.run("execute-action", () =>
-        executeApprovedAction(api, data.approvalId, data.approverUserId),
-      );
-    },
-  );
-
-  const executeStackDeployFn = client.createFunction(
-    {
-      id: "execute-stack-deploy",
-      retries: 1,
-      triggers: [{ event: "stepfield/stack.deploy" }],
-    },
-    async ({ event, step }) => {
-      const data = event.data as {
-        organizationId: string;
-        projectId: string;
-        triggeredByUserId: string | null;
-        triggerSource: "console_human" | "mcp_approved";
-        serviceIds?: string[];
-      };
-      return await step.run("run-stack-deploy", () => runStackDeploy(api, data));
-    },
-  );
-
   const syncAnalyticsFn = client.createFunction(
     {
       id: "sync-org-analytics",
@@ -77,7 +44,7 @@ export function createStepfieldInngest(
 
   const handler = serveInngest({
     client,
-    functions: [syncConnectionFn, executeApprovalFn, executeStackDeployFn, syncAnalyticsFn],
+    functions: [syncConnectionFn, syncAnalyticsFn],
     ...(signingKey ? { signingKey } : {}),
   });
 

@@ -1,4 +1,4 @@
-import { getConnectManifest, type PermissionProfile } from "@stepfield/connectors/manifests";
+import { getConnectManifest } from "@stepfield/connectors/manifests";
 import type { ConnectionUpsertResult, ProviderId } from "@stepfield/contracts";
 import {
   Button,
@@ -80,7 +80,6 @@ export function ConnectProviderDialog({
   gateDescription,
   returnTo = "connections",
   startOnToken = false,
-  initialProfile = "monitor",
   replaceConnectionId,
   showSuccessScreen = true,
   onConnected,
@@ -95,8 +94,6 @@ export function ConnectProviderDialog({
   gateDescription?: string;
   returnTo?: "connections" | "projects";
   startOnToken?: boolean;
-  /** Pre-select Monitor or Deploy permission profile when opened from a deploy gate. */
-  initialProfile?: PermissionProfile;
   /** Optional existing connection ID in this workspace to update/rotate in place. */
   replaceConnectionId?: string;
   /** When true (default), shows the bridge success view after connect/update. */
@@ -109,7 +106,6 @@ export function ConnectProviderDialog({
   const hasEntryView = Boolean(manifest?.oauthSupported) && !startOnToken;
 
   const [step, setStep] = useState<ModalStep>(hasEntryView ? "entry" : "token");
-  const [profile, setProfile] = useState<PermissionProfile>(initialProfile);
   const [guideOpen, setGuideOpen] = useState(false);
   const [dataInfoOpen, setDataInfoOpen] = useState(false);
 
@@ -172,7 +168,7 @@ export function ConnectProviderDialog({
     void queryClient.invalidateQueries({ queryKey: ["deployments"] });
     void queryClient.invalidateQueries({ queryKey: ["topology"] });
     void queryClient.invalidateQueries({ queryKey: ["project-board"] });
-    void queryClient.invalidateQueries({ queryKey: ["deploy-plan"] });
+    void queryClient.invalidateQueries({ queryKey: ["linkable-resources"] });
     void queryClient.invalidateQueries({ queryKey: ["analytics"] });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
     if (providerId === "github") {
@@ -226,7 +222,6 @@ export function ConnectProviderDialog({
     teardownHandshake();
     handledAttemptRef.current = null;
     setStep(manifest.oauthSupported && !startOnToken ? "entry" : "token");
-    setProfile(initialProfile);
     setGuideOpen(false);
     setDataInfoOpen(false);
     setStartingOAuth(false);
@@ -318,11 +313,7 @@ export function ConnectProviderDialog({
     manifest && oauthStatusQuery.data?.configured[manifest.id],
   );
 
-  const activePermissions = manifest
-    ? profile === "deploy" && manifest.tokenForm.permissionsByProfile.deploy
-      ? manifest.tokenForm.permissionsByProfile.deploy
-      : manifest.tokenForm.permissionsByProfile.monitor
-    : [];
+  const activePermissions = manifest ? manifest.tokenForm.permissions : [];
 
   async function handleStartOAuth(intent: "default" | "install" = "default") {
     if (!manifest || !oauthConfigured || startingOAuth) return;
@@ -346,7 +337,6 @@ export function ConnectProviderDialog({
       const started = await api.startOAuthConnection(
         manifest.id,
         {
-          profile,
           returnTo,
           mode: "popup",
           intent,
@@ -415,11 +405,11 @@ export function ConnectProviderDialog({
   const createMutation = useMutation({
     mutationFn: () => {
       if (!manifest) throw new Error("No provider selected.");
-      const scopes = [`profile:${profile}`, ...activePermissions];
+      const scopes = [...activePermissions];
       return api.createConnection(
         {
           provider: manifest.id,
-          displayName: displayName.trim() || `${manifest.name} (${profile})`,
+          displayName: displayName.trim() || `${manifest.name} (read-only)`,
           replaceConnectionId,
           scopes,
           credentials: {
@@ -762,37 +752,6 @@ export function ConnectProviderDialog({
                 {gateDescription ?? manifest.note}
               </DialogDescription>
 
-              {manifest.supportsDeployProfile &&
-              manifest.tokenForm.permissionsByProfile.deploy ? (
-                <div
-                  role="tablist"
-                  aria-label="Permission profile"
-                  className="mt-3.5 inline-flex items-center rounded-lg border border-sf-line bg-sf-inset p-0.5"
-                >
-                  {(
-                    [
-                      { id: "monitor" as const, label: "Monitor" },
-                      { id: "deploy" as const, label: "Deploy" },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={profile === opt.id}
-                      onClick={() => setProfile(opt.id)}
-                      className={`h-6 cursor-pointer rounded-md px-2.5 text-xs font-medium transition-colors ${
-                        profile === opt.id
-                          ? "bg-foreground text-background"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-
               {atLimit && !replaceConnectionId ? (
                 <p className="mt-3 w-full rounded-lg border border-status-warn/30 bg-status-warn/10 px-3 py-2 text-left text-xs/relaxed text-status-warn">
                   {planName} limit reached ({usedCount} / {limitCount}). Reconnecting an
@@ -874,43 +833,6 @@ export function ConnectProviderDialog({
               </DialogHeader>
 
               <div className="mt-4 space-y-3.5">
-                {manifest.supportsDeployProfile &&
-                manifest.tokenForm.permissionsByProfile.deploy &&
-                !manifest.tokenForm.oauthOnly ? (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-sf-line bg-sf-inset px-3 py-2">
-                    <span className="text-xs font-medium text-foreground">
-                      Permission profile
-                    </span>
-                    <div
-                      role="tablist"
-                      aria-label="Permission profile"
-                      className="inline-flex items-center rounded-md border border-sf-line bg-sf-panel p-0.5"
-                    >
-                      {(
-                        [
-                          { id: "monitor" as const, label: "Monitor" },
-                          { id: "deploy" as const, label: "Deploy" },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={profile === opt.id}
-                          onClick={() => setProfile(opt.id)}
-                          className={`h-6 cursor-pointer rounded px-2 text-xs font-medium transition-colors ${
-                            profile === opt.id
-                              ? "bg-foreground text-background"
-                              : "text-muted-foreground hover:text-foreground"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-
                 {error ? (
                   <p
                     role="alert"

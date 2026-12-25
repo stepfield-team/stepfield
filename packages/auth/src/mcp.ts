@@ -7,8 +7,8 @@ export const STEPFIELD_MCP_RESOURCE = `${STEPFIELD_API_ORIGIN}/mcp`;
  * OAuth 2.1 / MCP scopes issued by `auth.stepfield.dev` for Remote MCP clients
  * (Claude Code, Codex, Cursor).
  *
- * Notice mutating scopes are strictly `*:propose`: agents submit proposals to
- * Stepfield's human-in-the-loop approval queue and never mutate production directly.
+ * Strictly read-only production intelligence: agents inspect topology, releases,
+ * analytics, logs, incidents, and spend — never mutating external providers.
  */
 export const MCP_SCOPES = [
   "openid",
@@ -18,9 +18,6 @@ export const MCP_SCOPES = [
   "releases:read",
   "logs:read",
   "spend:read",
-  "approvals:read",
-  "deployments:propose",
-  "env:propose",
 ] as const;
 
 export type StepfieldMcpScope = (typeof MCP_SCOPES)[number];
@@ -42,12 +39,9 @@ export const MCP_SCOPE_DESCRIPTIONS: Record<StepfieldMcpScope, string> = {
   profile: "Read your display name and avatar",
   email: "Read your email address",
   offline_access: "Refresh access without signing in again",
-  "releases:read": "Inspect deployments, commits, and release status",
-  "logs:read": "Read runtime logs, errors, and root-cause traces",
-  "spend:read": "View cross-provider spend and scaling forecasts",
-  "approvals:read": "Inspect pending and completed approval requests",
-  "deployments:propose": "Propose rollbacks or deploys for human approval",
-  "env:propose": "Propose environment config changes for human approval",
+  "releases:read": "Inspect topology, deployments, commits, and analytics",
+  "logs:read": "Read redacted runtime logs, errors, and root-cause traces",
+  "spend:read": "View cross-provider spend and usage snapshots",
 };
 
 export function parseScopeClaim(scopeClaim: unknown): Set<string> {

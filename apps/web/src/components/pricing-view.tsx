@@ -49,9 +49,9 @@ const TIERS: PricingTier[] = [
     tableCta: "Start free",
     features: [
       "1 workspace & live infra board",
-      "Up to 5 connected providers",
-      "Always-on sentinel alerts (7-day logs)",
-      "Monitor-scoped MCP for Claude Code, Codex, Cursor",
+      "Up to 5 read-only connected providers",
+      "Live log streaming & 7-day audit trail",
+      "Read-only Remote MCP for Claude Code, Codex, Cursor",
     ],
   },
   {
@@ -60,7 +60,7 @@ const TIERS: PricingTier[] = [
     featured: true,
     badge: "Most popular",
     description:
-      "For technical founders and teams running always-on diagnosis and MCP rollbacks.",
+      "For technical founders and teams unifying multi-cloud analytics, topology, and AI insights.",
     price: { monthly: "$19", yearly: "$15" },
     unit: {
       monthly: ["per workspace / mo,", "billed monthly"],
@@ -73,11 +73,11 @@ const TIERS: PricingTier[] = [
     cta: "Get started with Pro",
     tableCta: "Start Pro",
     features: [
-      "Unlimited services on the Live Infra Board",
-      "All 17 deployment, DNS, MCP, data & job connectors",
-      "Always-on sentinel root-cause diagnosis",
-      "Human-approved MCP rollbacks & config patches",
-      "Env/secrets parity, SSL checks & 90-day audit log",
+      "Unlimited mapped services on the Live Infra Board",
+      "All 17 read-only hosting, DNS, data, job & analytics connectors",
+      "Combined & per-project analytics with AI production insights",
+      "Root-cause release correlation across commits & providers",
+      "Cloudflare DNS/TLS checks & 90-day append-only audit log",
     ],
   },
   {
@@ -99,9 +99,9 @@ const TIERS: PricingTier[] = [
     features: [
       "Everything in Pro",
       "Isolated client & environment workspaces",
-      "Multi-approver MCP policies & tool allowlists",
+      "Per-workspace OAuth 2.1 Remote MCP access controls",
       "Cross-workspace cloud spend & scaling forecasts",
-      "1-year immutable audit log & custom webhooks",
+      "1-year append-only audit log & custom webhooks",
     ],
   },
 ];
@@ -153,22 +153,22 @@ const COMPARE_GROUPS: CompareGroup[] = [
     ],
   },
   {
-    title: "Live Infra Board & Sentinel",
+    title: "Live Infra Board & Analytics",
     rows: [
       {
-        label: "Multi-provider topology board",
+        label: "Multi-provider live topology board",
         values: { starter: true, pro: true, team: true },
       },
       {
-        label: "24/7 log watching & anomaly alerts",
+        label: "Live redacted log streaming (SSE)",
         values: { starter: true, pro: true, team: true },
       },
       {
-        label: "Log & trace retention",
+        label: "Analytics & log retention",
         values: { starter: "7 days", pro: "30 days", team: "1 year" },
       },
       {
-        label: "Cross-service root-cause correlation",
+        label: "Combined & per-project AI insights",
         values: { starter: false, pro: true, team: true },
       },
       {
@@ -178,18 +178,14 @@ const COMPARE_GROUPS: CompareGroup[] = [
     ],
   },
   {
-    title: "MCP & Governance",
+    title: "Remote MCP & Read-Only Safety",
     rows: [
       {
-        label: "Monitor MCP (Claude Code, Codex, Cursor)",
+        label: "Read-only Remote MCP (6 analytical tools)",
         values: { starter: true, pro: true, team: true },
       },
       {
-        label: "Human-in-the-loop prod approval queue",
-        values: { starter: false, pro: true, team: true },
-      },
-      {
-        label: "One-click coordinated rollbacks",
+        label: "Root-cause release trace correlation",
         values: { starter: false, pro: true, team: true },
       },
       {
@@ -197,7 +193,11 @@ const COMPARE_GROUPS: CompareGroup[] = [
         values: { starter: true, pro: true, team: true },
       },
       {
-        label: "Custom tool allowlists & multi-approvers",
+        label: "Zero env-var reads & zero write scopes",
+        values: { starter: true, pro: true, team: true },
+      },
+      {
+        label: "Per-workspace OAuth 2.1 MCP policies",
         values: { starter: false, pro: false, team: true },
       },
     ],
@@ -210,11 +210,11 @@ const COMPARE_GROUPS: CompareGroup[] = [
         values: { starter: true, pro: true, team: true },
       },
       {
-        label: "Env & secrets parity checks",
-        values: { starter: false, pro: true, team: true },
+        label: "Multi-repo project scoping",
+        values: { starter: true, pro: true, team: true },
       },
       {
-        label: "Immutable human & agent audit log",
+        label: "Append-only human & agent audit log",
         values: { starter: "7 days", pro: "90 days", team: "1 year" },
       },
       {
@@ -231,9 +231,9 @@ const COMPARE_GROUPS: CompareGroup[] = [
 
 const EVERY_PLAN_GUARANTEES = [
   "Zero hosting migration",
-  "Monitor or Deploy permission profiles",
-  "Cloudflare DNS-only scope",
-  "Human-gated production writes",
+  "Strictly read-only scopes",
+  "Zero env-var reads",
+  "Cloudflare DNS-only read",
 ] as const;
 
 const SPRING = { type: "spring" as const, stiffness: 460, damping: 38 };
@@ -280,8 +280,9 @@ export function PricingView() {
             </h1>
             <Reveal delay={0.06}>
               <p className="mt-5 max-w-140 text-[17px] leading-relaxed text-pretty text-muted-foreground sm:text-lg">
-                Start free with zero hosting migration. Upgrade when your team needs
-                always-on root-cause diagnosis and governed MCP rollbacks.
+                Start free with zero hosting migration and strictly read-only scopes.
+                Upgrade when your team needs unified multi-cloud analytics and AI
+                production insights.
               </p>
             </Reveal>
           </div>

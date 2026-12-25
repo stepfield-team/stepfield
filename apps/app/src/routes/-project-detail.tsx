@@ -22,13 +22,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   AlertTriangle,
+  ExternalLink,
   GitBranch,
   Plus,
   Trash2,
-  Undo2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { InfraCanvas } from "~/components/infra-board/infra-canvas";
 import { notifyBoardAction } from "~/components/infra-board/notify";
 import { ProjectAnalyticsPanel } from "~/components/project-analytics-panel";
@@ -174,9 +174,6 @@ export function ProjectDetailPage({
       void queryClient.invalidateQueries({ queryKey: ["project", orgId, projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ["projects", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, project?.id] });
-      void queryClient.invalidateQueries({
-        queryKey: ["project-detected-apps", orgId, project?.id],
-      });
     },
     onError: (err) => {
       toast.error("Could not update project", {
@@ -203,35 +200,6 @@ export function ProjectDetailPage({
     },
   });
 
-  const proposeRollback = useMutation({
-    mutationFn: (payload: {
-      provider: string;
-      projectId: string;
-      targetDeploymentId: string;
-    }) =>
-      api.createApproval(
-        {
-          projectId: project!.id,
-          action: "deployment:rollback",
-          targetSummary: `Rollback ${payload.provider} deployment to ${payload.targetDeploymentId}`,
-          payload,
-          expiresInMinutes: 60,
-        },
-        orgId,
-      ),
-    onSuccess: (created) => {
-      toast.success("Rollback proposal queued", {
-        description: `Proposal ${created.id.slice(0, 8)} is waiting for sign-off in Approvals.`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ["approvals"] });
-    },
-    onError: (err) => {
-      toast.error("Could not queue rollback", {
-        description: err instanceof Error ? err.message : "Please try again.",
-      });
-    },
-  });
-
   const updateIncident = useMutation({
     mutationFn: (args: { id: string; status: "open" | "investigating" | "resolved" }) =>
       api.updateIncident(args.id, { status: args.status }, orgId),
@@ -247,22 +215,6 @@ export function ProjectDetailPage({
       });
     },
   });
-
-  const boardRepositories = useMemo<ProjectRepository[]>(() => {
-    if (!project) return [];
-    if (project.repositories && project.repositories.length > 0) {
-      return project.repositories;
-    }
-    if (project.repoFullName) {
-      return [
-        {
-          repoFullName: project.repoFullName,
-          defaultBranch: project.defaultBranch ?? "main",
-        },
-      ];
-    }
-    return [];
-  }, [project]);
 
   if (projectQuery.isLoading) {
     return tab === "board" ? (
@@ -318,11 +270,6 @@ export function ProjectDetailPage({
         orgId={orgId}
         orgSlug={orgSlug}
         projectId={project.id}
-        projectSlug={project.slug}
-        projectName={project.name}
-        repoFullName={project.repoFullName}
-        defaultBranch={project.defaultBranch ?? "main"}
-        repositories={boardRepositories}
         board={boardQuery.data}
         projectDeployments={projectDeps}
         addDialogOpen={addServiceOpen}
@@ -358,9 +305,9 @@ export function ProjectDetailPage({
                 Releases tracked for {project.name}
               </p>
             </div>
-            <Button variant="accent" size="sm" onClick={() => openBoardTab(true)}>
+            <Button variant="secondary" size="sm" onClick={() => openBoardTab(true)}>
               <Plus className="size-3.5" aria-hidden />
-              Add service
+              Map services
             </Button>
           </div>
           {deploymentsQuery.isLoading ? (
@@ -368,11 +315,11 @@ export function ProjectDetailPage({
           ) : projectDeps.length === 0 ? (
             <EmptyState
               title="No deployments in this project yet"
-              description="Only deployments for this project's GitHub repository and deployments triggered from the Infra Board appear here."
+              description="Map your live Vercel, Railway, Render, or GitHub services onto the Infra Board to track every deployment here automatically."
               action={
-                <Button variant="accent" size="sm" onClick={() => openBoardTab(true)}>
+                <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
                   <Plus className="size-3.5" aria-hidden />
-                  Deploy on Infra Board
+                  Map services on Infra Board
                 </Button>
               }
             />
@@ -383,12 +330,12 @@ export function ProjectDetailPage({
                 <tr>
                   <th className="px-4 py-2.5 font-medium">Commit / ID</th>
                   <th className="px-4 py-2.5 font-medium">Summary</th>
-                  <th className="px-4 py-2.5 font-medium">Origin</th>
+                  <th className="px-4 py-2.5 font-medium">Source</th>
                   <th className="px-4 py-2.5 font-medium">Provider</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
                   <th className="px-4 py-2.5 font-medium">Duration</th>
                   <th className="px-4 py-2.5 font-medium">Started</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Action</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Link</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-sf-line">
@@ -402,7 +349,7 @@ export function ProjectDetailPage({
                     </td>
                     <td className="px-4 py-2.5">
                       <Badge variant="neutral" size="sm">
-                        {dep.origin === "stepfield" ? "Stepfield" : "GitHub repo"}
+                        {dep.origin === "github_repo" ? "GitHub repo" : "Provider sync"}
                       </Badge>
                     </td>
                     <td className="px-4 py-2.5 text-xs text-muted-foreground">
@@ -424,25 +371,16 @@ export function ProjectDetailPage({
                       {formatRelative(dep.startedAt)}
                     </td>
                     <td className="px-4 py-2.5 text-right">
-                      {dep.status === "ready" &&
-                      (dep.provider === "vercel" ||
-                        dep.provider === "render" ||
-                        dep.provider === "railway") ? (
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          disabled={proposeRollback.isPending}
-                          onClick={() =>
-                            proposeRollback.mutate({
-                              provider: dep.provider,
-                              projectId: String(dep.metadata.projectName ?? dep.serviceId ?? ""),
-                              targetDeploymentId: dep.externalDeploymentId,
-                            })
-                          }
+                      {dep.url ? (
+                        <a
+                          href={dep.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
                         >
-                          <Undo2 className="size-3" aria-hidden />
-                          Rollback
-                        </Button>
+                          Open
+                          <ExternalLink className="size-3" aria-hidden />
+                        </a>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>
                       )}

@@ -110,13 +110,13 @@ const BOARD_NODES: BoardNode[] = [
     sha: "srv_api_418",
     region: "us-east-1",
     sentinelNote:
-      "Sentinel correlated 18 webhook 502s to PR #418 lowering pool_max from 64 to 40. MCP rollback diff ready for approval.",
+      "Correlated 18 webhook 502s to PR #418 lowering pool_max from 64 to 40. Full release trace ready for your coding agent via MCP.",
     logs: [
       { time: "14:18:19", level: "info", msg: "Boot · pool_max=40 loaded" },
       { time: "14:21:03", level: "err", msg: "pg-pool timeout (40/40 busy)" },
       { time: "14:21:09", level: "err", msg: "POST /webhooks/stripe 502" },
     ],
-    mcpAction: "Approve rollback + pool_max → 64",
+    mcpAction: "Copy release trace via MCP",
     pos: { x: "59%", y: "6%" },
   },
   {
@@ -179,7 +179,7 @@ const BOARD_NODES: BoardNode[] = [
       { time: "14:21:02", level: "warn", msg: "14 waiting API clients" },
       { time: "14:21:20", level: "info", msg: "Disk IOPS nominal (22%)" },
     ],
-    mcpAction: "Approve pooler bump (64 slots)",
+    mcpAction: "Inspect pool telemetry via MCP",
     pos: { x: "5%", y: "74%" },
   },
 ];
@@ -590,9 +590,9 @@ export function HeroSection() {
           </h1>
 
           <p className="mt-5 max-w-150 animate-appear text-[16px] leading-[1.55] text-pretty text-foreground/75 [animation-delay:160ms] sm:text-[18px] sm:leading-[1.55]">
-            Stepfield maps your entire multi-provider stack on one live board—watched
-            24/7 by an always-on log sentinel and governed over MCP for Claude Code,
-            Codex, and Cursor.
+            Stepfield maps your entire multi-provider stack on one read-only live
+            board—unifying deployments, streaming logs, analytics, spend, and read-only
+            Remote MCP context for Claude Code, Codex, and Cursor.
           </p>
 
           <div className="mt-8 flex animate-appear flex-wrap items-center justify-center gap-2 [animation-delay:240ms] sm:gap-3">
@@ -947,8 +947,8 @@ export function HeroSection() {
                           Claude Code · MCP
                         </span>
                         <span className="inline-flex items-center gap-1 font-mono text-xs text-foreground/80">
-                          <ShieldCheck className="size-3 text-accent" strokeWidth={1.7} aria-hidden="true" />
-                          Human-gated
+                          <ShieldCheck className="size-3 text-status-ok" strokeWidth={1.7} aria-hidden="true" />
+                          Read-only
                         </span>
                       </div>
 
@@ -970,7 +970,7 @@ export function HeroSection() {
                           {isApproved ? (
                             <>
                               <Check className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                              Approved &amp; audited
+                              Trace copied · audited
                             </>
                           ) : (
                             selected.mcpAction
@@ -978,7 +978,7 @@ export function HeroSection() {
                         </button>
                       ) : (
                         <div className="mt-2.5 flex h-9 items-center justify-center rounded-full border border-border bg-card px-3 text-xs text-muted-foreground">
-                          Healthy · Sentinel active (Monitor)
+                          Healthy · Read-only sync active
                         </div>
                       )}
                     </div>

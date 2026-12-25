@@ -40,17 +40,17 @@ export function renderWelcomeEmail(params: {
       {
         title: "Connect GitHub first",
         detail:
-          "Link your repositories via the Stepfield GitHub App or a fine-grained token so every project maps to real commit SHAs.",
+          "Link your repositories with read-only metadata, deployments, and Actions scopes so every project tracks real commit SHAs.",
       },
       {
-        title: "Choose Monitor or Deploy profiles",
+        title: "Map deployed services read-only",
         detail:
-          "Start read-only for logs, drift, and spend visibility, or opt into Deploy scopes when you want provisioning and rollbacks.",
+          "Connect your existing cloud accounts with minimal read-only scopes—zero write permissions and zero environment-variable reads.",
       },
       {
-        title: "Keep changes auditable",
+        title: "Share safe Remote MCP context",
         detail:
-          "Mutations from coding agents wait in your Approval Queue and every action writes to your append-only audit log.",
+          "Connect Claude Code, Codex, or Cursor over OAuth 2.1 read-only MCP with every query logged in your append-only audit trail.",
       },
     ]),
     renderPrimaryButton(consoleUrl, "Open console"),
@@ -71,8 +71,8 @@ export function renderWelcomeEmail(params: {
       "",
       "Next steps:",
       "- Connect GitHub first to link repositories and commit SHAs.",
-      "- Choose Monitor or Deploy permission profiles per provider.",
-      "- Keep agent mutations gated behind your Approval Queue and audit log.",
+      "- Connect your existing cloud providers with strictly read-only scopes.",
+      "- Share read-only production context with coding agents over Remote MCP.",
       "",
       `Open console: ${consoleUrl}`,
     ].join("\n"),
@@ -237,20 +237,18 @@ export function renderSecurityAlertEmail(params: {
 export function renderProviderConnectedEmail(params: {
   organizationName: string;
   providerName: string;
-  profile: "monitor" | "deploy";
   authMethodLabel: string;
   actorLabel: string;
   connectionsUrl: string;
 }): RenderedEmail {
-  const profileLabel =
-    params.profile === "deploy" ? "Deploy (read & write)" : "Monitor (read-only)";
+  const accessLabel = "Read-only (no writes or env reads)";
   const body = [
     renderParagraph(
       `<strong style="color:${EMAIL_PALETTE.text};">${escapeHtml(params.providerName)}</strong> was connected to <strong style="color:${EMAIL_PALETTE.text};">${escapeHtml(params.organizationName)}</strong>. Credentials are encrypted with AES-256-GCM and stay on the API server.`,
     ),
     renderDetailRows([
       { label: "Provider", value: params.providerName },
-      { label: "Profile", value: profileLabel },
+      { label: "Access", value: accessLabel },
       { label: "Method", value: params.authMethodLabel },
       { label: "Connected by", value: params.actorLabel },
     ]),
@@ -261,61 +259,18 @@ export function renderProviderConnectedEmail(params: {
     subject: `${params.providerName} connected to ${params.organizationName}`,
     html: renderEmailShell({
       title: `${params.providerName} connected`,
-      preheader: `${params.providerName} linked with the ${profileLabel} profile.`,
+      preheader: `${params.providerName} linked with read-only access.`,
       bodyHtml: body,
       footerReason:
         "You received this security audit email because you manage workspace connections.",
     }),
     text: [
       `${params.providerName} was connected to ${params.organizationName}.`,
-      `Profile: ${profileLabel}`,
+      `Access: ${accessLabel}`,
       `Method: ${params.authMethodLabel}`,
       `Connected by: ${params.actorLabel}`,
       "",
       `Manage connections: ${params.connectionsUrl}`,
-    ].join("\n"),
-  };
-}
-
-export function renderApprovalRequestedEmail(params: {
-  organizationName: string;
-  action: string;
-  providerName: string;
-  target: string;
-  requestedBy: string;
-  summary: string;
-  approvalsUrl: string;
-}): RenderedEmail {
-  const body = [
-    renderParagraph(escapeHtml(params.summary)),
-    renderDetailRows([
-      { label: "Workspace", value: params.organizationName },
-      { label: "Action", value: params.action, mono: true },
-      { label: "Provider", value: params.providerName },
-      { label: "Target", value: params.target, mono: true },
-      { label: "Requested by", value: params.requestedBy },
-    ]),
-    renderPrimaryButton(params.approvalsUrl, "Review approval"),
-  ].join("");
-
-  return {
-    subject: `Approval needed: ${params.action} on ${params.providerName}`,
-    html: renderEmailShell({
-      title: "Approval required",
-      preheader: `${params.requestedBy} requested ${params.action} on ${params.target}.`,
-      bodyHtml: body,
-      footerReason:
-        "No production change runs until a workspace admin approves or rejects this request.",
-    }),
-    text: [
-      `Approval required in ${params.organizationName}.`,
-      params.summary,
-      `Action: ${params.action}`,
-      `Provider: ${params.providerName}`,
-      `Target: ${params.target}`,
-      `Requested by: ${params.requestedBy}`,
-      "",
-      `Review approval: ${params.approvalsUrl}`,
     ].join("\n"),
   };
 }

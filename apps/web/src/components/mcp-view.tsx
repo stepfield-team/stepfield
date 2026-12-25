@@ -50,8 +50,7 @@ const AGENT_CONFIGS: Record<
     file: "~/.codex/config.toml",
     snippet: `[mcp_servers.stepfield]
 url = "https://api.stepfield.dev/mcp"
-bearer_token_env_var = "STEPFIELD_MCP_TOKEN"
-approval_mode = "prod-strict"`,
+bearer_token_env_var = "STEPFIELD_MCP_TOKEN"`,
   },
   cursor: {
     id: "cursor",
@@ -73,57 +72,51 @@ approval_mode = "prod-strict"`,
 const MCP_TOOLS = [
   {
     tool: "stepfield_topology_get",
-    mode: "Monitor",
-    desc: "Returns connected services, deploys, and live upstream/downstream dependencies.",
-    gated: false,
+    mode: "Read-only",
+    desc: "Returns mapped services, providers, URLs, regions, and health status for the workspace or a project.",
   },
   {
     tool: "stepfield_analytics_get",
-    mode: "Monitor",
-    desc: "Reads combined workspace or per-project deployments, traffic, errors, and spend.",
-    gated: false,
+    mode: "Read-only",
+    desc: "Reads combined workspace or per-project deployments, traffic, errors, uptime, email, and spend.",
   },
   {
     tool: "stepfield_deployments_list",
-    mode: "Monitor",
-    desc: "Lists tracked deployments scoped to your project GitHub repos and Stepfield runs.",
-    gated: false,
+    mode: "Read-only",
+    desc: "Lists recent synced production and preview deployments across your connected providers.",
   },
   {
     tool: "stepfield_logs_tail",
-    mode: "Monitor",
-    desc: "Streams redacted build and runtime logs across connected hosts.",
-    gated: false,
+    mode: "Read-only",
+    desc: "Streams redacted build and runtime logs across active read-only connectors.",
   },
   {
-    tool: "stepfield_service_deploy_propose",
-    mode: "Human-gated",
-    desc: "Queues a service or stack deploy proposal for named human sign-off.",
-    gated: true,
+    tool: "stepfield_release_trace",
+    mode: "Read-only",
+    desc: "Correlates open incidents with recent deployments and root-cause commit SHAs.",
   },
   {
-    tool: "stepfield_deploy_rollback_propose",
-    mode: "Human-gated",
-    desc: "Queues a coordinated rollback to a healthy snapshot; waits for named sign-off.",
-    gated: true,
+    tool: "stepfield_spend_summary",
+    mode: "Read-only",
+    desc: "Returns cross-provider monthly spend snapshots recorded for the workspace.",
   },
 ];
 
 const TIERS = [
   {
     num: "01",
-    title: "Monitor telemetry",
-    body: "Agents inspect live logs, release graphs, and spend freely without holding raw Vercel, Render, Railway, or Postgres credentials.",
+    title: "Strictly read-only tools",
+    body: "Agents inspect live topology, logs, analytics, release traces, and spend without holding raw Vercel, Render, Railway, or Postgres credentials.",
   },
   {
     num: "02",
-    title: "Dry-run validation",
-    body: "Before proposing a fix, agents validate env parity, migration safety, and rollback snapshots against live state.",
+    title: "Zero write surface",
+    body: "Stepfield exposes no deployment, delete, restart, DNS-edit, or env-var-read tools—so no prompt can ever mutate live production.",
   },
   {
     num: "03",
-    title: "Human-approved writes",
-    body: "Every production mutation pauses at a named approval gate and writes a sealed entry to your immutable audit stream.",
+    title: "OAuth 2.1 + append-only audit",
+    body: "Every workspace-scoped MCP session authenticates over OAuth 2.1 with org_id JWT claims and logs every query to audit.audit_events.",
   },
 ];
 
@@ -155,14 +148,14 @@ export function McpView() {
               <BurnHeading
                 trigger="load"
                 delayMs={80}
-                text="Governed production control over Remote MCP"
+                text="Read-only production intelligence over Remote MCP"
               />
             </h1>
 
             <p className="mt-5 max-w-150 animate-appear text-[16px] leading-[1.55] text-pretty text-foreground/75 [animation-delay:150ms] sm:text-[18px]">
-              Connect Claude Code, Codex, and Cursor to live production telemetry and
-              dry-run rollback tools—with human sign-off gates and immutable audit logs on
-              every write.
+              Connect Claude Code, Codex, and Cursor to live topology, redacted logs,
+              analytics, and release traces—strictly read-only with OAuth 2.1 and
+              append-only audit logs.
             </p>
 
             <div className="mt-8 flex animate-appear flex-wrap items-center justify-center gap-2 [animation-delay:220ms] sm:gap-3">
@@ -201,8 +194,8 @@ export function McpView() {
             </h2>
             <Reveal delay={0.05}>
               <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[17px]">
-                Add the Remote MCP server once—every tool call enforces your environment
-                policy automatically.
+                Add the Remote MCP server once—every tool call is strictly read-only,
+                org-scoped, and logged in your workspace audit trail.
               </p>
             </Reveal>
           </div>
@@ -282,10 +275,10 @@ export function McpView() {
                 <div className="flex items-center justify-between gap-2 border-b border-border pb-4">
                   <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
                     <McpAgent className="size-4 text-accent" aria-hidden="true" />
-                    Scoped MCP tool allowlist
+                    Read-only MCP tool catalog
                   </span>
                   <span className="font-mono text-xs text-muted-foreground">
-                    prod-strict
+                    6 read tools
                   </span>
                 </div>
 
@@ -296,13 +289,7 @@ export function McpView() {
                         <code className="font-mono text-xs font-medium text-foreground">
                           {row.tool}
                         </code>
-                        <span
-                          className={`shrink-0 rounded-full px-2.5 py-0.5 font-mono text-xs ${
-                            row.gated
-                              ? "bg-accent-soft text-accent-ink"
-                              : "bg-card text-muted-foreground"
-                          }`}
-                        >
+                        <span className="shrink-0 rounded-full bg-card px-2.5 py-0.5 font-mono text-xs text-muted-foreground">
                           {row.mode}
                         </span>
                       </div>
@@ -317,7 +304,7 @@ export function McpView() {
               <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-card/80 px-4 py-3 text-xs text-foreground/90">
                 <ShieldCheck className="size-4 shrink-0 text-status-ok" aria-hidden="true" />
                 <span>
-                  Every invocation records caller agent, commit target, and approver.
+                  Every query records caller agent, org scope, and timestamp — zero write tools exist.
                 </span>
               </div>
             </div>

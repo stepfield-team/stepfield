@@ -30,9 +30,8 @@ export interface PlanEntitlements {
   maxMembersPerOrg: number | null;
   logRetentionDays: number;
   auditRetentionDays: number;
-  approvalsEnabled: boolean;
-  multiApproverEnabled: boolean;
-  rollbacksEnabled: boolean;
+  aiInsightsEnabled: boolean;
+  customMcpPoliciesEnabled: boolean;
 }
 
 /**
@@ -53,26 +52,24 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     maxMembersPerOrg: 2,
     logRetentionDays: 7,
     auditRetentionDays: 7,
-    approvalsEnabled: false,
-    multiApproverEnabled: false,
-    rollbacksEnabled: false,
+    aiInsightsEnabled: false,
+    customMcpPoliciesEnabled: false,
   },
   pro: {
     id: "pro",
     name: "Pro",
-    tagline: "For teams running always-on diagnosis and human-approved MCP rollbacks.",
+    tagline: "For teams unifying multi-cloud analytics, topology, and AI insights.",
     monthlyPriceUsd: 19,
     yearlyPriceUsd: 15,
     maxOrgsPerOwner: 3,
     maxProjectsPerOrg: 10,
-    maxConnectionsPerOrg: 18,
+    maxConnectionsPerOrg: 17,
     maxServicesPerOrg: null,
     maxMembersPerOrg: 10,
     logRetentionDays: 30,
     auditRetentionDays: 90,
-    approvalsEnabled: true,
-    multiApproverEnabled: false,
-    rollbacksEnabled: true,
+    aiInsightsEnabled: true,
+    customMcpPoliciesEnabled: false,
   },
   team: {
     id: "team",
@@ -87,9 +84,8 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     maxMembersPerOrg: null,
     logRetentionDays: 365,
     auditRetentionDays: 365,
-    approvalsEnabled: true,
-    multiApproverEnabled: true,
-    rollbacksEnabled: true,
+    aiInsightsEnabled: true,
+    customMcpPoliciesEnabled: true,
   },
 };
 
@@ -139,9 +135,8 @@ export const BillingSummarySchema = z.object({
     maxMembersPerOrg: z.number().int().nullable(),
     logRetentionDays: z.number().int(),
     auditRetentionDays: z.number().int(),
-    approvalsEnabled: z.boolean(),
-    multiApproverEnabled: z.boolean(),
-    rollbacksEnabled: z.boolean(),
+    aiInsightsEnabled: z.boolean(),
+    customMcpPoliciesEnabled: z.boolean(),
   }),
   usage: z.object({
     orgsOwned: QuotaMeterSchema,

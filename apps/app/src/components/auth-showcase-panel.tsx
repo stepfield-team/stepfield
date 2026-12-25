@@ -16,13 +16,13 @@ interface StageStep {
 
 const STAGES: StageStep[] = [
   {
-    id: "deploy",
-    tab: "Deploy stack",
-    title: "Full stack live in your own accounts",
-    subtitle: "Neon PG, Upstash Redis, Render API & Vercel wired server-side",
-    badge: "Your cloud",
+    id: "topology",
+    tab: "Map stack",
+    title: "Live production mapped across your clouds",
+    subtitle: "Vercel, Railway, Neon PG, Upstash Redis & Cloudflare DNS synced read-only",
+    badge: "Read-only",
     caption:
-      "Provision databases, caches, APIs, frontends, and DNS in one click inside your own cloud accounts—zero lock-in.",
+      "Connect your existing cloud accounts with minimal read-only scopes and map already-deployed services onto one Infra Board.",
     railProgress: 0.35,
     palette: "titanium",
     icon: Layers,
@@ -40,13 +40,13 @@ const STAGES: StageStep[] = [
     icon: Activity,
   },
   {
-    id: "approve",
-    tab: "MCP sign-off",
-    title: "Claude Code proposed rollback · approved",
-    subtitle: "Scoped Remote MCP dry-run verified · audit stream #8841",
-    badge: "Approved",
+    id: "mcp",
+    tab: "Read-only MCP",
+    title: "Claude Code queried release trace & live logs",
+    subtitle: "OAuth 2.1 read-only Remote MCP · audit stream #8841",
+    badge: "0 writes",
     caption:
-      "Connect Claude Code, Codex, or Cursor over Remote MCP—every AI-proposed write waits for named human approval.",
+      "Connect Claude Code, Codex, or Cursor over Remote MCP—strictly read-only analytical tools with zero raw provider keys.",
     railProgress: 0.9,
     palette: "steel-teal",
     icon: Check,
@@ -54,10 +54,10 @@ const STAGES: StageStep[] = [
 ];
 
 const RAIL_POINTS = [
-  { label: "Deploy stack", left: "10%", threshold: 0.1 },
-  { label: "Track metrics", left: "35%", threshold: 0.35 },
+  { label: "Connect", left: "10%", threshold: 0.1 },
+  { label: "Map stack", left: "35%", threshold: 0.35 },
   { label: "AI insights", left: "65%", threshold: 0.65 },
-  { label: "MCP sign-off", left: "90%", threshold: 0.9 },
+  { label: "Read-only MCP", left: "90%", threshold: 0.9 },
 ];
 
 const AUTO_MS = 5200;

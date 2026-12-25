@@ -3,5 +3,5 @@ export * from "./errors";
 export * from "./connections";
 export * from "./operations";
 export * from "./governance";
-export * from "./deploy";
+export * from "./board";
 export * from "./analytics";

@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Rocket,
   Server,
-  ShieldAlert,
 } from "lucide-react";
 import { useState } from "react";
 import {
@@ -199,47 +198,25 @@ export function OverviewPage() {
         </div>
       </div>
 
-      {/* Conditional Action Banners (Pending MCP Approvals / Open Incidents) */}
-      {(summary?.kpis.pendingApprovals ?? 0) > 0 || (summary?.kpis.openIncidents ?? 0) > 0 ? (
+      {/* Conditional Incident Banner */}
+      {(summary?.kpis.openIncidents ?? 0) > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-status-warn/30 bg-status-warn/8 px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-4 text-foreground">
-            {(summary?.kpis.pendingApprovals ?? 0) > 0 ? (
-              <span className="inline-flex items-center gap-2">
-                <ShieldAlert className="size-4 text-status-warn" aria-hidden />
-                <strong className="font-mono font-medium tabular-nums">
-                  {summary?.kpis.pendingApprovals}
-                </strong>{" "}
-                MCP approval{summary?.kpis.pendingApprovals === 1 ? "" : "s"} waiting for
-                sign-off
-              </span>
-            ) : null}
-            {(summary?.kpis.openIncidents ?? 0) > 0 ? (
-              <span className="inline-flex items-center gap-2">
-                <AlertTriangle className="size-4 text-status-alert" aria-hidden />
-                <strong className="font-mono font-medium tabular-nums">
-                  {summary?.kpis.openIncidents}
-                </strong>{" "}
-                open deployment incident{summary?.kpis.openIncidents === 1 ? "" : "s"}
-              </span>
-            ) : null}
+            <span className="inline-flex items-center gap-2">
+              <AlertTriangle className="size-4 text-status-alert" aria-hidden />
+              <strong className="font-mono font-medium tabular-nums">
+                {summary?.kpis.openIncidents}
+              </strong>{" "}
+              open deployment incident{summary?.kpis.openIncidents === 1 ? "" : "s"}
+            </span>
           </div>
           <div className="flex items-center gap-4">
-            {(summary?.kpis.pendingApprovals ?? 0) > 0 ? (
-              <WorkspaceLink
-                href={wsHref("approvals")}
-                className="font-medium text-accent hover:text-accent-hover"
-              >
-                Review approvals →
-              </WorkspaceLink>
-            ) : null}
-            {(summary?.kpis.openIncidents ?? 0) > 0 ? (
-              <WorkspaceLink
-                href={wsHref("incidents")}
-                className="font-medium text-foreground hover:underline"
-              >
-                View incidents →
-              </WorkspaceLink>
-            ) : null}
+            <WorkspaceLink
+              href={wsHref("incidents")}
+              className="font-medium text-foreground hover:underline"
+            >
+              View incidents →
+            </WorkspaceLink>
           </div>
         </div>
       ) : null}
@@ -256,8 +233,8 @@ export function OverviewPage() {
               value={String(summary.kpis.totalDeployments)}
               sublabel={
                 summary.kpis.deploySuccessRate !== null
-                  ? `${summary.kpis.deploySuccessRate}% ready · ${summary.kpis.stepfieldDeployments} via Stepfield`
-                  : `${summary.kpis.stepfieldDeployments} Stepfield · ${summary.kpis.githubDeployments} GitHub`
+                  ? `${summary.kpis.deploySuccessRate}% ready across clouds`
+                  : `Synced across ${summary.kpis.totalProjects} project${summary.kpis.totalProjects === 1 ? "" : "s"}`
               }
               icon={<Rocket className="size-4" aria-hidden />}
               actionHref={wsHref("deployments")}
@@ -359,7 +336,7 @@ export function OverviewPage() {
                   Projects ({summary.projectBreakdown.length})
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  Open any project for its visual Infra Board, one-click stack deploy,
+                  Open any project for its live Infra Board, streaming logs,
                   and project-wise analytics.
                 </p>
               </div>
@@ -378,8 +355,8 @@ export function OverviewPage() {
 
             {summary.projectBreakdown.length === 0 ? (
               <EmptyState
-                title="Create your first project to start deploying"
-                description="Link a GitHub repository, arrange your Vercel, Render, Railway, Neon, Supabase, Upstash, or Cloudflare DNS stack on the Infra Board, and deploy in one click into your own accounts."
+                title="Create your first project to map production"
+                description="Link your GitHub repositories and map deployed services from Vercel, Render, Railway, Neon, Supabase, Upstash, Cloudflare DNS, Sentry, and PostHog on one read-only Infra Board."
                 action={
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
@@ -472,7 +449,7 @@ export function OverviewPage() {
                       {proj.latestDeploymentStatus ? (
                         <StatusPill status={proj.latestDeploymentStatus} />
                       ) : (
-                        <span className="text-xs text-muted-foreground">Ready to deploy</span>
+                        <span className="text-xs text-muted-foreground">Synced</span>
                       )}
 
                       <div className="flex items-center gap-1.5">
@@ -509,7 +486,7 @@ export function OverviewPage() {
                 Recent tracked deployments
               </h2>
               <p className="text-xs text-muted-foreground">
-                Project GitHub repos &amp; Stepfield one-click deploys only
+                Synced releases across your mapped project infrastructure
               </p>
             </div>
             <WorkspaceLink
@@ -521,8 +498,8 @@ export function OverviewPage() {
           </div>
           {recentDeps.length === 0 ? (
             <p className="px-4 py-8 text-center text-xs text-muted-foreground">
-              No deployments tracked yet. Deploy from a project&apos;s Infra Board or push
-              to a connected project&apos;s GitHub repository.
+              No deployments tracked yet. Map your live services on a project&apos;s Infra
+              Board or sync a connected provider.
             </p>
           ) : (
             <ul className="divide-y divide-sf-line">
@@ -545,11 +522,11 @@ export function OverviewPage() {
                       <span>
                         {dep.projectId
                           ? (projectNameById.get(dep.projectId) ?? "Project")
-                          : "Stepfield"}
+                          : "Workspace"}
                       </span>
                       <span>·</span>
                       <span>
-                        {dep.origin === "stepfield" ? "Stepfield deploy" : "GitHub repo"}
+                        {dep.origin === "github_repo" ? "GitHub repo" : dep.provider}
                       </span>
                       {dep.durationMs ? (
                         <>
@@ -579,7 +556,6 @@ export function OverviewPage() {
               scope="workspace"
               connectionsHref={wsHref("connections")}
               incidentsHref={wsHref("incidents")}
-              approvalsHref={wsHref("approvals")}
               deploymentsHref={wsHref("deployments")}
               spendHref={wsHref("spend")}
             />
@@ -610,9 +586,9 @@ export function OverviewPage() {
               </div>
 
               <p className="mt-3 text-xs/relaxed text-muted-foreground">
-                Pair Stepfield&apos;s analytics insights with your own coding agent.
-                Agents read topology, deployments, and logs freely—while every proposed
-                deploy or rollback pauses in your Approval Queue.
+                Pair Stepfield&apos;s unified production intelligence with your own coding
+                agent. Agents inspect topology, deployments, spend, and redacted logs
+                strictly read-only—never touching live production state.
               </p>
 
               <div className="mt-3.5 flex items-center justify-between gap-2 rounded-lg border border-sf-line bg-sf-inset px-3 py-2">
@@ -639,10 +615,10 @@ export function OverviewPage() {
                 <ArrowRight className="size-3.5" aria-hidden />
               </WorkspaceLink>
               <WorkspaceLink
-                href={wsHref("approvals")}
+                href={wsHref("audit")}
                 className="font-medium text-muted-foreground hover:text-foreground"
               >
-                Approval Queue →
+                Audit Trail →
               </WorkspaceLink>
             </div>
           </Card>

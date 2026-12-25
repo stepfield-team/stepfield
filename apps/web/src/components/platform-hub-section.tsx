@@ -58,26 +58,26 @@ const ALL_ITEMS: HubItem[] = [
     tag: "Topology",
     title: "Live infra board",
     description:
-      "Map and one-click deploy every host, database, and DNS record in your own accounts.",
+      "Map every deployed host, database, cache, and DNS record from your own accounts onto one live canvas.",
     palette: "titanium",
     pillPrefix: "Connected to",
     pillSubject: "acme-prod topology",
-    windowTitle: "Infra Studio",
+    windowTitle: "Infra Board",
     windowSlug: "acme-prod",
     headerRight: "action",
   },
   {
     id: "sentinel",
     num: "02",
-    tag: "Sentinel",
-    title: "Always-on log sentinel",
+    tag: "Live logs",
+    title: "Live log streams",
     description:
-      "A background AI watcher streams production logs 24/7 and notifies you the moment behavior drifts.",
+      "Tail redacted build and runtime logs across providers and spot anomalies before users report them.",
     palette: "cobalt-steel",
-    pillPrefix: "Watching",
+    pillPrefix: "Streaming",
     pillSubject: "14 live log streams",
-    windowTitle: "Sentinel",
-    windowSlug: "watch-418",
+    windowTitle: "Log Stream",
+    windowSlug: "core-api",
     headerRight: "running",
   },
   {
@@ -86,7 +86,7 @@ const ALL_ITEMS: HubItem[] = [
     tag: "Release graph",
     title: "Root-cause release graph",
     description:
-      "Ties error spikes, slow queries, and failed jobs back to the exact commit or secret change.",
+      "Ties error spikes, slow queries, and failed jobs back to the exact commit or deployment SHA.",
     palette: "champagne-bronze",
     pillPrefix: "Correlated to",
     pillSubject: "core-api · PR #418",
@@ -97,29 +97,29 @@ const ALL_ITEMS: HubItem[] = [
   {
     id: "mcp",
     num: "04",
-    tag: "MCP control",
-    title: "Remote MCP control",
+    tag: "MCP context",
+    title: "Read-only Remote MCP",
     description:
-      "Scoped production tools and live context for Claude Code, Codex, and Cursor—human-gated by default.",
+      "Scoped read-only production context for Claude Code, Codex, and Cursor—zero writes, zero raw keys.",
     palette: "steel-teal",
     pillPrefix: "Connected over",
     pillSubject: "api.stepfield.dev/mcp",
     windowTitle: "MCP Tools",
-    windowSlug: "prod-strict",
+    windowSlug: "read-only",
     headerRight: "search",
   },
   {
     id: "gates",
     num: "05",
-    tag: "Readiness",
-    title: "Deploy & rollback gates",
+    tag: "Checks",
+    title: "DNS, TLS & audit checks",
     description:
-      "Env parity checks, SSL/DNS verification, readiness gates, and coordinated one-click rollbacks.",
+      "Verify Cloudflare DNS-only records, SSL/TLS health, and review every access in an append-only audit log.",
     palette: "pewter-sage",
-    pillPrefix: "Release gate",
-    pillSubject: "core-api@dpl_8b2f09a",
-    windowTitle: "Rollback #418",
-    windowSlug: "Approval",
+    pillPrefix: "Verified",
+    pillSubject: "acme-prod · DNS & audit",
+    windowTitle: "Health & Audit",
+    windowSlug: "Read-only",
     headerRight: "branch",
   },
   {
@@ -275,13 +275,13 @@ function BoardFlowView({ reduced }: { reduced: boolean }) {
           <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-white/8 text-foreground">
             <Bell className="size-3.5" strokeWidth={1.7} aria-hidden="true" />
           </span>
-          <span className="truncate text-xs font-semibold text-foreground">Sentinel inspector</span>
+          <span className="truncate text-xs font-semibold text-foreground">Service inspector</span>
         </div>
         <dl className="mt-2.5 space-y-1.5 text-xs">
           {[
             ["Trigger", "PR #418"],
             ["Pool", "40 / 40 busy"],
-            ["Action", "Rollback ready"],
+            ["Access", "Read-only"],
           ].map(([k, v]) => (
             <div key={k} className="flex items-center justify-between gap-2">
               <dt className="text-muted-foreground">{k}</dt>
@@ -300,12 +300,12 @@ function BoardFlowView({ reduced }: { reduced: boolean }) {
 function SentinelHarnessView({ reduced }: { reduced: boolean }) {
   const rows = [
     { icon: Radio, label: "Log streams attached", meta: "14 hosts · live" },
-    { icon: Lock, label: "Granted logs:read", meta: "Monitor profile" },
+    { icon: Lock, label: "Granted read-only scope", meta: "0 write grants" },
     { icon: Activity, label: "Anomaly spike isolated", meta: "18× 502 / 60s" },
     { icon: GitBranch, label: "Correlated deploy SHA", meta: "9c4a12f · PR #418" },
-    { icon: CodeFile, label: "Pool ceiling drift found", meta: "pool_max 64 → 40" },
-    { icon: ShieldCheck, label: "Dry-run diff verified", meta: "0 breaking edits" },
-    { icon: Bell, label: "Alert dispatched", meta: "#prod-ops" },
+    { icon: CodeFile, label: "Pool saturation flagged", meta: "38 / 40 active" },
+    { icon: ShieldCheck, label: "Env secrets untouched", meta: "0 secret reads" },
+    { icon: Bell, label: "Incident insight raised", meta: "Project detail" },
   ];
 
   return (
@@ -420,10 +420,10 @@ function SentinelHarnessView({ reduced }: { reduced: boolean }) {
       >
         <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Power className="size-3.5 text-foreground/80" strokeWidth={1.7} aria-hidden="true" />
-          Monitor or Deploy profiles
+          Strictly read-only
         </p>
         <p className="mt-1 text-muted-foreground text-xs/relaxed">
-          Stay read-only in Monitor mode, or opt into Deploy for gated writes and provisioning.
+          Reads live telemetry, deploys, and logs—never environment secrets or live writes.
         </p>
       </motion.div>
     </div>
@@ -532,16 +532,16 @@ function ReleaseGraphView({ reduced }: { reduced: boolean }) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 04 · Remote MCP Control — Tool Catalog Grid + Floating Run Dialog          */
+/* 04 · Read-Only Remote MCP — Tool Catalog Grid + Floating Query Dialog      */
 /* -------------------------------------------------------------------------- */
 function McpCatalogView({ reduced }: { reduced: boolean }) {
   const tools = [
-    { title: "Rollback deploy", sub: "Railway · core-api", meta: "Human-gated", active: true, Icon: Workflow },
-    { title: "Stream live logs", sub: "14 connected hosts", meta: "Monitor", active: false, Icon: TerminalSquare },
-    { title: "Check env parity", sub: "Vercel ↔ Railway", meta: "Monitor", active: false, Icon: ShieldCheck },
-    { title: "Inspect DB pooler", sub: "Supabase · PG 16", meta: "Monitor", active: false, Icon: Database },
-    { title: "Replay failed jobs", sub: "Inngest durable", meta: "Human-gated", active: false, Icon: Refresh },
-    { title: "Read audit trail", sub: "Append-only DB table", meta: "Monitor", active: false, Icon: Fingerprint },
+    { title: "Read topology", sub: "Mapped project board", meta: "Read-only", active: true, Icon: Workflow },
+    { title: "Tail live logs", sub: "Redacted streams", meta: "Read-only", active: false, Icon: TerminalSquare },
+    { title: "Query analytics", sub: "Workspace or project", meta: "Read-only", active: false, Icon: Activity },
+    { title: "List deployments", sub: "Tracked project repos", meta: "Read-only", active: false, Icon: Server },
+    { title: "Trace release", sub: "Commit ↔ spike", meta: "Read-only", active: false, Icon: GitBranch },
+    { title: "Read spend summary", sub: "Connected providers", meta: "Read-only", active: false, Icon: Database },
   ];
 
   return (
@@ -579,7 +579,7 @@ function McpCatalogView({ reduced }: { reduced: boolean }) {
                       : "border border-white/10 bg-white/5 text-foreground/85"
                   }`}
                 >
-                  Run
+                  Read
                 </span>
               </div>
             </motion.div>
@@ -596,15 +596,15 @@ function McpCatalogView({ reduced }: { reduced: boolean }) {
       >
         <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Play className="size-3 text-accent" strokeWidth={2} aria-hidden="true" />
-          Invoke: rollback_deploy
+          Invoke: stepfield_release_trace
         </p>
 
         <div className="mt-3 space-y-2.5">
           <div>
-            <p className="text-xs text-muted-foreground">Target snapshot</p>
+            <p className="text-xs text-muted-foreground">Target deployment</p>
             <div className="mt-1 flex items-center gap-2 rounded-lg border border-white/12 bg-[#0e0f12] px-2.5 py-1.5 font-mono text-xs text-foreground">
               <Server className="size-3 text-muted-foreground" aria-hidden="true" />
-              <span>core-api@dpl_8b2f09a</span>
+              <span>core-api@9c4a12f</span>
             </div>
           </div>
 
@@ -613,7 +613,7 @@ function McpCatalogView({ reduced }: { reduced: boolean }) {
             <div className="mt-1 flex items-center justify-between rounded-lg border border-white/12 bg-[#0e0f12] px-2.5 py-1.5 text-xs text-foreground">
               <span className="inline-flex items-center gap-1.5">
                 <McpAgent className="size-3 text-accent" aria-hidden="true" />
-                Claude Code · prod-strict
+                Claude Code · read-only
               </span>
               <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
             </div>
@@ -622,10 +622,10 @@ function McpCatalogView({ reduced }: { reduced: boolean }) {
 
         <div className="mt-3.5 flex items-center justify-end gap-2">
           <span className="rounded-lg border border-white/10 bg-white/4 px-2.5 py-1 text-xs text-muted-foreground">
-            Dry-run
+            0 writes
           </span>
           <span className="rounded-lg bg-white px-3 py-1 text-xs font-semibold text-[#0c0c0d]">
-            Request gate
+            Run query
           </span>
         </div>
       </motion.div>
@@ -634,19 +634,19 @@ function McpCatalogView({ reduced }: { reduced: boolean }) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 05 · Deploy & Rollback Gates — Approval Ring + Gates + Audit + Sign-off    */
+/* 05 · DNS, TLS & Audit Checks — Verification Ring + Checks + Audit Trail    */
 /* -------------------------------------------------------------------------- */
 function GateApprovalView({ reduced }: { reduced: boolean }) {
   const gates = [
-    { label: "Env parity gate", meta: "Vercel ↔ Railway", ok: true },
-    { label: "SSL & DNS re-scan", meta: "Valid · 84d left", ok: true },
-    { label: "Rollback snapshot", meta: "dpl_8b2f09a pinned", ok: true },
-    { label: "Named approver", meta: "Waiting", ok: false },
+    { label: "Cloudflare DNS & TLS", meta: "Valid · 84d left", ok: true },
+    { label: "Read-only OAuth scopes", meta: "0 write grants", ok: true },
+    { label: "Env secrets excluded", meta: "Never requested", ok: true },
+    { label: "Append-only audit log", meta: "Active", ok: true },
   ];
 
   return (
     <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-      {/* Top change summary banner */}
+      {/* Top verification summary banner */}
       <motion.div
         initial={reduced ? false : { opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
@@ -655,24 +655,23 @@ function GateApprovalView({ reduced }: { reduced: boolean }) {
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-white text-[#0c0c0d]">
-            <GitPullRequest className="size-4" strokeWidth={1.9} aria-hidden="true" />
+            <ShieldCheck className="size-4" strokeWidth={1.9} aria-hidden="true" />
           </span>
           <div className="min-w-0">
             <p className="truncate text-xs font-semibold text-foreground">
-              Restore pool_max 40 → 64
+              Read-only boundary verified
             </p>
             <p className="truncate text-xs text-muted-foreground">
-              Drafted via Claude Code · 2 files
+              Zero write tokens · 0 env-var reads
             </p>
           </div>
         </div>
-        <span className="shrink-0 font-mono text-xs">
-          <span className="text-status-ok">+14</span>{" "}
-          <span className="text-accent-ink">-6</span>
+        <span className="shrink-0 font-mono text-xs text-status-ok">
+          4/4 ok
         </span>
       </motion.div>
 
-      {/* Center approval ring + 4 gate statuses */}
+      {/* Center verification ring + 4 read-only checks */}
       <div className="flex items-center gap-4 px-1">
         <div className="relative flex size-23 shrink-0 items-center justify-center">
           <svg viewBox="0 0 100 100" className="size-full -rotate-90" aria-hidden="true">
@@ -686,14 +685,14 @@ function GateApprovalView({ reduced }: { reduced: boolean }) {
               strokeWidth="8"
               strokeLinecap="round"
               strokeDasharray="251"
-              initial={reduced ? { strokeDashoffset: 63 } : { strokeDashoffset: 251 }}
-              animate={{ strokeDashoffset: 63 }}
+              initial={reduced ? { strokeDashoffset: 0 } : { strokeDashoffset: 251 }}
+              animate={{ strokeDashoffset: 0 }}
               transition={reduced ? { duration: 0 } : { duration: 0.8, delay: 0.08, ease: EASE }}
             />
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="text-base leading-none font-semibold text-foreground">3/4</span>
-            <span className="mt-1 text-xs text-muted-foreground">gates</span>
+            <span className="text-base leading-none font-semibold text-foreground">4/4</span>
+            <span className="mt-1 text-xs text-muted-foreground">checks</span>
           </div>
         </div>
 
@@ -707,22 +706,12 @@ function GateApprovalView({ reduced }: { reduced: boolean }) {
               className="flex items-center justify-between gap-2 py-2 text-xs"
             >
               <span className="flex min-w-0 items-center gap-2 text-foreground">
-                <span
-                  className={`flex size-4 shrink-0 items-center justify-center rounded-full ${
-                    gate.ok
-                      ? "bg-white/9 text-foreground/80"
-                      : "bg-status-warn/20 text-status-warn"
-                  }`}
-                >
+                <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-status-ok/15 text-status-ok">
                   <Check className="size-2.5" strokeWidth={2.4} aria-hidden="true" />
                 </span>
                 <span className="truncate font-medium">{gate.label}</span>
               </span>
-              <span
-                className={`shrink-0 font-mono ${
-                  gate.ok ? "text-muted-foreground" : "font-medium text-status-warn"
-                }`}
-              >
+              <span className="shrink-0 font-mono text-muted-foreground">
                 {gate.meta}
               </span>
             </motion.li>
@@ -737,33 +726,28 @@ function GateApprovalView({ reduced }: { reduced: boolean }) {
             <Fingerprint className="size-3.5 text-muted-foreground" aria-hidden="true" />
             Audit record
           </span>
-          <span className="font-mono text-muted-foreground">RUN-8841</span>
+          <span className="font-mono text-muted-foreground">AUD-8841</span>
         </div>
         <div className="mt-2 space-y-1.5 font-mono text-xs text-muted-foreground">
-          <p className="truncate">14:21 sentinel traced 502s to PR #418</p>
-          <p className="truncate">14:22 agent dry-run clean, 3 gates passed</p>
+          <p className="truncate">14:21 synced 5 live services (read-only)</p>
+          <p className="truncate">14:22 MCP agent queried release trace #418</p>
         </div>
       </div>
 
-      {/* Bottom Human Approver Bar */}
+      {/* Bottom Read-Only Policy Bar */}
       <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#151619] px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[#f4f3ef] text-xs font-semibold text-[#0c0c0d]">
-            AS
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-status-ok/15 text-status-ok">
+            <Lock className="size-3.5" strokeWidth={1.9} aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <p className="truncate text-xs font-semibold text-foreground">Prod approver</p>
-            <p className="truncate text-xs text-muted-foreground">Policy: 1 sign-off</p>
+            <p className="truncate text-xs font-semibold text-foreground">Read-only boundary</p>
+            <p className="truncate text-xs text-muted-foreground">0 write endpoints exposed</p>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span className="rounded-lg border border-white/10 bg-white/4 px-2.5 py-1.5 text-xs text-foreground/85">
-            Reject
-          </span>
-          <span className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-[#0c0c0d]">
-            Approve
-          </span>
-        </div>
+        <span className="shrink-0 rounded-lg border border-status-ok/25 bg-status-ok/10 px-2.5 py-1 text-xs font-semibold text-status-ok">
+          Enforced
+        </span>
       </div>
     </div>
   );
@@ -922,11 +906,11 @@ function StudioHeaderRight({ type }: { type: HubItem["headerRight"] }) {
       return (
         <div className="flex shrink-0 items-center gap-1.5">
           <span className="rounded-md border border-white/8 bg-white/5 px-2 py-1 text-xs text-muted-foreground">
-            Live
+            Read-only
           </span>
           <span className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-[#0c0c0d]">
-            <Play className="size-2.5" weight="Filled" aria-hidden="true" />
-            Run
+            <Refresh className="size-2.5" aria-hidden="true" />
+            Sync
           </span>
         </div>
       );
@@ -934,7 +918,7 @@ function StudioHeaderRight({ type }: { type: HubItem["headerRight"] }) {
       return (
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-status-ok/30 bg-status-ok/15 px-2.5 py-0.5 text-xs font-medium text-status-ok">
           <span className="size-1.5 rounded-full bg-status-ok" />
-          Watching
+          Streaming
         </span>
       );
     case "graph":
@@ -1100,8 +1084,8 @@ export function PlatformHubSection() {
           </h2>
           <Reveal delay={0.05}>
             <p className="max-w-90 text-[16px] leading-[1.6] text-pretty text-muted-foreground sm:text-[17px]">
-              Every capability shares the same live topology, sentinel stream, and MCP
-              governance layer.
+              Every capability shares the same live topology, unified analytics engine,
+              and read-only Remote MCP layer.
             </p>
           </Reveal>
         </div>

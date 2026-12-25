@@ -1,8 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type {
   ConnectorCredentials,
-  ConnectorDryRunResult,
-  ConnectorExecuteResult,
   ConnectorLogEntry,
   ConnectorVerifyResult,
   ProviderConnector,
@@ -51,12 +49,9 @@ export function createGitHubConnector(
     provider: "github",
     fetchImpl,
     capabilities: {
-      canProvision: false,
-      canDeploy: false,
-      canSyncEnv: false,
-      canRollback: false,
       canFetchAnalytics: false,
       canFetchSpend: false,
+      canTailLogs: true,
     },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
@@ -268,31 +263,6 @@ export function createGitHubConnector(
       }));
     },
 
-    async dryRun(
-      _creds: ConnectorCredentials,
-      action: string,
-      payload: Record<string, unknown>,
-    ): Promise<ConnectorDryRunResult> {
-      return {
-        ok: true,
-        action,
-        summary: `Dry-run validated for GitHub action "${action}".`,
-        diff: payload,
-        warnings: ["GitHub source mutations require human review and PR merge."],
-      };
-    },
-
-    async execute(
-      _creds: ConnectorCredentials,
-      action: string,
-      _payload: Record<string, unknown>,
-    ): Promise<ConnectorExecuteResult> {
-      return {
-        ok: false,
-        summary: `Direct mutation "${action}" on GitHub is not enabled automatically; open a revert PR after approval.`,
-      };
-    },
-
     verifyWebhook(rawBody: string, signatureHeader: string | undefined, secret: string): boolean {
       if (!signatureHeader?.startsWith("sha256=")) return false;
       const expected = `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`;
@@ -313,13 +283,6 @@ export interface GitHubRepoSummary {
   htmlUrl: string;
   description: string | null;
   pushedAt: string | null;
-}
-
-export interface GitHubStackDetection {
-  repoFullName: string;
-  defaultBranch: string;
-  detectedProviders: Array<{ providerId: string; label: string; reason: string }>;
-  signals: string[];
 }
 
 export async function listGitHubRepos(
@@ -368,105 +331,4 @@ export async function listGitHubRepos(
     description: repo.description ?? null,
     pushedAt: repo.pushed_at ?? null,
   }));
-}
-
-/**
- * Fast zero-clone stack detection using GitHub's shallow tree + root package.json.
- */
-export async function detectGitHubRepoStack(
-  creds: ConnectorCredentials,
-  owner: string,
-  repo: string,
-  branch = "main",
-  fetchImpl: typeof fetch = fetch,
-): Promise<GitHubStackDetection> {
-  const repoFullName = `${owner}/${repo}`;
-  const treeRes = await fetchImpl(
-    `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=0`,
-    { headers: ghHeaders(creds.token) },
-  );
-
-  const fileNames = new Set<string>();
-  if (treeRes.ok) {
-    const data = (await treeRes.json()) as {
-      tree?: Array<{ path?: string }>;
-    };
-    for (const entry of data.tree ?? []) {
-      if (entry.path) fileNames.add(entry.path.toLowerCase());
-    }
-  }
-
-  const detected = new Map<string, { providerId: string; label: string; reason: string }>();
-  const signals: string[] = [];
-  const add = (providerId: string, label: string, reason: string) => {
-    if (!detected.has(providerId)) {
-      detected.set(providerId, { providerId, label, reason });
-    }
-    if (!signals.includes(reason)) signals.push(reason);
-  };
-
-  if (fileNames.has("vercel.json")) add("vercel", "Vercel", "vercel.json");
-  if (fileNames.has("render.yaml") || fileNames.has("render.yml")) {
-    add("render", "Render", "render.yaml");
-  }
-  if (fileNames.has("railway.json") || fileNames.has("railway.toml")) {
-    add("railway", "Railway", "railway config");
-  }
-  if (fileNames.has("fly.toml")) add("fly", "Fly.io", "fly.toml");
-  if (fileNames.has("netlify.toml")) add("netlify", "Netlify", "netlify.toml");
-  if (fileNames.has("supabase")) add("supabase", "Supabase", "supabase/");
-  if (fileNames.has("wrangler.toml") || fileNames.has("wrangler.jsonc")) {
-    add("cloudflare_dns", "Cloudflare DNS", "wrangler config");
-  }
-
-  if (fileNames.has("package.json")) {
-    const pkgRes = await fetchImpl(
-      `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/package.json?ref=${encodeURIComponent(branch)}`,
-      { headers: ghHeaders(creds.token) },
-    );
-    if (pkgRes.ok) {
-      const payload = (await pkgRes.json()) as { content?: string; encoding?: string };
-      if (payload.content && payload.encoding === "base64") {
-        try {
-          const decoded = Buffer.from(payload.content, "base64").toString("utf8");
-          const pkg = JSON.parse(decoded) as {
-            dependencies?: Record<string, string>;
-            devDependencies?: Record<string, string>;
-          };
-          const deps = new Set([
-            ...Object.keys(pkg.dependencies ?? {}),
-            ...Object.keys(pkg.devDependencies ?? {}),
-          ]);
-          if (deps.has("next") || deps.has("@vercel/analytics")) {
-            add("vercel", "Vercel", deps.has("@vercel/analytics") ? "@vercel/analytics" : "next");
-          }
-          if (deps.has("@supabase/supabase-js")) add("supabase", "Supabase", "@supabase/supabase-js");
-          if (deps.has("@neondatabase/serverless")) add("neon", "Neon", "@neondatabase/serverless");
-          if (deps.has("@upstash/redis")) add("upstash", "Upstash", "@upstash/redis");
-          if (deps.has("inngest")) add("inngest", "Inngest", "inngest");
-          if (deps.has("@trigger.dev/sdk")) add("trigger_dev", "Trigger.dev", "@trigger.dev/sdk");
-          if (
-            deps.has("@sentry/nextjs") ||
-            deps.has("@sentry/node") ||
-            deps.has("@sentry/react")
-          ) {
-            add("sentry", "Sentry", "@sentry/*");
-          }
-          if (deps.has("posthog-js") || deps.has("posthog-node")) {
-            add("posthog", "PostHog", "posthog");
-          }
-          if (deps.has("resend")) add("resend", "Resend", "resend");
-        } catch {
-          // Ignore malformed package.json during hint detection
-        }
-      }
-    }
-  }
-
-  return {
-    repoFullName,
-    defaultBranch: branch,
-    detectedProviders: Array.from(detected.values()),
-    signals,
-  };
 }

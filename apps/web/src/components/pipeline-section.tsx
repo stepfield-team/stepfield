@@ -23,60 +23,60 @@ const PIPELINE_NODES: PipelineNode[] = [
   {
     id: "watch",
     phase: 0,
-    kind: "Trigger",
-    title: "Log sentinel",
-    subtitle: "Streams 14 live hosts",
+    kind: "Connect",
+    title: "Read-only sync",
+    subtitle: "17 cloud & telemetry APIs",
     rows: [
-      { label: "Watches", value: "Logs & health" },
-      { label: "Profile", value: "Monitor" },
+      { label: "Scope", value: "Read-only" },
+      { label: "Env vars", value: "Never read" },
     ],
     icon: Radio,
   },
   {
     id: "trace",
     phase: 0,
-    kind: "Graph",
-    title: "Release trace",
-    subtitle: "Maps error to commit",
+    kind: "Map",
+    title: "Live infra board",
+    subtitle: "Visual topology per project",
     rows: [
-      { label: "Source", value: "PR #418", accent: true },
-      { label: "Delta", value: "pool_max 64→40" },
+      { label: "Nodes", value: "Apps, DBs, DNS", accent: true },
+      { label: "Logs", value: "SSE live tail" },
     ],
     icon: GitCommitHorizontal,
   },
   {
     id: "agent",
     phase: 1,
-    kind: "MCP Agent",
-    title: "Draft rollback",
-    subtitle: "Claude Code / Codex",
+    kind: "Correlate",
+    title: "Release trace",
+    subtitle: "Links spikes to commits",
     rows: [
-      { label: "Policy", value: "prod-strict" },
-      { label: "Write", value: "Dry-run only" },
-    ],
-    icon: McpAgent,
-  },
-  {
-    id: "gate",
-    phase: 1,
-    kind: "Condition",
-    title: "Readiness gate",
-    subtitle: "Parity & snapshot check",
-    rows: [
-      { label: "If pass", value: "Request sign-off" },
-      { label: "Else", value: "Hold in dry-run" },
+      { label: "Source", value: "PR #418", accent: true },
+      { label: "Signals", value: "Deploys + Sentry" },
     ],
     icon: Bell,
   },
   {
+    id: "gate",
+    phase: 1,
+    kind: "Remote MCP",
+    title: "Agent context",
+    subtitle: "Claude Code / Codex / Cursor",
+    rows: [
+      { label: "Access", value: "6 read tools" },
+      { label: "Writes", value: "None" },
+    ],
+    icon: McpAgent,
+  },
+  {
     id: "approve",
     phase: 2,
-    kind: "Action",
-    title: "Human sign-off",
-    subtitle: "Promotes & seals audit",
+    kind: "Audit",
+    title: "Immutable record",
+    subtitle: "Every read & sync logged",
     rows: [
-      { label: "Target", value: "core-api" },
-      { label: "Audit", value: "Stream #8841", accent: true },
+      { label: "Table", value: "audit_events" },
+      { label: "Stream", value: "Entry #8841", accent: true },
     ],
     icon: ShieldCheck,
   },
@@ -85,18 +85,18 @@ const PIPELINE_NODES: PipelineNode[] = [
 const PHASES = [
   {
     num: "01",
-    title: "Detect & trace",
-    body: "Always-on sentinel spots anomalies and binds them to the exact deploy.",
+    title: "Connect & map",
+    body: "Authorize read-only OAuth or viewer tokens and map deployed services onto each project board.",
   },
   {
     num: "02",
-    title: "Agents diagnose",
-    body: "Coding agents read production over Remote MCP and verify a dry-run diff.",
+    title: "Correlate & inspect",
+    body: "Stream redacted logs, trace errors to commits, and expose read-only context over Remote MCP.",
   },
   {
     num: "03",
-    title: "Human approves",
-    body: "Named sign-off promotes the rollback and records an immutable audit trail.",
+    title: "Track & audit",
+    body: "Watch combined analytics and cloud spend across projects with an append-only audit trail.",
   },
 ];
 
@@ -117,12 +117,12 @@ export function PipelineSection() {
             id="pipeline-title"
             className="max-w-145 text-[clamp(1.75rem,3.4vw,2.75rem)] leading-[1.08] font-medium tracking-[-0.03em] text-balance"
           >
-            <BurnHeading text="Every incident starts, diagnoses, and closes the same way" />
+            <BurnHeading text="One calm analytical flow across every release" />
           </h2>
           <Reveal delay={0.05}>
             <p className="max-w-100 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[17px]">
-              Every automated run states what triggered it, which agent inspected it, and
-              who approved the production change.
+              From read-only provider sync to incident correlation and Remote MCP
+              inspection—without ever risking accidental writes.
             </p>
           </Reveal>
         </div>
@@ -251,7 +251,7 @@ export function PipelineSection() {
                 />
               </svg>
               <span className="absolute top-4.75 left-1/2 -translate-x-1/2 rounded-full border border-white/10 bg-[#131417] px-3 py-0.5 font-mono text-xs text-muted-foreground">
-                Else: hold in dry-run &amp; re-check
+                Continuous read-only sync &amp; correlation loop
               </span>
             </div>
           </div>
@@ -363,7 +363,7 @@ export function PipelineSection() {
           </ol>
 
           <p className="mt-4 pl-5 font-mono text-xs text-muted-foreground">
-            Else: holds in dry-run until readiness checks and human approval pass.
+            Continuous read-only sync keeps topology, logs, and analytics fresh automatically.
           </p>
         </div>
       </div>

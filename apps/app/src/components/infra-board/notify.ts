@@ -2,18 +2,13 @@ import { toast } from "@stepfield/ui";
 
 const ACTION_LINKS = [
   {
-    url: "https://vercel.com/account/login-connections",
-    title: "GitHub connection required in Vercel",
-    label: "Open Vercel",
-  },
-  {
     url: "https://railway.com/account/tokens",
-    title: "Railway workspace authorization needed",
+    title: "Railway workspace read access needed",
     label: "Railway Tokens",
   },
   {
     url: "https://github.com/settings/installations",
-    title: "Grant GitHub App repository access",
+    title: "Grant GitHub App read-only access",
     label: "GitHub Apps",
   },
 ] as const;
@@ -46,7 +41,7 @@ export function notifyBoardAction(notice: { kind: "ok" | "error"; text: string }
   }
 
   if (notice.text.length > 72) {
-    toast.error("Deployment action failed", {
+    toast.error("Infra Board notice", {
       description: notice.text,
     });
     return;

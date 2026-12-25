@@ -392,7 +392,6 @@ export function createProjectsRouter(api: ApiServices) {
           url: `https://github.com/${repoEntry.repoFullName}`,
           region: null,
           status: "healthy",
-          provisionState: "live",
           positionX: 80,
           positionY: 140 + idx * 170,
           metadata: {
@@ -593,7 +592,6 @@ export function createProjectsRouter(api: ApiServices) {
             url: `https://github.com/${repoEntry.repoFullName}`,
             region: null,
             status: "healthy",
-            provisionState: "live",
             positionX: 80,
             positionY: 140 + idx * 170,
             metadata: {
@@ -669,7 +667,6 @@ export function createProjectsRouter(api: ApiServices) {
             eq(services.organizationId, actor.organizationId),
             ne(services.provider, "github"),
             or(isNull(services.projectId), ne(services.projectId, id)),
-            ne(services.provisionState, "draft"),
           ),
         )
         .orderBy(desc(services.lastSeenAt));

@@ -92,14 +92,13 @@ export async function ensureDefaultAgentPolicy(
     await db.insert(agentPolicies).values({
       id: randomUUID(),
       organizationId,
-      name: "Default Read-First Policy",
+      name: "Default Read-Only Policy",
       isDefault: true,
       allowReadTools: true,
-      requireApprovalForMutations: true,
       allowedScopes: [...MCP_DEFAULT_READ_SCOPES],
       rules: {
         autoCreated: true,
-        humanApprovalRequiredFor: ["deployment:rollback", "deployment:execute", "env:update"],
+        readOnly: true,
       },
     });
   }

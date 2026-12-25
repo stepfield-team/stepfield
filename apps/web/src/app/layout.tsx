@@ -22,17 +22,17 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 const description =
-  "Stepfield is the AI-first operating layer for modern software production. Map your stack on one live board, run an always-on log sentinel, and govern AI coding agents over MCP.";
+  "Stepfield is the strictly read-only analytical base for live software production. Map deployed infrastructure across clouds, inspect unified analytics and logs, and share live context over read-only Remote MCP.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://stepfield.dev"),
   title: {
-    default: "Stepfield — AI-first production management",
+    default: "Stepfield — Read-only production intelligence & analytics",
     template: "%s — Stepfield",
   },
   description,
   openGraph: {
-    title: "Stepfield — AI-first production management",
+    title: "Stepfield — Read-only production intelligence & analytics",
     description,
     url: "https://stepfield.dev",
     siteName: "Stepfield",

@@ -8,7 +8,7 @@ import {
 } from "@xyflow/react";
 
 export type InfraDotEdgeData = {
-  edgeKind: "deploys" | "env_wire" | "dns_route" | "observes";
+  edgeKind: "deploys" | "connects" | "dns_route" | "observes";
   label?: string;
   showLabel?: boolean;
   animatedFlow?: boolean;
@@ -37,11 +37,11 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
     curvature: 0.34,
   });
 
-  const edgeKind = data?.edgeKind ?? "env_wire";
+  const edgeKind = data?.edgeKind ?? "connects";
   const isAccent = selected || edgeKind === "dns_route";
   const strokeColor = isAccent
     ? "var(--accent)"
-    : edgeKind === "env_wire"
+    : edgeKind === "connects"
       ? "color-mix(in srgb, var(--foreground) 44%, transparent)"
       : "color-mix(in srgb, var(--muted-foreground) 58%, transparent)";
 
@@ -53,7 +53,6 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
 
   return (
     <>
-      {/* Subtle hit-target path for comfortable selection */}
       <path
         d={edgePath}
         fill="none"
@@ -62,7 +61,6 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
         className="react-flow__edge-interaction"
       />
 
-      {/* Crisp dot-by-dot connector line (zero arrowheads) */}
       <BaseEdge
         id={id}
         path={edgePath}
@@ -76,7 +74,6 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
         }}
       />
 
-      {/* Clean circular endpoint anchor dots pinned directly to source & target slots */}
       <circle
         cx={sourceX}
         cy={sourceY}

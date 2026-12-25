@@ -69,9 +69,7 @@ export async function syncOrganizationAnalytics(
 
     const providerSvcs = orgSvcs.filter((s) => s.provider === provider);
     const svcByExt = new Map(providerSvcs.map((s) => [s.externalId, s]));
-    const resourceIds = providerSvcs
-      .filter((s) => s.provisionState !== "draft")
-      .map((s) => s.externalId);
+    const resourceIds = providerSvcs.map((s) => s.externalId);
 
     try {
       const creds = await getFreshCredentials(api, conn);

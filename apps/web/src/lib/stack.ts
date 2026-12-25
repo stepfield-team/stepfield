@@ -33,7 +33,7 @@ export interface Provider {
   signals: string;
 }
 
-/** 17 zero-migration connectors across deployment, DNS, GitHub MCP, data, jobs, observability, and analytics. */
+/** 17 read-only, zero-migration connectors across hosting, DNS, GitHub, data, jobs, observability, and analytics. */
 export const PROVIDERS: Provider[] = [
   // Deployment
   {
@@ -77,22 +77,22 @@ export const PROVIDERS: Provider[] = [
     signals: "Site deploys, branch previews, build hooks, and function logs.",
   },
 
-  // DNS & Source (Cloudflare strictly DNS management; GitHub with MCP tools)
+  // DNS & Source (Cloudflare strictly DNS read-only; GitHub metadata/deployments/Actions read-only)
   {
     id: "cloudflare",
     name: "Cloudflare",
-    role: "DNS only",
+    role: "DNS read-only",
     category: "dns-source",
-    method: "Scoped DNS Token",
-    signals: "Strictly DNS management: A, AAAA, and CNAME records, SSL verification, and domain routing.",
+    method: "OAuth (zone/dns read)",
+    signals: "Strictly read-only DNS inspection: A, AAAA, and CNAME records, SSL verification, and domain routing.",
   },
   {
     id: "github",
     name: "GitHub",
-    role: "GitHub MCP",
+    role: "Source metadata",
     category: "dns-source",
-    method: "GitHub MCP + OAuth",
-    signals: "Commits, PRs, Actions logs, issues, and rollback PRs powered by GitHub MCP tools.",
+    method: "GitHub App (read-only)",
+    signals: "Repository metadata, GitHub Deployments status, and Actions workflow runs—never Contents access.",
   },
 
   // Databases & Redis
@@ -169,7 +169,7 @@ export const PROVIDERS: Provider[] = [
     name: "Google Analytics",
     role: "Analytics",
     category: "observability",
-    method: "OAuth (Monitor)",
+    method: "OAuth (read-only)",
     signals: "GA4 traffic shifts, landing-page drops, and conversion dips tied to deploys.",
   },
   {

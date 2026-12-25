@@ -6,7 +6,6 @@ import {
 } from "@stepfield/contracts";
 import {
   analyticsSnapshots,
-  approvalRequests,
   deployments,
   incidents,
   projects,
@@ -14,7 +13,7 @@ import {
   services,
   spendSnapshots,
 } from "@stepfield/db/schema";
-import { and, desc, eq, gte, isNotNull, ne, or } from "@stepfield/db/operators";
+import { and, desc, eq, gte, isNotNull, ne } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { syncOrganizationAnalytics } from "../jobs/analytics-sync";
@@ -89,7 +88,7 @@ export async function computeAnalyticsSummary(
   const depScopedClause = and(
     eq(deployments.organizationId, organizationId),
     ne(deployments.origin, "legacy_unscoped"),
-    or(isNotNull(deployments.projectId), eq(deployments.origin, "stepfield")),
+    isNotNull(deployments.projectId),
     gte(deployments.startedAt, since),
     ...(projectId ? [eq(deployments.projectId, projectId)] : []),
   );
@@ -100,7 +99,6 @@ export async function computeAnalyticsSummary(
     svcRows,
     depRows,
     openIncRows,
-    pendingAppRows,
     snapRows,
     spendRows,
   ] = await Promise.all([
@@ -143,21 +141,6 @@ export async function computeAnalyticsSummary(
               ne(incidents.status, "resolved"),
             )
           : and(eq(incidents.organizationId, organizationId), ne(incidents.status, "resolved")),
-      ),
-    api.db
-      .select({ id: approvalRequests.id })
-      .from(approvalRequests)
-      .where(
-        projectId
-          ? and(
-              eq(approvalRequests.organizationId, organizationId),
-              eq(approvalRequests.projectId, projectId),
-              eq(approvalRequests.status, "pending"),
-            )
-          : and(
-              eq(approvalRequests.organizationId, organizationId),
-              eq(approvalRequests.status, "pending"),
-            ),
       ),
     api.db
       .select()
@@ -212,21 +195,16 @@ export async function computeAnalyticsSummary(
   const depBuckets = new Map(
     buckets.map((b) => [
       b.key,
-      { bucket: b.key, label: b.label, ready: 0, error: 0, building: 0, stepfield: 0, github: 0 },
+      { bucket: b.key, label: b.label, ready: 0, error: 0, building: 0 },
     ]),
   );
 
   let readyCount = 0;
   let terminalCount = 0;
-  let stepfieldCount = 0;
-  let githubCount = 0;
   let durationSumMs = 0;
   let durationSamples = 0;
 
   for (const dep of depRows) {
-    if (dep.origin === "stepfield") stepfieldCount++;
-    else githubCount++;
-
     if (dep.status === "ready") {
       readyCount++;
       terminalCount++;
@@ -245,8 +223,6 @@ export async function computeAnalyticsSummary(
       if (dep.status === "ready") pt.ready++;
       else if (dep.status === "error") pt.error++;
       else if (dep.status === "building" || dep.status === "queued") pt.building++;
-      if (dep.origin === "stepfield") pt.stepfield++;
-      else pt.github++;
     }
   }
 
@@ -349,16 +325,14 @@ export async function computeAnalyticsSummary(
     spendByProviderMap.set(prov, cur);
   }
 
-  // Services health (excluding non-running draft nodes from total online denominator clarity)
-  const nonDraftSvcs = svcRows.filter((s) => s.provisionState !== "draft");
-  const onlineServices = nonDraftSvcs.filter((s) => s.status === "healthy").length;
+  // Services health
+  const onlineServices = svcRows.filter((s) => s.status === "healthy").length;
 
   // Per-project breakdown for the All-Projects Dashboard
   const projectBreakdown: AnalyticsSummary["projectBreakdown"] = [];
   if (!projectId) {
     for (const proj of activeProjects) {
       const pSvcs = svcRows.filter((s) => s.projectId === proj.id);
-      const pNonDraft = pSvcs.filter((s) => s.provisionState !== "draft");
       const pDeps = depRows.filter((d) => d.projectId === proj.id);
       const pIncs = openIncRows.filter((i) => i.projectId === proj.id);
       const pSnaps = snapRows.filter((s) => s.projectId === proj.id);
@@ -377,10 +351,9 @@ export async function computeAnalyticsSummary(
         environment: proj.environment,
         repoFullName: proj.repoFullName,
         providers: Array.from(new Set(pSvcs.map((s) => s.provider as ProviderId))),
-        totalServices: pNonDraft.length,
-        onlineServices: pNonDraft.filter((s) => s.status === "healthy").length,
+        totalServices: pSvcs.length,
+        onlineServices: pSvcs.filter((s) => s.status === "healthy").length,
         deploymentsCount: pDeps.length,
-        stepfieldDeploysCount: pDeps.filter((d) => d.origin === "stepfield").length,
         deploySuccessRate: pTerm > 0 ? Math.round((pReady / pTerm) * 100) : null,
         latestDeploymentStatus: pDeps[0]?.status ?? null,
         latestDeploymentAt: pDeps[0]?.startedAt.toISOString() ?? null,
@@ -417,15 +390,12 @@ export async function computeAnalyticsSummary(
     kpis: {
       totalProjects: activeProjects.length,
       totalDeployments: depRows.length,
-      stepfieldDeployments: stepfieldCount,
-      githubDeployments: githubCount,
       deploySuccessRate: terminalCount > 0 ? Math.round((readyCount / terminalCount) * 100) : null,
       avgBuildSeconds:
         durationSamples > 0 ? Math.round(durationSumMs / durationSamples / 1000) : null,
       onlineServices,
-      totalServices: nonDraftSvcs.length,
+      totalServices: svcRows.length,
       openIncidents: openIncRows.length,
-      pendingApprovals: pendingAppRows.length,
       pageviews: hasTrafficData ? totalPageviews : null,
       uniqueVisitors: hasTrafficData ? totalVisitors : null,
       errorEvents: hasErrorData ? totalErrors : null,

@@ -63,24 +63,24 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
   starter: {
     heading: null,
     items: [
-      "Monitor-scoped Remote MCP access",
+      "Read-only Remote MCP (6 tools)",
       "AES-256-GCM credential vault",
       "GitHub, Vercel & Cloudflare DNS",
-      "Live release topology & logs",
+      "Live topology board & SSE logs",
     ],
   },
   pro: {
     heading: "Everything on Starter, plus:",
     items: [
-      "Human-approved rollbacks & patches",
+      "Combined & project AI insights",
       "30-day logs & 90-day audit trail",
-      "Up to 18 connected providers",
+      "All 17 read-only providers",
     ],
   },
   team: {
     heading: "Everything on Pro, plus:",
     items: [
-      "Multi-approver MCP policies",
+      "Per-workspace OAuth 2.1 MCP policies",
       "Unlimited orgs, projects & members",
       "365-day logs & audit retention",
     ],
@@ -730,8 +730,8 @@ export function BillingPanel({
                 <span className="font-medium text-foreground">On every plan</span>
                 {[
                   "Zero hosting migration",
-                  "Monitor or Deploy profiles",
-                  "Encrypted vault",
+                  "Strictly read-only scopes",
+                  "Zero env-var reads",
                   "Append-only audit log",
                 ].map((perk) => (
                   <span key={perk} className="inline-flex items-center gap-1.5 text-muted-foreground">

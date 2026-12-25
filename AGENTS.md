@@ -7,18 +7,18 @@
 - **TypeScript**: Use the latest TypeScript release (`^7.1.2`) consistently across workspace packages (`.pnpmfile.cjs` provides TS 6 API strictly to `typescript-eslint` until upstream TS 7 support ships).
 
 ## Workspace Layout & Product Boundaries
-- `apps/web` (`stepfield.dev`): Public multi-page marketing, product, integrations, MCP, pricing, and docs site + client-side early-access waitlist only.
+- `apps/web` (`stepfield.dev`): Public multi-page marketing, product, integrations, MCP, pricing, and docs site only.
   - **Current built routes**: `/` (Landing), `/platform`, `/integrations`, `/mcp`, `/pricing`, `/blog`, `/changelog`, `/contact`, `/privacy`, `/terms`, plus `robots.ts`, `sitemap.ts`, `opengraph-image.tsx`, `not-found.tsx`, `error.tsx`. Future planned routes: `/docs`.
   - **Hard boundary**: Do **not** add authentication, databases, ORM clients, or backend API routes to `apps/web`.
-  - All primary CTAs target the client-side waitlist modal or `#early-access` until the product app is connected.
-- `apps/app` (`console.stepfield.dev`): TanStack Start v1.0 (Vite 8 + Nitro Node server) product console consuming `@stepfield/ui`, `@stepfield/auth/client`, `@stepfield/contracts`, and `@stepfield/connectors`.
-- `apps/api` (`api.stepfield.dev` + `auth.stepfield.dev` host alias): Hono v5 + `@stepfield/auth/server` + `@stepfield/crypto` + `@stepfield/connectors` + Inngest v4 + Remote MCP Streamable HTTP (`@modelcontextprotocol/server` v2 at `https://api.stepfield.dev/mcp`).
-- `packages/ui` (`@stepfield/ui`): Internal JIT package powered by **`radix-ui` (`1.9.1`)** + **`class-variance-authority` (`0.7.1`)** + `clsx`/`tailwind-merge` exporting `./tokens.css`, `./cn`, `./logo`, `./button`, `./input`, `./label`, `./select`, `./badge`, `./card`, and `./dialog` (barrel `.`).
+  - All primary CTAs target `console.stepfield.dev`.
+- `apps/app` (`console.stepfield.dev`): TanStack Start v1.0 (Vite 8 + Nitro Node server) strictly read-only product console consuming `@stepfield/ui`, `@stepfield/auth/client`, `@stepfield/contracts`, and `@stepfield/connectors`.
+- `apps/api` (`api.stepfield.dev` + `auth.stepfield.dev` host alias): Hono v5 + `@stepfield/auth/server` + `@stepfield/crypto` + `@stepfield/connectors` + Inngest v4 + strictly read-only Remote MCP Streamable HTTP (`@modelcontextprotocol/server` v2 at `https://api.stepfield.dev/mcp`).
+- `packages/ui` (`@stepfield/ui`): Internal JIT package powered by **`radix-ui` (`1.9.1`)** + **`class-variance-authority` (`0.7.1`)** + `clsx`/`tailwind-merge` exporting `./tokens.css`, `./cn`, `./logo`, `./button`, `./input`, `./label`, `./select`, `./badge`, `./card`, `./dialog`, and `./toast` (barrel `.`).
 - `packages/db` (`@stepfield/db`): Internal JIT package providing Drizzle ORM (`pg`) client, `./operators` (single `drizzle-orm` identity across workspace), and schemas across `auth`, `public` (vault, governance, operations), and `audit` (append-only `audit_events`).
-- `packages/auth` (`@stepfield/auth`): Internal JIT package wrapping **Better Auth (`1.7.31`)** with org-onboarding hooks, default read-first agent policies, RBAC, org-scoped API keys, passkeys, 2FA, platform admin, Remote MCP OAuth 2.1 (`@better-auth/mcp` + `@better-auth/cimd` + `jwt` with `org_id` JWT claims), Redis `secondaryStorage`, and per-membership/org/user revocation epochs.
+- `packages/auth` (`@stepfield/auth`): Internal JIT package wrapping **Better Auth (`1.7.31`)** with org-onboarding hooks, strictly read-only agent policies, RBAC, org-scoped API keys, passkeys, 2FA, platform admin, Read-Only Remote MCP OAuth 2.1 (`@better-auth/mcp` + `@better-auth/cimd` + `jwt` with `org_id` JWT claims), Redis `secondaryStorage`, and per-membership/org/user revocation epochs.
 - `packages/crypto` (`@stepfield/crypto`): AES-256-GCM envelope encryption + KEK rotation ring + secret redaction.
-- `packages/contracts` (`@stepfield/contracts`): Shared Zod v4 schemas across API, Console, and MCP.
-- `packages/connectors` (`@stepfield/connectors`): 18-provider least-privilege catalog with live GitHub, Vercel, and Cloudflare DNS-only adapters.
+- `packages/contracts` (`@stepfield/contracts`): Shared Zod v4 schemas across API, Console, and MCP (including `./board` for read-only Infra Board mapping).
+- `packages/connectors` (`@stepfield/connectors`): 17-provider strictly read-only catalog (zero write/deploy/env-var-read calls) with live OAuth and token adapters across hosting, DNS, source metadata, databases, jobs, observability, analytics, and email.
 
 ## Brand, Layout Consistency & Frontend Standards
 - Read `PRODUCT.md`, `DESIGN.md`, and `docs/mockups/` before modifying any UI.

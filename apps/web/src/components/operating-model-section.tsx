@@ -27,39 +27,39 @@ interface StageStep {
 const STAGES: StageStep[] = [
   {
     id: "detect",
-    tab: "Sentinel detects",
-    shortTab: "Detect",
+    tab: "Sync & correlate",
+    shortTab: "Correlate",
     title: "18 webhook 502s traced to PR #418",
-    subtitle: "Pooler saturated 3m post-deploy · alert dispatched",
-    badge: "Sentinel",
+    subtitle: "Pooler saturated 3m post-deploy · live logs correlated",
+    badge: "Synced",
     caption:
-      "Your always-on agent watches every log stream and surfaces regressions with root cause.",
+      "Stepfield pulls live deployments, build/runtime logs, and error spikes across clouds and ties them to the exact commit.",
     railProgress: 0.24,
     palette: "titanium",
     icon: Bell,
   },
   {
     id: "diagnose",
-    tab: "Agent diagnoses",
+    tab: "Inspect via MCP",
     shortTab: "Diagnose",
-    title: "Claude Code drafted rollback via MCP",
-    subtitle: "Verified pool_max 40 → 64 diff on live topology",
-    badge: "Running",
+    title: "Claude Code inspected live trace via MCP",
+    subtitle: "Read redacted logs & topology over api.stepfield.dev/mcp",
+    badge: "Read-only",
     caption:
-      "Coding agents inspect live production over Stepfield MCP without holding raw cloud admin keys.",
+      "Coding agents inspect live production over read-only Remote MCP without holding raw cloud tokens or touching prod.",
     railProgress: 0.78,
     palette: "cobalt-steel",
     icon: McpAgent,
   },
   {
-    id: "approve",
-    tab: "Human approves",
-    shortTab: "Approve",
-    title: "Rollback promoted · 0% 502s verified",
-    subtitle: "Signed off by engineering · audit stream #8841",
-    badge: "Closed",
+    id: "verify",
+    tab: "Verify recovery",
+    shortTab: "Verify",
+    title: "Shipped fix in Git · 0% 502s verified",
+    subtitle: "Clean production metrics across clouds · audit #8841",
+    badge: "Healthy",
     caption:
-      "Every production mutation closes on live telemetry proof and a named human approval.",
+      "Ship fixes through your own Git and CI workflow while Stepfield verifies recovery across logs, uptime, and analytics.",
     railProgress: 0.94,
     palette: "steel-teal",
     icon: Check,
@@ -67,10 +67,10 @@ const STAGES: StageStep[] = [
 ];
 
 const RAIL_POINTS = [
-  { label: "Watch logs", left: "7%", threshold: 0.08 },
+  { label: "Sync stack", left: "7%", threshold: 0.08 },
   { label: "Correlate", left: "22%", threshold: 0.23 },
-  { label: "Draft fix", left: "78%", threshold: 0.76 },
-  { label: "Sign-off", left: "93%", threshold: 0.92 },
+  { label: "Read via MCP", left: "78%", threshold: 0.76 },
+  { label: "Verify prod", left: "93%", threshold: 0.92 },
 ];
 
 const AUTO_MS = 5200;
@@ -107,9 +107,9 @@ export function OperatingModelSection() {
           >
             <BurnHeading
               segments={[
-                { text: "Your sentinel watches" },
+                { text: "Every cloud in one view" },
                 { text: ".", className: "text-accent", attachPrev: true, breakAfter: "" },
-                { text: "You approve the fix" },
+                { text: "Zero write risk" },
                 { text: ".", className: "text-accent", attachPrev: true },
               ]}
             />

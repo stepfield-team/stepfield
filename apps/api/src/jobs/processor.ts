@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
   getConnector,
   getProviderCatalogEntry,
@@ -8,14 +7,13 @@ import {
 import type { ProviderId, SyncConnectionResult } from "@stepfield/contracts";
 import {
   analyticsSnapshots,
-  approvalRequests,
   deployments,
   incidents,
   projects,
   providerConnections,
   services,
 } from "@stepfield/db/schema";
-import { and, desc, eq } from "@stepfield/db/operators";
+import { and, eq } from "@stepfield/db/operators";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
@@ -48,7 +46,7 @@ async function upsertScopedDeployment(
     projectId: string;
     serviceId: string | null;
     provider: ProviderId;
-    origin: "stepfield" | "github_repo";
+    origin: "github_repo" | "provider_sync";
     dep: SyncedDeployment;
   },
 ) {
@@ -56,7 +54,7 @@ async function upsertScopedDeployment(
   const durationMs = computeDurationMs(dep.startedAt, dep.finishedAt);
 
   const [existingDep] = await api.db
-    .select({ id: deployments.id, origin: deployments.origin })
+    .select({ id: deployments.id })
     .from(deployments)
     .where(
       and(
@@ -68,14 +66,12 @@ async function upsertScopedDeployment(
     .limit(1);
 
   if (existingDep) {
-    // Preserve origin='stepfield' if this deployment was originally initiated from Stepfield.
-    const nextOrigin = existingDep.origin === "stepfield" ? "stepfield" : origin;
     await api.db
       .update(deployments)
       .set({
         projectId,
         serviceId,
-        origin: nextOrigin,
+        origin,
         status: dep.status,
         url: dep.url,
         finishedAt: dep.finishedAt,
@@ -129,15 +125,6 @@ async function upsertScopedDeployment(
   }
 }
 
-/**
- * Syncs a connected provider strictly respecting Stepfield's deployment scope:
- *  - GitHub: only tracks repos explicitly attached to active Stepfield projects
- *    and their real GitHub Deployments API events (never random repos or raw commits).
- *  - Hosting providers: discovers resources (auto-linking those matching a project's repo),
- *    and ONLY ingests deployments for services linked to a Stepfield project.
- *  - Job runners (Inngest / Trigger.dev): records run health metrics in analytics_snapshots
- *    instead of polluting the deployments table.
- */
 const RAW_ID_DISPLAY_NAME_RE =
   /(?:team:[a-z0-9_-]+|\bteam_[a-z0-9]{6,}\b|\bTeam\s+\d+\b|\(OAuth\)|\(scoped(?:\s+key|\s+token)?\))/i;
 
@@ -180,6 +167,15 @@ export async function refreshLegacyDisplayNameIfNeeded(
   return null;
 }
 
+/**
+ * Strictly read-only sync of a connected provider:
+ *  - GitHub: tracks ONLY repos explicitly attached to active Stepfield projects
+ *    and their real GitHub Deployments API events.
+ *  - Hosting/data/observability providers: discovers live resources (auto-linking
+ *    those matching a project's repo), and ingests deployments for services linked
+ *    to a Stepfield project.
+ *  - Job runners (Inngest / Trigger.dev): records run health metrics in analytics_snapshots.
+ */
 export async function syncConnection(
   api: ApiServices,
   organizationId: string,
@@ -251,7 +247,6 @@ export async function syncConnection(
     let deploymentsSynced = 0;
 
     if (provider === "github") {
-      // Strictly track ONLY GitHub repositories added to active Stepfield projects.
       for (const [repoKey, proj] of projectByRepo.entries()) {
         const [existing] = await api.db
           .select({ id: services.id })
@@ -273,7 +268,6 @@ export async function syncConnection(
               projectId: proj.id,
               providerConnectionId: connectionId,
               status: "healthy",
-              provisionState: "live",
               lastSeenAt: new Date(),
               updatedAt: new Date(),
             })
@@ -291,7 +285,6 @@ export async function syncConnection(
             url: `https://github.com/${proj.repoFullName}`,
             region: null,
             status: "healthy",
-            provisionState: "live",
             positionX: 80,
             positionY: 220,
             metadata: { repo: repoKey, repoFullName: proj.repoFullName },
@@ -329,7 +322,6 @@ export async function syncConnection(
           .select({
             id: services.id,
             projectId: services.projectId,
-            provisionState: services.provisionState,
           })
           .from(services)
           .where(
@@ -357,8 +349,6 @@ export async function syncConnection(
               url: svc.url,
               region: svc.region,
               status: svc.status,
-              provisionState:
-                existing.provisionState === "draft" ? "live" : existing.provisionState,
               metadata: svc.metadata,
               lastSeenAt: new Date(),
               updatedAt: new Date(),
@@ -377,7 +367,6 @@ export async function syncConnection(
             url: svc.url,
             region: svc.region,
             status: svc.status,
-            provisionState: "linked",
             metadata: svc.metadata,
             lastSeenAt: new Date(),
           });
@@ -394,7 +383,6 @@ export async function syncConnection(
       }
 
       if (JOB_RUN_PROVIDERS.has(provider)) {
-        // Record job run stats as analytics snapshots rather than polluting deployments.
         if (linkedServices.length > 0) {
           const runs = await connector.listDeployments(creds, { limit: 25 });
           const succeeded = runs.filter((r) => r.status === "ready").length;
@@ -443,7 +431,6 @@ export async function syncConnection(
           }
         }
       } else if (linkedServices.length > 0) {
-        // Only sync deployments for services linked to an active Stepfield project.
         const projectIdByExt = new Map(linkedServices.map((s) => [s.externalId, s]));
         for (const svc of linkedServices) {
           const svcDeps = await connector.listDeployments(creds, {
@@ -459,7 +446,7 @@ export async function syncConnection(
               projectId: matched.projectId,
               serviceId: matched.id,
               provider,
-              origin: "github_repo",
+              origin: "provider_sync",
               dep,
             });
             deploymentsSynced++;
@@ -522,149 +509,4 @@ export async function syncOrgProjectConnections(
   for (const conn of conns) {
     await syncConnection(api, organizationId, conn.id).catch(() => null);
   }
-}
-
-export async function executeApprovedAction(
-  api: ApiServices,
-  approvalId: string,
-  approverUserId: string,
-): Promise<{ ok: boolean; summary: string }> {
-  const [req] = await api.db
-    .select()
-    .from(approvalRequests)
-    .where(eq(approvalRequests.id, approvalId))
-    .limit(1);
-
-  if (!req || req.status !== "approved") {
-    return { ok: false, summary: "Approval request is not in approved state." };
-  }
-
-  // Handle Stepfield stack/service deploy proposals approved from Remote MCP
-  if (req.action === "stack:deploy" || req.action === "service:deploy") {
-    const { runStackDeploy } = await import("./stack-deployer");
-    const projectId =
-      req.projectId ?? (typeof req.payload.projectId === "string" ? req.payload.projectId : "");
-    if (!projectId) {
-      return { ok: false, summary: "Approval payload is missing projectId." };
-    }
-    const serviceIds =
-      req.action === "service:deploy" && typeof req.payload.serviceId === "string"
-        ? [req.payload.serviceId]
-        : undefined;
-    const runResult = await runStackDeploy(api, {
-      organizationId: req.organizationId,
-      projectId,
-      triggeredByUserId: approverUserId,
-      triggerSource: "mcp_approved",
-      serviceIds,
-    });
-
-    if (runResult.ok) {
-      await api.db
-        .update(approvalRequests)
-        .set({ status: "executed" })
-        .where(eq(approvalRequests.id, req.id));
-    }
-
-    await recordAuditEvent(api.db, {
-      organizationId: req.organizationId,
-      actorUserId: approverUserId,
-      actorType: "user",
-      action: runResult.ok ? "approval.executed" : "approval.execution_failed",
-      resourceType: "approval_request",
-      resourceId: req.id,
-      metadata: {
-        requestedAction: req.action,
-        runId: runResult.runId,
-        ok: runResult.ok,
-        summary: runResult.summary,
-      },
-    });
-
-    return { ok: runResult.ok, summary: runResult.summary };
-  }
-
-  const provider = String(req.payload.provider ?? "vercel") as ProviderId;
-  const connector = getConnector(provider);
-  if (!connector) {
-    return {
-      ok: false,
-      summary: `No live execution adapter configured for provider "${provider}".`,
-    };
-  }
-
-  const [conn] = await api.db
-    .select()
-    .from(providerConnections)
-    .where(
-      and(
-        eq(providerConnections.organizationId, req.organizationId),
-        eq(providerConnections.provider, provider),
-        eq(providerConnections.status, "active"),
-      ),
-    )
-    .orderBy(desc(providerConnections.updatedAt))
-    .limit(1);
-
-  if (!conn) {
-    return {
-      ok: false,
-      summary: `No active ${provider} connection found to execute action.`,
-    };
-  }
-
-  const creds = await getFreshCredentials(api, conn);
-  const result = await connector.execute(creds, req.action, req.payload);
-
-  if (result.ok) {
-    await api.db
-      .update(approvalRequests)
-      .set({ status: "executed" })
-      .where(eq(approvalRequests.id, req.id));
-
-    if (req.action === "deployment:rollback" && req.projectId) {
-      await api.db.insert(deployments).values({
-        id: randomUUID(),
-        organizationId: req.organizationId,
-        projectId: req.projectId,
-        provider,
-        externalDeploymentId: result.externalActionId ?? `rollback-${req.id.slice(0, 8)}`,
-        origin: "stepfield",
-        commitMessage: result.summary,
-        environment: "production",
-        status: "rolled_back",
-        preview: false,
-        startedAt: new Date(),
-        finishedAt: new Date(),
-        durationMs: 0,
-        metadata: { approvalId: req.id, ...(result.metadata ?? {}) },
-      });
-    }
-  }
-
-  await recordAuditEvent(api.db, {
-    organizationId: req.organizationId,
-    actorUserId: approverUserId,
-    actorType: "user",
-    action: result.ok ? "approval.executed" : "approval.execution_failed",
-    resourceType: "approval_request",
-    resourceId: req.id,
-    metadata: {
-      provider,
-      requestedAction: req.action,
-      ok: result.ok,
-      summary: result.summary,
-    },
-  });
-
-  api.events.publish(
-    makeStreamEvent(req.organizationId, "approval.decided", {
-      approvalId: req.id,
-      status: result.ok ? "executed" : "approved",
-      executionOk: result.ok,
-      summary: result.summary,
-    }),
-  );
-
-  return { ok: result.ok, summary: result.summary };
 }

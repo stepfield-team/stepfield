@@ -6,7 +6,6 @@ export const CONSOLE_SECTION_SLUGS = [
   "logs",
   "spend",
   "connections",
-  "approvals",
   "mcp",
   "audit",
   "billing",
@@ -17,7 +16,6 @@ export type ConsoleSectionSlug = "" | (typeof CONSOLE_SECTION_SLUGS)[number];
 
 export const ORG_SECTION_SET = new Set<string>([
   "connections",
-  "approvals",
   "mcp",
   "spend",
   "audit",

@@ -25,25 +25,25 @@ const PLATFORM_MENU_ITEMS = [
   {
     href: "/platform",
     label: "Platform overview",
-    desc: "Live board, stack deploy, and governance.",
+    desc: "Live infra board, analytics, and audit.",
     icon: Grid,
   },
   {
-    href: "/#permissions",
-    label: "One-click stack deploy",
-    desc: "Ship across your own cloud accounts.",
+    href: "/#rollout",
+    label: "Read-only setup",
+    desc: "Minimal scopes, zero write blast radius.",
     icon: Radio,
   },
   {
     href: "/#how-it-works",
-    label: "Incident pipeline",
-    desc: "Trace, dry-run, and human sign-off.",
+    label: "Analytical pipeline",
+    desc: "Sync, map, correlate, and inspect.",
     icon: Workflow,
   },
   {
     href: "/mcp",
-    label: "Remote MCP control",
-    desc: "Tools for Claude Code, Codex, and Cursor.",
+    label: "Remote MCP",
+    desc: "Read-only tools for Claude, Codex & Cursor.",
     icon: McpAgent,
   },
 ] as const;
@@ -53,7 +53,7 @@ const FEATURED_INTEGRATIONS: {
   name: string;
   tint: string;
 }[] = [
-  { id: "github", name: "GitHub MCP", tint: "#f6f5f2" },
+  { id: "github", name: "GitHub", tint: "#f6f5f2" },
   { id: "vercel", name: "Vercel", tint: "#f6f5f2" },
   { id: "render", name: "Render", tint: "#e5e7eb" },
   { id: "railway", name: "Railway", tint: "#d8dce3" },

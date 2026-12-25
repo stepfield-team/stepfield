@@ -2,8 +2,6 @@ import { bearerHeaders, normalizeBaseUrl, providerFetch } from "../http";
 import type {
   ConnectorAnalyticsSample,
   ConnectorCredentials,
-  ConnectorDryRunResult,
-  ConnectorExecuteResult,
   ConnectorVerifyResult,
   ProviderConnector,
   SyncedService,
@@ -14,27 +12,6 @@ const BETTER_STACK_MONITORS_V3_URL = "https://incidents.betterstack.com/api/v3/m
 const GA_ADMIN_API = "https://analyticsadmin.googleapis.com/v1beta";
 const RESEND_API = "https://api.resend.com";
 
-function dryRunStub(
-  providerName: string,
-  action: string,
-  payload: Record<string, unknown>,
-): ConnectorDryRunResult {
-  return {
-    ok: true,
-    action,
-    summary: `Dry-run validated for ${providerName} action "${action}".`,
-    diff: payload,
-    warnings: [`${providerName} connector operates in read/observe mode.`],
-  };
-}
-
-function executeStub(providerName: string, action: string): ConnectorExecuteResult {
-  return {
-    ok: false,
-    summary: `Automated "${action}" execution on ${providerName} is disabled in Monitor mode.`,
-  };
-}
-
 export function createSentryConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
@@ -42,10 +19,6 @@ export function createSentryConnector(
     provider: "sentry",
     fetchImpl,
     capabilities: {
-      canProvision: false,
-      canDeploy: false,
-      canSyncEnv: false,
-      canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: false,
     },
@@ -110,9 +83,6 @@ export function createSentryConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Sentry", action, payload);
-    },
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       const base = normalizeBaseUrl(creds.regionUrl, "https://sentry.io");
       let orgSlug = creds.orgSlug?.trim();
@@ -172,9 +142,6 @@ export function createSentryConnector(
       return out;
     },
 
-    async execute(_creds, action) {
-      return executeStub("Sentry", action);
-    },
     verifyWebhook() {
       return false;
     },
@@ -208,10 +175,6 @@ export function createBetterStackConnector(
     provider: "better_stack",
     fetchImpl,
     capabilities: {
-      canProvision: false,
-      canDeploy: false,
-      canSyncEnv: false,
-      canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: false,
     },
@@ -271,9 +234,6 @@ export function createBetterStackConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Better Stack", action, payload);
-    },
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       const ids = options.resourceIds ?? [];
       const fromStr = options.since.toISOString().slice(0, 10);
@@ -319,9 +279,6 @@ export function createBetterStackConnector(
       return out;
     },
 
-    async execute(_creds, action) {
-      return executeStub("Better Stack", action);
-    },
     verifyWebhook() {
       return false;
     },
@@ -335,10 +292,6 @@ export function createPostHogConnector(
     provider: "posthog",
     fetchImpl,
     capabilities: {
-      canProvision: false,
-      canDeploy: false,
-      canSyncEnv: false,
-      canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: false,
     },
@@ -433,9 +386,6 @@ export function createPostHogConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("PostHog", action, payload);
-    },
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       const base = normalizeBaseUrl(creds.regionUrl, "https://us.posthog.com");
       const ids = options.resourceIds ?? [];
@@ -482,9 +432,6 @@ export function createPostHogConnector(
       return out;
     },
 
-    async execute(_creds, action) {
-      return executeStub("PostHog", action);
-    },
     verifyWebhook() {
       return false;
     },
@@ -498,10 +445,6 @@ export function createGoogleAnalyticsConnector(
     provider: "google_analytics",
     fetchImpl,
     capabilities: {
-      canProvision: false,
-      canDeploy: false,
-      canSyncEnv: false,
-      canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: false,
     },
@@ -589,9 +532,6 @@ export function createGoogleAnalyticsConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Google Analytics", action, payload);
-    },
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       const ids = options.resourceIds ?? [];
       const startDate = options.since.toISOString().slice(0, 10);
@@ -646,9 +586,6 @@ export function createGoogleAnalyticsConnector(
       return out;
     },
 
-    async execute(_creds, action) {
-      return executeStub("Google Analytics", action);
-    },
     verifyWebhook() {
       return false;
     },
@@ -662,10 +599,6 @@ export function createResendConnector(
     provider: "resend",
     fetchImpl,
     capabilities: {
-      canProvision: false,
-      canDeploy: false,
-      canSyncEnv: false,
-      canRollback: false,
       canFetchAnalytics: true,
       canFetchSpend: false,
     },
@@ -719,9 +652,6 @@ export function createResendConnector(
     async tailLogs() {
       return [];
     },
-    async dryRun(_creds, action, payload) {
-      return dryRunStub("Resend", action, payload);
-    },
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       const res = await providerFetch(fetchImpl, `${RESEND_API}/emails`, {
         headers: bearerHeaders(creds.token),
@@ -762,9 +692,6 @@ export function createResendConnector(
       return out;
     },
 
-    async execute(_creds, action) {
-      return executeStub("Resend", action);
-    },
     verifyWebhook() {
       return false;
     },

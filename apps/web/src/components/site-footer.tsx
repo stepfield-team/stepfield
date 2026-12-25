@@ -15,11 +15,11 @@ const FOOTER_COLUMNS = [
     ],
   },
   {
-    title: "Automation",
+    title: "Observability",
     links: [
-      { label: "Always-on sentinel", href: "/#platform" },
-      { label: "Incident pipeline", href: "/#how-it-works" },
-      { label: "Rollout & guardrails", href: "/#rollout" },
+      { label: "Live logs & analytics", href: "/#platform" },
+      { label: "Release correlation", href: "/#how-it-works" },
+      { label: "Read-only safety", href: "/#rollout" },
     ],
   },
   {
@@ -56,8 +56,8 @@ export function SiteFooter() {
               <StepfieldLogo markSize={22} />
             </Link>
             <p className="mt-5 max-w-70 text-[15px] leading-relaxed text-muted-foreground">
-              The AI-first operating layer for live software production. Follow the
-              release.
+              The strictly read-only analytical base for live software production. Follow
+              the release.
             </p>
           </div>
 

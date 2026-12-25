@@ -14,25 +14,25 @@ import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import { Reveal } from "./reveal";
 
 const STATEMENT =
-  "An AI-first operating layer to monitor, deploy, and govern every service across your stack. Start in Monitor mode for visibility, switch to Deploy to ship across providers from GitHub, and keep every action on an append-only audit log.";
+  "A strictly read-only analytical control plane for every service across your production stack. Map deployed infrastructure from your own accounts, unify deployments, logs, traffic, errors, and spend in one workspace, and feed safe context to your coding agents via Remote MCP.";
 
 const WORDS = STATEMENT.split(" ");
 
 const PILLARS = [
   {
     icon: Bell,
-    title: "Always-on log sentinel",
-    body: "A dedicated AI agent streams runtime logs, errors, and deploy diffs 24/7—notifying you with root cause instead of noisy alerts.",
+    title: "Unified production analytics",
+    body: "Combine deployment velocity, PostHog and GA4 traffic, Sentry errors, uptime, email delivery, and cloud spend across all projects or one app.",
   },
   {
     icon: Grid,
     title: "One live infra board",
-    body: "See every Vercel, Render, Railway, or Fly.io service, Supabase or Neon database, and Cloudflare DNS record wired together with zero migration.",
+    body: "Map every Vercel, Render, Railway, or Fly.io service, Supabase or Neon database, Upstash cache, and Cloudflare DNS zone with zero migration.",
   },
   {
     icon: ShieldCheck,
-    title: "Monitor or Deploy profiles",
-    body: "Choose read-only Monitor tokens or opt into Deploy permissions for one-click provisioning, env wiring, and gated rollbacks—every step recorded in audit.audit_events.",
+    title: "Strictly read-only by design",
+    body: "Zero write scopes, zero environment variable reads, and zero production blast radius—with every sync and MCP read recorded in audit.audit_events.",
   },
 ];
 

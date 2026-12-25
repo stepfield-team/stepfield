@@ -28,7 +28,6 @@ function buildLiveInsights({
   projectName,
   connectionsHref,
   incidentsHref,
-  approvalsHref,
   deploymentsHref,
   spendHref,
   onLinkService,
@@ -38,7 +37,6 @@ function buildLiveInsights({
   projectName?: string;
   connectionsHref: string;
   incidentsHref?: string;
-  approvalsHref?: string;
   deploymentsHref?: string;
   spendHref?: string;
   onLinkService?: () => void;
@@ -95,17 +93,6 @@ function buildLiveInsights({
       tone: "warn",
       title: `Email bounce rate reached ${kpis.emailBounceRate}%`,
       detail: `Verify SPF, DKIM, and Cloudflare DNS records to protect transactional deliverability.`,
-    });
-  }
-
-  if (scope === "workspace" && kpis.pendingApprovals > 0) {
-    items.push({
-      id: "pending-approvals",
-      tone: "info",
-      title: `${kpis.pendingApprovals} MCP proposal${kpis.pendingApprovals === 1 ? "" : "s"} awaiting review`,
-      detail: `External AI agent mutations remain paused until a teammate signs off.`,
-      actionLabel: approvalsHref ? "Review queue" : undefined,
-      actionHref: approvalsHref,
     });
   }
 
@@ -180,7 +167,6 @@ export function ProductionInsightsCard({
   projectName,
   connectionsHref,
   incidentsHref,
-  approvalsHref,
   deploymentsHref,
   spendHref,
   onLinkService,
@@ -190,7 +176,6 @@ export function ProductionInsightsCard({
   projectName?: string;
   connectionsHref: string;
   incidentsHref?: string;
-  approvalsHref?: string;
   deploymentsHref?: string;
   spendHref?: string;
   onLinkService?: () => void;
@@ -201,7 +186,6 @@ export function ProductionInsightsCard({
     projectName,
     connectionsHref,
     incidentsHref,
-    approvalsHref,
     deploymentsHref,
     spendHref,
     onLinkService,

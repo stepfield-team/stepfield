@@ -42,7 +42,7 @@ export default function OpenGraphImage() {
             Follow the release.
           </div>
           <div style={{ fontSize: 28, color: "#a4a29c", maxWidth: 820 }}>
-            AI-first production management over your existing stack. Zero migration.
+            Read-only production intelligence &amp; unified analytics over your existing stack.
           </div>
         </div>
 

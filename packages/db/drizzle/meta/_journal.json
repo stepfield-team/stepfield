@@ -57,6 +57,13 @@
       "when": 1798200000000,
       "tag": "0007_project_multi_repos",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798215000000,
+      "tag": "0008_read_only_observability",
+      "breakpoints": true
     }
   ]
 }

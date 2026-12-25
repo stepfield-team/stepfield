@@ -39,7 +39,6 @@ export {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./dropdown-menu";
-export { HoldButton, type HoldButtonProps } from "./hold-button";
 export {
   Input,
   InputGroup,

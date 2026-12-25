@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
   CONNECT_MANIFESTS,
-  detectGitHubRepoStack,
   getConnector,
   listGitHubRepos,
   PROVIDER_CATALOG,
@@ -23,7 +22,6 @@ import {
   type OAuthExchangeResult,
   type OAuthProviderId,
 } from "@stepfield/connectors/oauth";
-import type { PermissionProfile } from "@stepfield/connectors/manifests";
 import {
   CreateConnectionSchema,
   type AuthMethod,
@@ -215,7 +213,6 @@ interface OAuthFinalizeContext {
   organizationId: string;
   orgSlug: string;
   userId: string;
-  profile: PermissionProfile;
   returnTo: "connections" | "projects";
   mode: OAuthFlowMode;
   replaceConnectionId?: string;
@@ -310,7 +307,7 @@ async function finalizeOAuthConnection(
       ? "auth:github_app"
       : "auth:oauth";
   const scopes = Array.from(
-    new Set([`profile:${ctx.profile}`, authTag, ...exchanged.scopes]),
+    new Set([authTag, ...exchanged.scopes]),
   );
 
   const aad = buildVaultAad({
@@ -437,7 +434,6 @@ async function finalizeOAuthConnection(
       displayName,
       externalAccountId,
       authMethod: exchanged.credentials.authMethod ?? "oauth",
-      profile: ctx.profile,
       outcome: outcomeAction,
     },
   });
@@ -597,8 +593,6 @@ export function createConnectionsRouter(api: ApiServices) {
         );
       }
 
-      const profileParam = c.req.query("profile");
-      const profile: PermissionProfile = profileParam === "deploy" ? "deploy" : "monitor";
       const returnTo = c.req.query("returnTo") === "projects" ? "projects" : "connections";
       const mode: OAuthFlowMode = c.req.query("mode") === "popup" ? "popup" : "redirect";
       const intent = c.req.query("intent") === "install" ? "install" : "default";
@@ -621,7 +615,6 @@ export function createConnectionsRouter(api: ApiServices) {
           organizationId: actor.organizationId,
           orgSlug: orgRow.slug,
           userId: actor.userId ?? actor.actorId,
-          profile,
           codeVerifier: pkce.codeVerifier,
           returnTo,
           mode,
@@ -647,7 +640,6 @@ export function createConnectionsRouter(api: ApiServices) {
         env: api.oauthEnv,
         redirectUri: oauthCallbackUrl(api.apiOrigin, rawProvider),
         state,
-        profile,
         codeChallenge: pkce.codeChallenge,
         regionUrl,
         intent,
@@ -765,7 +757,6 @@ export function createConnectionsRouter(api: ApiServices) {
         organizationId: selection.organizationId,
         orgSlug: selection.orgSlug,
         userId: selection.userId,
-        profile: selection.profile,
         codeVerifier: pkce.codeVerifier,
         returnTo: selection.returnTo,
         mode: selection.mode,
@@ -793,7 +784,6 @@ export function createConnectionsRouter(api: ApiServices) {
       organizationId: selection.organizationId,
       orgSlug: selection.orgSlug,
       userId: selection.userId,
-      profile: selection.profile,
       returnTo: selection.returnTo,
       mode: selection.mode,
       replaceConnectionId: selection.replaceConnectionId,
@@ -867,7 +857,6 @@ export function createConnectionsRouter(api: ApiServices) {
       organizationId: stored.organizationId,
       orgSlug: stored.orgSlug,
       userId: stored.userId,
-      profile: stored.profile,
       returnTo: stored.returnTo,
       mode: stored.mode,
       replaceConnectionId: stored.replaceConnectionId,
@@ -1021,7 +1010,6 @@ export function createConnectionsRouter(api: ApiServices) {
           organizationId: stored.organizationId,
           orgSlug: stored.orgSlug,
           userId: stored.userId,
-          profile: stored.profile,
           returnTo: stored.returnTo,
           mode: stored.mode,
           replaceConnectionId: stored.replaceConnectionId,
@@ -1044,7 +1032,6 @@ export function createConnectionsRouter(api: ApiServices) {
       const exchanged = await exchangeOAuthCode({
         provider: rawProvider,
         env: api.oauthEnv,
-        profile: stored.profile,
         callback: {
           code,
           installationId,
@@ -1116,61 +1103,6 @@ export function createConnectionsRouter(api: ApiServices) {
       );
     }
   });
-
-  router.get(
-    "/github/repos/:owner/:repo/detect",
-    requireOrgAuth(api, { connection: ["read"] }),
-    async (c) => {
-      const actor = c.get("actor");
-      const requestId = c.get("requestId");
-      const owner = c.req.param("owner");
-      const repo = c.req.param("repo");
-      const branch = c.req.query("branch") || "main";
-
-      const [ghConn] = await api.db
-        .select()
-        .from(providerConnections)
-        .where(
-          and(
-            eq(providerConnections.organizationId, actor.organizationId),
-            eq(providerConnections.provider, "github"),
-            eq(providerConnections.status, "active"),
-          ),
-        )
-        .orderBy(desc(providerConnections.createdAt))
-        .limit(1);
-
-      if (!ghConn) {
-        return c.json(
-          {
-            error: {
-              code: "github_required",
-              message: "Connect GitHub before detecting repository stack.",
-              requestId,
-            },
-          },
-          409,
-        );
-      }
-
-      try {
-        const creds = await getFreshCredentials(api, ghConn);
-        const result = await detectGitHubRepoStack(creds, owner, repo, branch);
-        return c.json(result);
-      } catch (err) {
-        return c.json(
-          {
-            error: {
-              code: "github_detect_failed",
-              message: err instanceof Error ? err.message : "Could not inspect repository.",
-              requestId,
-            },
-          },
-          502,
-        );
-      }
-    },
-  );
 
   router.get("/", requireOrgAuth(api, { connection: ["read"] }), async (c) => {
     const actor = c.get("actor");

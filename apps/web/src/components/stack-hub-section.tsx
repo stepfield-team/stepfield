@@ -76,9 +76,9 @@ export function StackHubSection() {
                   />
                 </h2>
                 <p className="mt-4 max-w-110 text-[15px] leading-[1.6] text-pretty text-muted-foreground sm:text-[16px]">
-                  Connect Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS, GitHub
-                  MCP, databases, and background jobs—while Claude Code, Codex, and Cursor
-                  operate over Remote MCP with zero migration.
+                  Connect Vercel, Render, Railway, Fly.io, Netlify, Cloudflare DNS,
+                  GitHub, databases, and background jobs with minimal read-only scopes—while
+                  Claude Code, Codex, and Cursor query live context over Remote MCP.
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2">

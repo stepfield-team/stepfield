@@ -110,7 +110,7 @@ describe("scope helpers", () => {
       ["releases:read", "spend:read"],
     );
     assert.equal(hasAllScopes("releases:read logs:read", ["logs:read"]), true);
-    assert.equal(hasAllScopes("releases:read", ["deployments:propose"]), false);
+    assert.equal(hasAllScopes("releases:read", ["spend:read"]), false);
   });
 });
 
@@ -129,11 +129,14 @@ describe("personal org helpers", () => {
 });
 
 describe("workspace RBAC permissions", () => {
-  it("allows owner and admin to execute stack deploys while blocking viewer and operator", () => {
-    const required = { project: ["update"], deployment: ["execute"] } as never;
-    assert.equal(roles.owner.authorize(required).success, true);
-    assert.equal(roles.admin.authorize(required).success, true);
-    assert.equal(roles.operator.authorize(required).success, false);
-    assert.equal(roles.viewer.authorize(required).success, false);
+  it("allows owner and admin to manage connections while keeping deployments strictly read-only", () => {
+    const manageConns = { connection: ["create", "delete"] } as never;
+    assert.equal(roles.owner.authorize(manageConns).success, true);
+    assert.equal(roles.admin.authorize(manageConns).success, true);
+    assert.equal(roles.operator.authorize(manageConns).success, false);
+    assert.equal(roles.viewer.authorize(manageConns).success, false);
+
+    const readDeps = { deployment: ["read"] } as never;
+    assert.equal(roles.viewer.authorize(readDeps).success, true);
   });
 });

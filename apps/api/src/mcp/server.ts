@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   createMcpHandler,
   McpServer,
@@ -12,17 +11,15 @@ import type { ProviderId } from "@stepfield/contracts";
 import { redactObject, redactSecrets } from "@stepfield/crypto";
 import {
   agentPolicies,
-  approvalRequests,
   deployments,
   incidents,
   providerConnections,
   services,
   spendSnapshots,
 } from "@stepfield/db/schema";
-import { and, desc, eq, isNotNull, ne, or } from "@stepfield/db/operators";
+import { and, desc, eq, isNotNull, ne } from "@stepfield/db/operators";
 import { z } from "zod";
 import type { ApiServices } from "../context";
-import { makeStreamEvent } from "../events";
 import { getFreshCredentials } from "../lib/credentials";
 import { computeAnalyticsSummary } from "../routes/analytics";
 
@@ -56,7 +53,6 @@ async function authorizeTool(
   ctx: AgentContext,
   toolName: string,
   requiredScopes: readonly string[],
-  isMutationProposal: boolean,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   if (!hasAllScopes(Array.from(ctx.scopes), requiredScopes)) {
     return {
@@ -77,7 +73,7 @@ async function authorizeTool(
     .limit(1);
 
   if (policy) {
-    if (!isMutationProposal && !policy.allowReadTools) {
+    if (!policy.allowReadTools) {
       return {
         ok: false,
         message: "Workspace agent policy currently disables read tools.",
@@ -87,8 +83,7 @@ async function authorizeTool(
     if (policy.allowedScopes.length > 0) {
       const policyScopes = new Set(policy.allowedScopes);
       const missingInPolicy = requiredScopes.filter((s) => !policyScopes.has(s));
-      // Propose scopes are always checked explicitly so workspaces opt-in via policy
-      if (missingInPolicy.length > 0 && !isMutationProposal) {
+      if (missingInPolicy.length > 0) {
         return {
           ok: false,
           message: `Workspace agent policy does not permit scope(s): ${missingInPolicy.join(", ")}.`,
@@ -107,7 +102,6 @@ async function authorizeTool(
     resourceId: toolName,
     metadata: {
       scopes: Array.from(ctx.scopes),
-      isMutationProposal,
     },
   });
 
@@ -124,19 +118,13 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
     "stepfield_topology_get",
     {
       description:
-        "Returns connected services, providers, health statuses, and deployment state for the workspace or a specific project.",
+        "Returns mapped production services, providers, URLs, regions, and health status for the workspace or a specific project.",
       inputSchema: z.object({
         projectId: z.string().optional(),
       }),
     },
     async ({ projectId }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "topology.get",
-        ["releases:read"],
-        false,
-      );
+      const gate = await authorizeTool(api, ctx, "topology.get", ["releases:read"]);
       if (!gate.ok) return errorResult(gate.message);
 
       const svcRows = await api.db
@@ -163,7 +151,6 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
           provider: s.provider,
           kind: s.kind,
           status: s.status,
-          provisionState: s.provisionState,
           url: s.url,
           region: s.region,
           lastSeenAt: s.lastSeenAt.toISOString(),
@@ -176,26 +163,20 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
     "stepfield_deployments_list",
     {
       description:
-        "Lists recent project-repo and Stepfield-triggered deployments across connected providers.",
+        "Lists recent synced production and preview deployments across connected providers.",
       inputSchema: z.object({
         projectId: z.string().optional(),
         limit: z.number().int().min(1).max(50).default(15),
       }),
     },
     async ({ projectId, limit }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "deployments.list",
-        ["releases:read"],
-        false,
-      );
+      const gate = await authorizeTool(api, ctx, "deployments.list", ["releases:read"]);
       if (!gate.ok) return errorResult(gate.message);
 
       const conditions = [
         eq(deployments.organizationId, ctx.organizationId),
         ne(deployments.origin, "legacy_unscoped"),
-        or(isNotNull(deployments.projectId), eq(deployments.origin, "stepfield")),
+        isNotNull(deployments.projectId),
       ];
       if (projectId) conditions.push(eq(deployments.projectId, projectId));
 
@@ -229,20 +210,14 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
     "stepfield_analytics_get",
     {
       description:
-        "Returns unified analytics (deployments, service health, traffic, errors, uptime, email, spend) combined across all projects or scoped to a single projectId.",
+        "Returns unified production analytics (deployments, service health, traffic, errors, uptime, email, spend) across all projects or scoped to a single projectId.",
       inputSchema: z.object({
         range: z.enum(["24h", "7d", "30d"]).default("7d"),
         projectId: z.string().optional(),
       }),
     },
     async ({ range, projectId }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "analytics.get",
-        ["releases:read"],
-        false,
-      );
+      const gate = await authorizeTool(api, ctx, "analytics.get", ["releases:read"]);
       if (!gate.ok) return errorResult(gate.message);
 
       const summary = await computeAnalyticsSummary(
@@ -259,14 +234,14 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
     "stepfield_logs_tail",
     {
       description:
-        "Streams recent redacted runtime/build logs from active connectors. Secrets are scrubbed automatically.",
+        "Streams recent redacted runtime and build logs from active read-only connectors. Secrets are scrubbed automatically.",
       inputSchema: z.object({
         deploymentId: z.string().optional(),
         limit: z.number().int().min(1).max(100).default(40),
       }),
     },
     async ({ deploymentId, limit }) => {
-      const gate = await authorizeTool(api, ctx, "logs.tail", ["logs:read"], false);
+      const gate = await authorizeTool(api, ctx, "logs.tail", ["logs:read"]);
       if (!gate.ok) return errorResult(gate.message);
 
       const conns = await api.db
@@ -315,13 +290,10 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
       }),
     },
     async ({ incidentId }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "release.trace",
-        ["releases:read", "logs:read"],
-        false,
-      );
+      const gate = await authorizeTool(api, ctx, "release.trace", [
+        "releases:read",
+        "logs:read",
+      ]);
       if (!gate.ok) return errorResult(gate.message);
 
       const [openIncidents, recentDeps] = await Promise.all([
@@ -379,13 +351,7 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
       inputSchema: z.object({}),
     },
     async () => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "spend.summary",
-        ["spend:read"],
-        false,
-      );
+      const gate = await authorizeTool(api, ctx, "spend.summary", ["spend:read"]);
       if (!gate.ok) return errorResult(gate.message);
 
       const rows = await api.db
@@ -409,326 +375,6 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
     },
   );
 
-  server.registerTool(
-    "stepfield_approvals_list",
-    {
-      description: "Lists pending and recent human-in-the-loop approval requests.",
-      inputSchema: z.object({
-        status: z
-          .enum(["pending", "approved", "rejected", "expired", "executed"])
-          .optional(),
-      }),
-    },
-    async ({ status }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "approvals.list",
-        ["approvals:read"],
-        false,
-      );
-      if (!gate.ok) return errorResult(gate.message);
-
-      const rows = await api.db
-        .select()
-        .from(approvalRequests)
-        .where(
-          status
-            ? and(
-                eq(approvalRequests.organizationId, ctx.organizationId),
-                eq(approvalRequests.status, status),
-              )
-            : eq(approvalRequests.organizationId, ctx.organizationId),
-        )
-        .orderBy(desc(approvalRequests.createdAt))
-        .limit(25);
-
-      return jsonResult({
-        approvals: rows.map((r) => ({
-          id: r.id,
-          action: r.action,
-          status: r.status,
-          targetSummary: r.targetSummary,
-          expiresAt: r.expiresAt.toISOString(),
-          createdAt: r.createdAt.toISOString(),
-        })),
-      });
-    },
-  );
-
-  server.registerTool(
-    "stepfield_deploy_dry_run",
-    {
-      description:
-        "Validates a rollback target or config patch against live provider state without mutating production.",
-      inputSchema: z.object({
-        provider: z.enum(["vercel", "github", "cloudflare_dns"]),
-        action: z.enum(["deployment:rollback", "deployment:execute", "env:update"]),
-        payload: z.record(z.string(), z.unknown()).default({}),
-      }),
-    },
-    async ({ provider, action, payload }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "deploy.dry_run",
-        ["releases:read"],
-        false,
-      );
-      if (!gate.ok) return errorResult(gate.message);
-
-      const connector = getConnector(provider);
-      if (!connector) return errorResult(`Unsupported provider: ${provider}`);
-
-      const [conn] = await api.db
-        .select()
-        .from(providerConnections)
-        .where(
-          and(
-            eq(providerConnections.organizationId, ctx.organizationId),
-            eq(providerConnections.provider, provider),
-            eq(providerConnections.status, "active"),
-          ),
-        )
-        .limit(1);
-
-      if (!conn) {
-        return errorResult(`No active ${provider} connection in this workspace.`);
-      }
-
-      const creds = await getFreshCredentials(api, conn);
-      const dryRun = await connector.dryRun(creds, action, payload);
-      return jsonResult(dryRun);
-    },
-  );
-
-  server.registerTool(
-    "stepfield_deploy_rollback_propose",
-    {
-      description:
-        "Queues a human-gated deployment rollback proposal in Stepfield's Approval Queue. Never mutates production directly.",
-      inputSchema: z.object({
-        provider: z.enum(["vercel", "github"]),
-        projectId: z.string().min(1),
-        targetDeploymentId: z.string().min(1),
-        reason: z.string().min(3).max(240),
-      }),
-    },
-    async ({ provider, projectId, targetDeploymentId, reason }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "deploy.rollback.propose",
-        ["deployments:propose"],
-        true,
-      );
-      if (!gate.ok) return errorResult(gate.message);
-
-      const id = randomUUID();
-      const expiresAt = new Date(Date.now() + 60 * 60_000);
-      const [created] = await api.db
-        .insert(approvalRequests)
-        .values({
-          id,
-          organizationId: ctx.organizationId,
-          requestedByActorType: "agent",
-          requestedByActorId: ctx.clientId,
-          action: "deployment:rollback",
-          targetSummary: `Rollback ${provider} project ${projectId} to ${targetDeploymentId}: ${reason}`,
-          payload: { provider, projectId, targetDeploymentId, reason },
-          status: "pending",
-          expiresAt,
-        })
-        .returning();
-
-      api.events.publish(
-        makeStreamEvent(ctx.organizationId, "approval.created", {
-          approvalId: id,
-          action: "deployment:rollback",
-          source: "mcp",
-        }),
-      );
-
-      return jsonResult({
-        queued: true,
-        approvalId: created?.id ?? id,
-        status: "pending",
-        message:
-          "Proposal queued for human approval in console.stepfield.dev/approvals. No production state was modified.",
-      });
-    },
-  );
-
-  server.registerTool(
-    "stepfield_env_update_propose",
-    {
-      description:
-        "Queues a human-gated environment variable change proposal. Values are never echoed in logs.",
-      inputSchema: z.object({
-        provider: z.enum(["vercel", "github", "cloudflare_dns"]),
-        serviceName: z.string().min(1),
-        key: z.string().min(1).max(120),
-        summary: z.string().min(3).max(240),
-      }),
-    },
-    async ({ provider, serviceName, key, summary }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "env.update.propose",
-        ["env:propose"],
-        true,
-      );
-      if (!gate.ok) return errorResult(gate.message);
-
-      const id = randomUUID();
-      const expiresAt = new Date(Date.now() + 60 * 60_000);
-      const [created] = await api.db
-        .insert(approvalRequests)
-        .values({
-          id,
-          organizationId: ctx.organizationId,
-          requestedByActorType: "agent",
-          requestedByActorId: ctx.clientId,
-          action: "env:update",
-          targetSummary: `Update ${key} on ${serviceName} (${provider}): ${summary}`,
-          payload: { provider, serviceName, key, summary },
-          status: "pending",
-          expiresAt,
-        })
-        .returning();
-
-      api.events.publish(
-        makeStreamEvent(ctx.organizationId, "approval.created", {
-          approvalId: id,
-          action: "env:update",
-          source: "mcp",
-        }),
-      );
-
-      return jsonResult({
-        queued: true,
-        approvalId: created?.id ?? id,
-        status: "pending",
-        message:
-          "Environment change proposal queued for human sign-off in console.stepfield.dev/approvals.",
-      });
-    },
-  );
-
-  server.registerTool(
-    "stepfield_service_deploy_propose",
-    {
-      description:
-        "Queues a human-gated single-service deploy proposal for a project's Infra Board. Never mutates production directly.",
-      inputSchema: z.object({
-        projectId: z.string().min(1),
-        serviceId: z.string().min(1),
-        reason: z.string().min(3).max(240),
-      }),
-    },
-    async ({ projectId, serviceId, reason }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "service.deploy.propose",
-        ["deployments:propose"],
-        true,
-      );
-      if (!gate.ok) return errorResult(gate.message);
-
-      const id = randomUUID();
-      const expiresAt = new Date(Date.now() + 60 * 60_000);
-      const [created] = await api.db
-        .insert(approvalRequests)
-        .values({
-          id,
-          organizationId: ctx.organizationId,
-          projectId,
-          requestedByActorType: "agent",
-          requestedByActorId: ctx.clientId,
-          action: "service:deploy",
-          targetSummary: `Deploy service ${serviceId} in project ${projectId}: ${reason}`,
-          payload: { projectId, serviceId, reason },
-          status: "pending",
-          expiresAt,
-        })
-        .returning();
-
-      api.events.publish(
-        makeStreamEvent(ctx.organizationId, "approval.created", {
-          approvalId: id,
-          action: "service:deploy",
-          source: "mcp",
-        }),
-      );
-
-      return jsonResult({
-        queued: true,
-        approvalId: created?.id ?? id,
-        status: "pending",
-        message:
-          "Service deploy proposal queued for human sign-off in console.stepfield.dev/approvals.",
-      });
-    },
-  );
-
-  server.registerTool(
-    "stepfield_stack_deploy_propose",
-    {
-      description:
-        "Queues a human-gated whole-stack deploy proposal across a project's staged Infra Board services.",
-      inputSchema: z.object({
-        projectId: z.string().min(1),
-        reason: z.string().min(3).max(240),
-      }),
-    },
-    async ({ projectId, reason }) => {
-      const gate = await authorizeTool(
-        api,
-        ctx,
-        "stack.deploy.propose",
-        ["deployments:propose"],
-        true,
-      );
-      if (!gate.ok) return errorResult(gate.message);
-
-      const id = randomUUID();
-      const expiresAt = new Date(Date.now() + 60 * 60_000);
-      const [created] = await api.db
-        .insert(approvalRequests)
-        .values({
-          id,
-          organizationId: ctx.organizationId,
-          projectId,
-          requestedByActorType: "agent",
-          requestedByActorId: ctx.clientId,
-          action: "stack:deploy",
-          targetSummary: `Deploy full stack for project ${projectId}: ${reason}`,
-          payload: { projectId, reason },
-          status: "pending",
-          expiresAt,
-        })
-        .returning();
-
-      api.events.publish(
-        makeStreamEvent(ctx.organizationId, "approval.created", {
-          approvalId: id,
-          action: "stack:deploy",
-          source: "mcp",
-        }),
-      );
-
-      return jsonResult({
-        queued: true,
-        approvalId: created?.id ?? id,
-        status: "pending",
-        message:
-          "Whole-stack deploy proposal queued for human sign-off in console.stepfield.dev/approvals.",
-      });
-    },
-  );
-
   return server;
 }
 
@@ -745,7 +391,8 @@ export async function handleProtectedMcpRequest(
         jsonrpc: "2.0",
         error: {
           code: -32001,
-          message: "MCP token is missing required org_id or sub claim. Re-authorize in Stepfield Console.",
+          message:
+            "MCP token is missing required org_id or sub claim. Re-authorize in Stepfield Console.",
         },
         id: null,
       }),

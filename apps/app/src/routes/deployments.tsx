@@ -1,9 +1,9 @@
-import { Badge, Button, toast } from "@stepfield/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Badge } from "@stepfield/ui";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { ExternalLink } from "lucide-react";
 import { useMemo, useState } from "react";
 import Search from "reicon-react/icons/Search";
-import Undo from "reicon-react/icons/Undo";
 import { ProjectFilter } from "~/components/project-filter";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { DataTableSkeleton } from "~/components/section-skeletons";
@@ -16,7 +16,7 @@ export const Route = createFileRoute("/deployments")({
 });
 
 type DepStatusFilter = "all" | "ready" | "building" | "error";
-type OriginFilter = "all" | "stepfield" | "github_repo";
+type OriginFilter = "all" | "provider_sync" | "github_repo";
 
 function formatDuration(ms: number | null | undefined): string {
   if (typeof ms !== "number" || ms <= 0) return "—";
@@ -28,7 +28,6 @@ function formatDuration(ms: number | null | undefined): string {
 export function DeploymentsPage() {
   const { data: session } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
-  const queryClient = useQueryClient();
   const [projectId, setProjectId] = useState("");
   const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -82,34 +81,6 @@ export function DeploymentsPage() {
     return searchMatched.filter((d) => d.status === statusFilter);
   }, [searchMatched, statusFilter]);
 
-  const proposeRollback = useMutation({
-    mutationFn: (payload: {
-      provider: string;
-      projectId: string;
-      targetDeploymentId: string;
-    }) =>
-      api.createApproval(
-        {
-          action: "deployment:rollback",
-          targetSummary: `Rollback ${payload.provider} deployment to ${payload.targetDeploymentId}`,
-          payload,
-          expiresInMinutes: 60,
-        },
-        orgId,
-      ),
-    onSuccess: (created) => {
-      toast.success("Rollback proposal queued", {
-        description: `Proposal ${created.id.slice(0, 8)} is waiting for human sign-off in Approvals.`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ["approvals"] });
-    },
-    onError: (err) => {
-      toast.error("Could not queue rollback", {
-        description: err instanceof Error ? err.message : "Please try again.",
-      });
-    },
-  });
-
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
@@ -119,14 +90,14 @@ export function DeploymentsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
-            aria-label="Filter by deployment origin"
+            aria-label="Filter by deployment source"
             className="inline-flex rounded-lg border border-sf-line bg-sf-inset p-0.5"
           >
             {(
               [
                 { id: "all" as const, label: "All tracked" },
-                { id: "stepfield" as const, label: "From Stepfield" },
-                { id: "github_repo" as const, label: "Project GitHub" },
+                { id: "provider_sync" as const, label: "Cloud providers" },
+                { id: "github_repo" as const, label: "GitHub repos" },
               ] as const
             ).map((opt) => (
               <button
@@ -213,9 +184,8 @@ export function DeploymentsPage() {
       </div>
 
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
-        Strictly scoped to GitHub repositories added to your Stepfield projects and
-        deployments triggered from your Project Infra Boards—never cluttered with
-        unrelated repos in your accounts.
+        Read-only deployment timeline scoped strictly to repositories and live services
+        mapped inside your Stepfield projects—never cluttered with unrelated repos.
       </p>
 
       {deps.isLoading ? (
@@ -225,10 +195,10 @@ export function DeploymentsPage() {
           title="No tracked deployments found"
           description={
             projectId
-              ? "Deploy from this project's Infra Board or push a deployment to its linked GitHub repository."
+              ? "Map live hosting services on this project's Infra Board or sync a connected provider to view releases."
               : allItems.length === 0
-                ? "Create a project linked to a GitHub repo or trigger a one-click stack deploy from a project's Infra Board to start tracking deployments."
-                : "Try clearing your search, origin, or status filter."
+                ? "Create a project and map your deployed services from Vercel, Railway, Render, Fly.io, Netlify, or GitHub to start tracking releases."
+                : "Try clearing your search, source, or status filter."
           }
         />
       ) : (
@@ -239,12 +209,12 @@ export function DeploymentsPage() {
                 <th className="px-4 py-2.5 font-medium">Commit / ID</th>
                 <th className="px-4 py-2.5 font-medium">Summary</th>
                 <th className="px-4 py-2.5 font-medium">Project</th>
-                <th className="px-4 py-2.5 font-medium">Origin</th>
+                <th className="px-4 py-2.5 font-medium">Source</th>
                 <th className="px-4 py-2.5 font-medium">Provider</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
                 <th className="px-4 py-2.5 font-medium">Duration</th>
                 <th className="px-4 py-2.5 font-medium">Started</th>
-                <th className="px-4 py-2.5 text-right font-medium">Action</th>
+                <th className="px-4 py-2.5 text-right font-medium">Link</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-sf-line">
@@ -257,11 +227,11 @@ export function DeploymentsPage() {
                     {dep.commitMessage ?? "—"}
                   </td>
                   <td className="px-4 py-2.5 text-xs text-muted-foreground">
-                    {dep.projectId ? (projectNameById.get(dep.projectId) ?? "Project") : "Stepfield"}
+                    {dep.projectId ? (projectNameById.get(dep.projectId) ?? "Project") : "Workspace"}
                   </td>
                   <td className="px-4 py-2.5">
                     <Badge variant="neutral" size="sm">
-                      {dep.origin === "stepfield" ? "Stepfield" : "GitHub repo"}
+                      {dep.origin === "github_repo" ? "GitHub repo" : "Provider sync"}
                     </Badge>
                   </td>
                   <td className="px-4 py-2.5 text-xs text-muted-foreground">
@@ -283,25 +253,16 @@ export function DeploymentsPage() {
                     {formatRelative(dep.startedAt)}
                   </td>
                   <td className="px-4 py-2.5 text-right">
-                    {dep.status === "ready" &&
-                    (dep.provider === "vercel" ||
-                      dep.provider === "render" ||
-                      dep.provider === "railway") ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={proposeRollback.isPending}
-                        onClick={() =>
-                          proposeRollback.mutate({
-                            provider: dep.provider,
-                            projectId: String(dep.metadata.projectName ?? dep.serviceId ?? ""),
-                            targetDeploymentId: dep.externalDeploymentId,
-                          })
-                        }
+                    {dep.url ? (
+                      <a
+                        href={dep.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
                       >
-                        <Undo size={13} aria-hidden />
-                        Rollback
-                      </Button>
+                        Open
+                        <ExternalLink className="size-3" aria-hidden />
+                      </a>
                     ) : (
                       <span className="text-xs text-muted-foreground">—</span>
                     )}
