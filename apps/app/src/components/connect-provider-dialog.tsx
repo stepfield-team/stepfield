@@ -20,6 +20,7 @@ import InfoCircle from "reicon-react/icons/InfoCircle";
 import Key from "reicon-react/icons/Key";
 import { ConnectionBridgeGraphic } from "~/components/connection-bridge-graphic";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { ApiClientError, api } from "~/lib/api";
 import {
   openOAuthPopup,
@@ -317,7 +318,7 @@ export function ConnectProviderDialog({
       : manifest.tokenForm.permissionsByProfile.monitor
     : [];
 
-  async function handleStartOAuth() {
+  async function handleStartOAuth(intent: "default" | "install" = "default") {
     if (!manifest || !oauthConfigured || startingOAuth) return;
     setError(null);
     setOutcome(null);
@@ -342,6 +343,7 @@ export function ConnectProviderDialog({
           profile,
           returnTo,
           mode: "popup",
+          intent,
           regionUrl: regionUrl.trim() || undefined,
           replaceConnectionId,
         },
@@ -503,7 +505,6 @@ export function ConnectProviderDialog({
   const isLinkedElsewhere = outcome?.errorCode === "account_already_connected";
   const isPlanLimitError = outcome?.errorCode === "plan_limit_reached";
   const isUpdated = outcome?.action === "updated";
-  const backToWorkspaceHref = orgSlug ? buildWorkspacePath(orgSlug) : "/";
 
   return (
     <Dialog open={open && Boolean(manifest)} onOpenChange={handleDialogOpenChange}>
@@ -671,30 +672,30 @@ export function ConnectProviderDialog({
                 <div className="flex items-center gap-2">
                   {isPlanLimitError ? (
                     <Button asChild variant="primary" size="sm">
-                      <a
+                      <WorkspaceLink
                         href={orgSlug ? buildWorkspacePath(orgSlug, "billing") : "/billing"}
                         onClick={() => handleDialogOpenChange(false)}
                       >
                         View plans
                         <ArrowRight size={13} aria-hidden />
-                      </a>
+                      </WorkspaceLink>
                     </Button>
                   ) : (
                     <>
-                      <Button asChild variant="ghost" size="sm">
-                        <a
-                          href={backToWorkspaceHref}
-                          onClick={(e) => {
-                            if (isLinkedElsewhere) {
-                              return;
-                            }
-                            e.preventDefault();
-                            setOutcome(null);
-                            setStep(hasEntryView ? "entry" : "token");
-                          }}
-                        >
-                          {isLinkedElsewhere ? "Go to workspace" : "Back"}
-                        </a>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          if (isLinkedElsewhere) {
+                            handleDialogOpenChange(false);
+                            return;
+                          }
+                          setOutcome(null);
+                          setStep(hasEntryView ? "entry" : "token");
+                        }}
+                      >
+                        {isLinkedElsewhere ? "Close" : "Back"}
                       </Button>
 
                       {manifest.oauthSupported && oauthConfigured ? (
@@ -703,9 +704,17 @@ export function ConnectProviderDialog({
                           variant="primary"
                           size="sm"
                           disabled={startingOAuth}
-                          onClick={() => void handleStartOAuth()}
+                          onClick={() =>
+                            void handleStartOAuth(
+                              isLinkedElsewhere && manifest.id === "github" ? "install" : "default",
+                            )
+                          }
                         >
-                          <span>Reconnect {manifest.name}</span>
+                          <span>
+                            {isLinkedElsewhere && manifest.id === "github"
+                              ? "Install on another account"
+                              : `Reconnect ${manifest.name}`}
+                          </span>
                           <ArrowUpRight
                             className="size-3.5"
                             strokeWidth={1.9}

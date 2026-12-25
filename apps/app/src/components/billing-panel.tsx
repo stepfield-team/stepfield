@@ -12,7 +12,8 @@ import Plug from "reicon-react/icons/Plug";
 import Pulse from "reicon-react/icons/Pulse";
 import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import Users from "reicon-react/icons/Users";
-import { EmptyState, TableSkeleton } from "~/components/ui";
+import { BillingSkeleton } from "~/components/section-skeletons";
+import { EmptyState } from "~/components/ui";
 import { api } from "~/lib/api";
 
 export type BillingSubTab = "overview" | "plan";
@@ -149,7 +150,7 @@ export function BillingPanel({
   }
 
   if (billing.isLoading) {
-    return <TableSkeleton rows={5} />;
+    return <BillingSkeleton />;
   }
 
   if (billing.error || !billing.data) {

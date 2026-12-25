@@ -5,10 +5,10 @@ import { useMemo, useState } from "react";
 import Search from "reicon-react/icons/Search";
 import Undo from "reicon-react/icons/Undo";
 import { ProjectFilter } from "~/components/project-filter";
+import { DataTableSkeleton } from "~/components/section-skeletons";
 import {
   EmptyState,
   StatusPill,
-  TableSkeleton,
   formatRelative,
 } from "~/components/ui";
 import { api } from "~/lib/api";
@@ -183,7 +183,7 @@ export function DeploymentsPage() {
       ) : null}
 
       {deps.isLoading ? (
-        <TableSkeleton rows={8} />
+        <DataTableSkeleton rows={7} cols={8} />
       ) : visibleItems.length === 0 ? (
         <EmptyState
           title="No deployments found"

@@ -5,10 +5,10 @@ import { useMemo, useState } from "react";
 import Check from "reicon-react/icons/Check";
 import Search from "reicon-react/icons/Search";
 import X from "reicon-react/icons/X";
+import { CardListSkeleton } from "~/components/section-skeletons";
 import {
   EmptyState,
   StatusPill,
-  TableSkeleton,
   formatRelative,
 } from "~/components/ui";
 import { api } from "~/lib/api";
@@ -154,7 +154,7 @@ export function ApprovalsPage() {
       ) : null}
 
       {approvals.isLoading ? (
-        <TableSkeleton rows={5} />
+        <CardListSkeleton rows={4} withPayload />
       ) : visibleItems.length === 0 ? (
         <EmptyState
           title="Queue is empty"

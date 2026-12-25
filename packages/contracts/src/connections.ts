@@ -102,6 +102,15 @@ export const OAuthAttemptSchema = z.object({
 });
 export type OAuthAttempt = z.infer<typeof OAuthAttemptSchema>;
 
+export const GitHubInstallOptionSchema = z.object({
+  installationId: z.string(),
+  accountId: z.string(),
+  accountLogin: z.string(),
+  accountType: z.enum(["User", "Organization"]),
+  status: z.enum(["available", "connected_here", "connected_elsewhere"]),
+});
+export type GitHubInstallOption = z.infer<typeof GitHubInstallOptionSchema>;
+
 export const SyncConnectionResultSchema = z.object({
   connectionId: z.string(),
   provider: ProviderIdSchema,

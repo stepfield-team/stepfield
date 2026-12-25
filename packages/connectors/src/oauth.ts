@@ -278,6 +278,104 @@ function profileScopes(provider: OAuthProviderId, profile: PermissionProfile): s
   }
 }
 
+export function buildGitHubInstallUrl(slug: string, state: string): string {
+  const u = new URL(
+    `https://github.com/apps/${encodeURIComponent(slug)}/installations/new`,
+  );
+  u.searchParams.set("state", state);
+  return u.toString();
+}
+
+export function canUseGitHubUserOAuth(env: ProviderOAuthEnv): boolean {
+  return Boolean(
+    env.githubAppId &&
+      env.githubAppSlug &&
+      env.githubAppPrivateKey &&
+      env.githubAppClientId &&
+      env.githubAppClientSecret,
+  );
+}
+
+export interface GitHubUserInstallation {
+  installationId: string;
+  accountId: string;
+  accountLogin: string;
+  accountType: "User" | "Organization";
+}
+
+export async function exchangeGitHubUserToken(
+  clientId: string,
+  clientSecret: string,
+  code: string,
+  redirectUri: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ accessToken: string }> {
+  const res = await providerFetch(fetchImpl, "https://github.com/login/oauth/access_token", {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      code,
+      redirect_uri: redirectUri,
+    }).toString(),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    access_token?: string;
+    error?: string;
+    error_description?: string;
+  };
+  if (!res.ok || !json.access_token) {
+    throw new Error(
+      json.error_description ??
+        json.error ??
+        `GitHub user authorization failed (${res.status}).`,
+    );
+  }
+  return { accessToken: json.access_token };
+}
+
+export async function listGitHubUserInstallations(
+  userAccessToken: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GitHubUserInstallation[]> {
+  const res = await providerFetch(
+    fetchImpl,
+    "https://api.github.com/user/installations?per_page=100",
+    {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${userAccessToken}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "stepfield-control-plane/1.0",
+      },
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Could not list GitHub App installations (${res.status}).`);
+  }
+  const data = (await res.json()) as {
+    installations?: Array<{
+      id?: number;
+      account?: { id?: number; login?: string; type?: string };
+    }>;
+  };
+  const out: GitHubUserInstallation[] = [];
+  for (const inst of data.installations ?? []) {
+    if (!inst.id || !inst.account?.id || !inst.account.login) continue;
+    out.push({
+      installationId: String(inst.id),
+      accountId: String(inst.account.id),
+      accountLogin: inst.account.login,
+      accountType: inst.account.type === "Organization" ? "Organization" : "User",
+    });
+  }
+  return out;
+}
+
 export function buildAuthorizeUrl(args: {
   provider: OAuthProviderId;
   env: ProviderOAuthEnv;
@@ -286,18 +384,25 @@ export function buildAuthorizeUrl(args: {
   profile: PermissionProfile;
   codeChallenge: string;
   regionUrl?: string;
+  intent?: "default" | "install";
 }): string {
-  const { provider, env, redirectUri, state, profile, codeChallenge, regionUrl } = args;
+  const { provider, env, redirectUri, state, profile, codeChallenge, regionUrl, intent } = args;
   const scopes = profileScopes(provider, profile);
 
   switch (provider) {
     case "github": {
       if (!env.githubAppSlug) throw new Error("GITHUB_APP_SLUG is not configured.");
-      const u = new URL(
-        `https://github.com/apps/${encodeURIComponent(env.githubAppSlug)}/installations/new`,
-      );
-      u.searchParams.set("state", state);
-      return u.toString();
+      // Prefer GitHub App user authorization when client credentials are configured so
+      // existing installations always return a callback with `state` instead of stranding
+      // users on GitHub's "Updated" configuration screen.
+      if (intent !== "install" && canUseGitHubUserOAuth(env)) {
+        const u = new URL("https://github.com/login/oauth/authorize");
+        u.searchParams.set("client_id", env.githubAppClientId!);
+        u.searchParams.set("redirect_uri", redirectUri);
+        u.searchParams.set("state", state);
+        return u.toString();
+      }
+      return buildGitHubInstallUrl(env.githubAppSlug, state);
     }
     case "vercel": {
       if (!env.vercelIntegrationSlug) {

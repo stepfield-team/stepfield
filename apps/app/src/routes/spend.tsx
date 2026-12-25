@@ -9,7 +9,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { EmptyState, TableSkeleton } from "~/components/ui";
+import { SpendChartSkeleton } from "~/components/section-skeletons";
+import { EmptyState } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 
@@ -52,7 +53,7 @@ export function SpendPage() {
       </p>
 
       {spend.isLoading ? (
-        <TableSkeleton rows={5} />
+        <SpendChartSkeleton />
       ) : rows.length === 0 ? (
         <EmptyState
           title="No spend snapshots ingested yet"

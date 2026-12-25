@@ -73,7 +73,9 @@ Portal: **GitHub org (`stepfield-team`) → Settings → Developer settings → 
 - **Setup URL (optional):** *(REQUIRED for Stepfield to receive `?installation_id=...&state=...`!)*
   - Local: `http://localhost:4200/api/v1/connections/oauth/github/callback`
   - Prod: `https://api.stepfield.dev/api/v1/connections/oauth/github/callback`
-- **Redirect on update:** **Unchecked** *(check later if you want repo-access updates to redirect back)*
+- **Redirect on update:** **Checked** *(so repo-access updates redirect back to Stepfield instead of leaving users on GitHub's "Updated" banner)*
+
+> **Multi-workspace note:** Always configure `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` below alongside the App ID, slug, and private key. Stepfield starts GitHub connects via GitHub App user authorization (`GET /user/installations`) so existing installations always return a callback with `state`, cleanly detect accounts already linked to another workspace, and show an installation picker when a user belongs to multiple GitHub accounts/orgs.
 
 #### Webhook
 - **Active:**

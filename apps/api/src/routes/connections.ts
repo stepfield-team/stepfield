@@ -9,18 +9,25 @@ import {
 } from "@stepfield/connectors";
 import {
   buildAuthorizeUrl,
+  buildGitHubInstallUrl,
+  exchangeGitHubInstallationToken,
+  exchangeGitHubUserToken,
   exchangeOAuthCode,
   generateOAuthState,
   generatePkcePair,
   getOAuthConfiguredMap,
   isOAuthProviderConfigured,
   isOAuthProviderId,
+  listGitHubUserInstallations,
   revokeOAuthCredentials,
+  type OAuthExchangeResult,
+  type OAuthProviderId,
 } from "@stepfield/connectors/oauth";
 import type { PermissionProfile } from "@stepfield/connectors/manifests";
 import {
   CreateConnectionSchema,
   type AuthMethod,
+  type GitHubInstallOption,
   type ProviderId,
 } from "@stepfield/contracts";
 import { isWithinLimit } from "@stepfield/contracts/billing";
@@ -35,9 +42,13 @@ import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
 import {
   completeOAuthAttempt,
+  consumeGitHubSelection,
   consumeOAuthState,
+  generateGitHubSelectionToken,
   generateOAuthAttemptId,
+  getGitHubSelection,
   getOAuthAttempt,
+  saveGitHubSelection,
   saveOAuthAttempt,
   saveOAuthState,
   type OAuthFlowMode,
@@ -195,6 +206,309 @@ function buildConsoleRedirect(
   return url.toString();
 }
 
+interface OAuthFinalizeContext {
+  attemptId: string;
+  provider: OAuthProviderId;
+  organizationId: string;
+  orgSlug: string;
+  userId: string;
+  profile: PermissionProfile;
+  returnTo: "connections" | "projects";
+  mode: OAuthFlowMode;
+  replaceConnectionId?: string;
+}
+
+async function emitOAuthError(
+  api: ApiServices,
+  ctx: OAuthFinalizeContext,
+  errorCode: string,
+  message: string,
+): Promise<string> {
+  await completeOAuthAttempt(api.redis, ctx.attemptId, {
+    status: "error",
+    errorCode,
+    errorMessage: message,
+  });
+  api.events.publish(
+    makeStreamEvent(ctx.organizationId, "connection.updated", {
+      provider: ctx.provider,
+      attemptId: ctx.attemptId,
+      status: "error",
+      errorCode,
+    }),
+  );
+  if (ctx.mode === "popup") {
+    return buildPopupResultRedirect(api.consoleOrigin, {
+      attemptId: ctx.attemptId,
+      provider: ctx.provider,
+      status: "error",
+      code: errorCode,
+      message,
+      orgSlug: ctx.orgSlug,
+    });
+  }
+  return buildConsoleRedirect(api.consoleOrigin, ctx.orgSlug, ctx.returnTo, {
+    oauth_error: message,
+    oauth_code: errorCode,
+  });
+}
+
+async function finalizeOAuthConnection(
+  api: ApiServices,
+  ctx: OAuthFinalizeContext,
+  exchanged: OAuthExchangeResult,
+  requestId: string,
+): Promise<{ ok: boolean; redirectUrl: string; errorCode?: string; errorMessage?: string }> {
+  const connector = getConnector(ctx.provider);
+  const verify = await connector.verify(exchanged.credentials);
+  if (!verify.ok) {
+    const msg = verify.message ?? `Could not verify ${ctx.provider} connection.`;
+    return {
+      ok: false,
+      errorCode: "provider_auth_failed",
+      errorMessage: msg,
+      redirectUrl: await emitOAuthError(api, ctx, "provider_auth_failed", msg),
+    };
+  }
+
+  const externalAccountId =
+    exchanged.externalAccountId ?? verify.externalAccountId ?? null;
+  const candidateIds = buildCandidateAccountIds(
+    ctx.provider,
+    externalAccountId,
+    exchanged.legacyExternalAccountIds,
+  );
+  const match = await findExistingAccountLink(api, {
+    provider: ctx.provider,
+    organizationId: ctx.organizationId,
+    candidateIds,
+    replaceConnectionId: ctx.replaceConnectionId,
+  });
+
+  if (match.kind === "other_org") {
+    const msg = alreadyConnectedMessage(ctx.provider);
+    return {
+      ok: false,
+      errorCode: "account_already_connected",
+      errorMessage: msg,
+      redirectUrl: await emitOAuthError(api, ctx, "account_already_connected", msg),
+    };
+  }
+
+  const providerLabel = getProviderDisplayLabel(ctx.provider);
+  const displayName = verify.accountLabel
+    ? `${providerLabel} (${verify.accountLabel})`
+    : (exchanged.displayNameHint ?? providerLabel);
+  const authTag =
+    exchanged.credentials.authMethod === "github_app"
+      ? "auth:github_app"
+      : "auth:oauth";
+  const scopes = Array.from(
+    new Set([`profile:${ctx.profile}`, authTag, ...exchanged.scopes]),
+  );
+
+  const aad = buildVaultAad({
+    organizationId: ctx.organizationId,
+    provider: ctx.provider,
+    externalAccountId,
+  });
+  const envelope = encryptSecret(
+    JSON.stringify(exchanged.credentials),
+    aad,
+    api.kekRing!,
+    api.kekVersion,
+  );
+
+  let connectionId: string;
+  let outcomeAction: "created" | "updated";
+  let auditAction: "connection.created" | "connection.reconnected";
+
+  if (match.kind === "same_org" && match.row) {
+    connectionId = match.row.id;
+    outcomeAction = "updated";
+    auditAction = "connection.reconnected";
+    await api.db
+      .update(providerConnections)
+      .set({
+        displayName,
+        externalAccountId,
+        scopes,
+        encryptedPayload: envelope.encryptedPayload,
+        wrappedDek: envelope.wrappedDek,
+        kmsKeyVersion: envelope.kmsKeyVersion,
+        status: "active",
+        updatedAt: new Date(),
+      })
+      .where(eq(providerConnections.id, match.row.id));
+  } else {
+    const planCtx = await getOrgPlanContext(api.db, ctx.organizationId);
+    const [connCountRow] = await api.db
+      .select({ v: count() })
+      .from(providerConnections)
+      .where(eq(providerConnections.organizationId, ctx.organizationId));
+    const currentConnCount = Number(connCountRow?.v ?? 0);
+
+    if (!isWithinLimit(currentConnCount, planCtx.entitlements.maxConnectionsPerOrg)) {
+      const msg = `${planCtx.entitlements.name} plan connection limit reached. Upgrade or disconnect an unused provider.`;
+      return {
+        ok: false,
+        errorCode: "plan_limit_reached",
+        errorMessage: msg,
+        redirectUrl: await emitOAuthError(api, ctx, "plan_limit_reached", msg),
+      };
+    }
+
+    connectionId = randomUUID();
+    outcomeAction = "created";
+    auditAction = "connection.created";
+    try {
+      await api.db.insert(providerConnections).values({
+        id: connectionId,
+        organizationId: ctx.organizationId,
+        provider: ctx.provider,
+        displayName,
+        externalAccountId,
+        scopes,
+        encryptedPayload: envelope.encryptedPayload,
+        wrappedDek: envelope.wrappedDek,
+        kmsKeyVersion: envelope.kmsKeyVersion,
+        status: "active",
+        createdByUserId: ctx.userId,
+      });
+    } catch (insertErr) {
+      if (isPgUniqueViolation(insertErr)) {
+        const raceMatch = await findExistingAccountLink(api, {
+          provider: ctx.provider,
+          organizationId: ctx.organizationId,
+          candidateIds,
+        });
+        if (raceMatch.kind === "other_org") {
+          const msg = alreadyConnectedMessage(ctx.provider);
+          return {
+            ok: false,
+            errorCode: "account_already_connected",
+            errorMessage: msg,
+            redirectUrl: await emitOAuthError(api, ctx, "account_already_connected", msg),
+          };
+        }
+        if (raceMatch.kind === "same_org" && raceMatch.row) {
+          connectionId = raceMatch.row.id;
+          outcomeAction = "updated";
+          auditAction = "connection.reconnected";
+          await api.db
+            .update(providerConnections)
+            .set({
+              displayName,
+              externalAccountId,
+              scopes,
+              encryptedPayload: envelope.encryptedPayload,
+              wrappedDek: envelope.wrappedDek,
+              kmsKeyVersion: envelope.kmsKeyVersion,
+              status: "active",
+              updatedAt: new Date(),
+            })
+            .where(eq(providerConnections.id, raceMatch.row.id));
+        } else {
+          throw insertErr;
+        }
+      } else {
+        throw insertErr;
+      }
+    }
+  }
+
+  await recordAuditEvent(api.db, {
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.userId,
+    actorType: "user",
+    actorId: ctx.userId,
+    action: auditAction,
+    resourceType: "provider_connection",
+    resourceId: connectionId,
+    requestId,
+    metadata: {
+      provider: ctx.provider,
+      displayName,
+      externalAccountId,
+      authMethod: exchanged.credentials.authMethod ?? "oauth",
+      profile: ctx.profile,
+      outcome: outcomeAction,
+    },
+  });
+
+  await completeOAuthAttempt(api.redis, ctx.attemptId, {
+    status: "success",
+    action: outcomeAction,
+    connectionId,
+    displayName,
+  });
+
+  api.events.publish(
+    makeStreamEvent(ctx.organizationId, "connection.updated", {
+      provider: ctx.provider,
+      connectionId,
+      attemptId: ctx.attemptId,
+      status: "success",
+      action: outcomeAction,
+    }),
+  );
+
+  void syncConnection(api, ctx.organizationId, connectionId);
+
+  const redirectUrl =
+    ctx.mode === "popup"
+      ? buildPopupResultRedirect(api.consoleOrigin, {
+          attemptId: ctx.attemptId,
+          provider: ctx.provider,
+          status: "success",
+          action: outcomeAction,
+          connectionId,
+          name: displayName,
+          orgSlug: ctx.orgSlug,
+        })
+      : buildConsoleRedirect(api.consoleOrigin, ctx.orgSlug, ctx.returnTo, {
+          connected: ctx.provider,
+          action: outcomeAction,
+          name: displayName,
+        });
+
+  return { ok: true, redirectUrl };
+}
+
+async function exchangeGitHubInstallationResult(
+  api: ApiServices,
+  installationId: string,
+): Promise<OAuthExchangeResult> {
+  if (!api.oauthEnv.githubAppId || !api.oauthEnv.githubAppPrivateKey) {
+    throw new Error("GitHub App credentials are not configured.");
+  }
+  const exchanged = await exchangeGitHubInstallationToken(
+    api.oauthEnv.githubAppId,
+    api.oauthEnv.githubAppPrivateKey,
+    installationId,
+  );
+  const legacyIds = [installationId];
+  if (exchanged.accountId) legacyIds.push(exchanged.accountId);
+  if (exchanged.accountLogin) legacyIds.push(exchanged.accountLogin);
+  return {
+    credentials: {
+      token: exchanged.token,
+      installationId,
+      expiresAt: exchanged.expiresAt,
+      authMethod: "github_app",
+      webhookSecret: api.oauthEnv.githubAppWebhookSecret || undefined,
+    },
+    externalAccountId: exchanged.accountId
+      ? `gh:acct:${exchanged.accountId}`
+      : `gh:install:${installationId}`,
+    legacyExternalAccountIds: legacyIds,
+    displayNameHint: exchanged.accountLogin
+      ? `GitHub (${exchanged.accountLogin})`
+      : `GitHub App #${installationId}`,
+    scopes: Object.entries(exchanged.permissions).map(([k, v]) => `${k}:${v}`),
+  };
+}
+
 export function createConnectionsRouter(api: ApiServices) {
   const router = new Hono<{ Variables: ApiEnvVariables }>();
 
@@ -281,6 +595,7 @@ export function createConnectionsRouter(api: ApiServices) {
       const profile: PermissionProfile = profileParam === "deploy" ? "deploy" : "monitor";
       const returnTo = c.req.query("returnTo") === "projects" ? "projects" : "connections";
       const mode: OAuthFlowMode = c.req.query("mode") === "popup" ? "popup" : "redirect";
+      const intent = c.req.query("intent") === "install" ? "install" : "default";
       const replaceConnectionId = c.req.query("replaceConnectionId")?.trim() || undefined;
       const regionUrlRaw = c.req.query("regionUrl")?.trim();
       const regionUrl =
@@ -329,6 +644,7 @@ export function createConnectionsRouter(api: ApiServices) {
         profile,
         codeChallenge: pkce.codeChallenge,
         regionUrl,
+        intent,
       });
 
       if (c.req.query("redirect") === "1") {
@@ -378,6 +694,127 @@ export function createConnectionsRouter(api: ApiServices) {
   );
 
   /**
+   * Public read-only listing for a short-lived GitHub App installation picker token.
+   * Never reveals other workspace IDs/names and never returns GitHub tokens.
+   */
+  router.get("/oauth/github/select", async (c) => {
+    const requestId = c.get("requestId");
+    const token = c.req.query("token") ?? "";
+    const selection = await getGitHubSelection(api.redis, token);
+    if (!selection) {
+      return c.json(
+        {
+          error: {
+            code: "selection_expired",
+            message: "GitHub selection session expired. Close this window and try again.",
+            requestId,
+          },
+        },
+        404,
+      );
+    }
+    return c.json({
+      provider: "github",
+      attemptId: selection.attemptId,
+      options: selection.installations,
+    });
+  });
+
+  /**
+   * Completes a multi-account GitHub App selection using a single-use Redis token.
+   * Only allows installation IDs verified directly from GitHub during the OAuth callback.
+   */
+  router.post("/oauth/github/select", async (c) => {
+    const requestId = c.get("requestId");
+    const body = (await c.req.json().catch(() => null)) as
+      | { token?: string; installationId?: string; action?: "install_new" }
+      | null;
+    const token = body?.token?.trim() ?? "";
+    const selection = await consumeGitHubSelection(api.redis, token);
+    if (!selection) {
+      return c.json(
+        {
+          error: {
+            code: "selection_expired",
+            message: "GitHub selection session expired. Close this window and try again.",
+            requestId,
+          },
+        },
+        404,
+      );
+    }
+
+    if (body?.action === "install_new") {
+      if (!api.oauthEnv.githubAppSlug) {
+        return c.json(
+          { error: { code: "oauth_unconfigured", message: "GitHub App slug missing.", requestId } },
+          503,
+        );
+      }
+      const freshState = generateOAuthState();
+      const pkce = generatePkcePair();
+      await saveOAuthState(api.redis, freshState, {
+        attemptId: selection.attemptId,
+        provider: "github",
+        organizationId: selection.organizationId,
+        orgSlug: selection.orgSlug,
+        userId: selection.userId,
+        profile: selection.profile,
+        codeVerifier: pkce.codeVerifier,
+        returnTo: selection.returnTo,
+        mode: selection.mode,
+        replaceConnectionId: selection.replaceConnectionId,
+        createdAt: new Date().toISOString(),
+      });
+      return c.json({
+        redirectUrl: buildGitHubInstallUrl(api.oauthEnv.githubAppSlug, freshState),
+      });
+    }
+
+    const chosen = selection.installations.find(
+      (opt) => opt.installationId === body?.installationId,
+    );
+    if (!chosen) {
+      return c.json(
+        { error: { code: "invalid_selection", message: "Selected GitHub account is not valid.", requestId } },
+        400,
+      );
+    }
+
+    const ctx: OAuthFinalizeContext = {
+      attemptId: selection.attemptId,
+      provider: "github",
+      organizationId: selection.organizationId,
+      orgSlug: selection.orgSlug,
+      userId: selection.userId,
+      profile: selection.profile,
+      returnTo: selection.returnTo,
+      mode: selection.mode,
+      replaceConnectionId: selection.replaceConnectionId,
+    };
+
+    if (!api.kekRing) {
+      return c.json({
+        redirectUrl: await emitOAuthError(
+          api,
+          ctx,
+          "vault_unconfigured",
+          "Server vault encryption key is not configured.",
+        ),
+      });
+    }
+
+    try {
+      const exchanged = await exchangeGitHubInstallationResult(api, chosen.installationId);
+      const result = await finalizeOAuthConnection(api, ctx, exchanged, requestId);
+      return c.json({ redirectUrl: result.redirectUrl });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not connect GitHub account.";
+      return c.json({ redirectUrl: await emitOAuthError(api, ctx, "oauth_failed", msg) });
+    }
+  });
+
+  /**
    * Public OAuth 2.0 / GitHub App callback authenticated via atomic single-use Redis state.
    */
   router.get("/oauth/:provider/callback", async (c) => {
@@ -385,15 +822,16 @@ export function createConnectionsRouter(api: ApiServices) {
     const stateParam = c.req.query("state") ?? "";
     const code = c.req.query("code") ?? undefined;
     const installationId = c.req.query("installation_id") ?? undefined;
+    const setupAction = c.req.query("setup_action") ?? undefined;
     const providerError = c.req.query("error") ?? undefined;
     const providerErrorDesc = c.req.query("error_description") ?? undefined;
 
-    const expiredRedirect = (message: string, code = "oauth_expired") =>
+    const expiredRedirect = (message: string, codeVal = "oauth_expired") =>
       c.redirect(
         buildPopupResultRedirect(api.consoleOrigin, {
           provider: isOAuthProviderId(rawProvider) ? rawProvider : undefined,
           status: "error",
-          code,
+          code: codeVal,
           message,
         }),
         302,
@@ -405,64 +843,198 @@ export function createConnectionsRouter(api: ApiServices) {
 
     const stored = await consumeOAuthState(api.redis, stateParam);
     if (!stored || stored.provider !== rawProvider) {
+      if (rawProvider === "github" && installationId && setupAction === "update") {
+        return expiredRedirect(
+          "GitHub updated this installation without returning your Stepfield session. If this GitHub account is already connected to another Stepfield workspace, disconnect it there or install Stepfield on a different account.",
+          "oauth_expired",
+        );
+      }
       return expiredRedirect(
         "OAuth session expired or invalid. Please try connecting again.",
         "oauth_expired",
       );
     }
 
-    const respondError = async (errorCode: string, message: string) => {
-      await completeOAuthAttempt(api.redis, stored.attemptId, {
-        status: "error",
-        errorCode,
-        errorMessage: message,
-      });
-      api.events.publish(
-        makeStreamEvent(stored.organizationId, "connection.updated", {
-          provider: rawProvider,
-          attemptId: stored.attemptId,
-          status: "error",
-          errorCode,
-        }),
-      );
-      if (stored.mode === "popup") {
-        return c.redirect(
-          buildPopupResultRedirect(api.consoleOrigin, {
-            attemptId: stored.attemptId,
-            provider: rawProvider,
-            status: "error",
-            code: errorCode,
-            message,
-            orgSlug: stored.orgSlug,
-          }),
-          302,
-        );
-      }
-      return c.redirect(
-        buildConsoleRedirect(api.consoleOrigin, stored.orgSlug, stored.returnTo, {
-          oauth_error: message,
-          oauth_code: errorCode,
-        }),
-        302,
-      );
+    const ctx: OAuthFinalizeContext = {
+      attemptId: stored.attemptId,
+      provider: rawProvider,
+      organizationId: stored.organizationId,
+      orgSlug: stored.orgSlug,
+      userId: stored.userId,
+      profile: stored.profile,
+      returnTo: stored.returnTo,
+      mode: stored.mode,
+      replaceConnectionId: stored.replaceConnectionId,
     };
 
     if (providerError) {
       const cancelled = /access_denied|cancel/i.test(providerError);
       const label = getProviderDisplayLabel(rawProvider);
-      return respondError(
-        cancelled ? "oauth_cancelled" : "oauth_failed",
-        cancelled
-          ? `Authorization was cancelled in the ${label} window.`
-          : (providerErrorDesc ?? providerError),
+      return c.redirect(
+        await emitOAuthError(
+          api,
+          ctx,
+          cancelled ? "oauth_cancelled" : "oauth_failed",
+          cancelled
+            ? `Authorization was cancelled in the ${label} window.`
+            : (providerErrorDesc ?? providerError),
+        ),
+        302,
       );
     }
 
     if (!api.kekRing) {
-      return respondError("vault_unconfigured", "Server vault encryption key is not configured.");
+      return c.redirect(
+        await emitOAuthError(
+          api,
+          ctx,
+          "vault_unconfigured",
+          "Server vault encryption key is not configured.",
+        ),
+        302,
+      );
     }
 
     try {
+      // GitHub App User Authorization discovery path: handles existing installs,
+      // multi-org accounts, and cross-workspace collisions cleanly without ever
+      // stranding users on GitHub's "Updated" configuration page.
+      if (rawProvider === "github" && code && !installationId) {
+        if (!api.oauthEnv.githubAppClientId || !api.oauthEnv.githubAppClientSecret) {
+          throw new Error("GitHub App OAuth client credentials are not configured.");
+        }
+        const { accessToken } = await exchangeGitHubUserToken(
+          api.oauthEnv.githubAppClientId,
+          api.oauthEnv.githubAppClientSecret,
+          code,
+          oauthCallbackUrl(api.apiOrigin, "github"),
+        );
+        const installations = await listGitHubUserInstallations(accessToken);
+
+        if (installations.length === 0) {
+          if (!api.oauthEnv.githubAppSlug) {
+            throw new Error("GITHUB_APP_SLUG is not configured.");
+          }
+          const freshState = generateOAuthState();
+          const pkce = generatePkcePair();
+          await saveOAuthState(api.redis, freshState, {
+            ...stored,
+            codeVerifier: pkce.codeVerifier,
+            createdAt: new Date().toISOString(),
+          });
+          return c.redirect(buildGitHubInstallUrl(api.oauthEnv.githubAppSlug, freshState), 302);
+        }
+
+        // Classify each installation strictly without leaking other workspace names/IDs.
+        const classified: GitHubInstallOption[] = [];
+        for (const inst of installations) {
+          const candidateIds = buildCandidateAccountIds(
+            "github",
+            `gh:acct:${inst.accountId}`,
+            [inst.installationId, inst.accountId, inst.accountLogin],
+          );
+          const match = await findExistingAccountLink(api, {
+            provider: "github",
+            organizationId: stored.organizationId,
+            candidateIds,
+          });
+          classified.push({
+            installationId: inst.installationId,
+            accountId: inst.accountId,
+            accountLogin: inst.accountLogin,
+            accountType: inst.accountType,
+            status:
+              match.kind === "other_org"
+                ? "connected_elsewhere"
+                : match.kind === "same_org"
+                  ? "connected_here"
+                  : "available",
+          });
+        }
+
+        if (classified.length === 1) {
+          const single = classified[0]!;
+          if (single.status === "connected_elsewhere") {
+            return c.redirect(
+              await emitOAuthError(
+                api,
+                ctx,
+                "account_already_connected",
+                alreadyConnectedMessage("github"),
+              ),
+              302,
+            );
+          }
+          const exchanged = await exchangeGitHubInstallationResult(api, single.installationId);
+          const result = await finalizeOAuthConnection(api, ctx, exchanged, c.get("requestId"));
+          return c.redirect(result.redirectUrl, 302);
+        }
+
+        // If explicitly reconnecting an existing row in this workspace, pick it directly.
+        if (stored.replaceConnectionId) {
+          const [existing] = await api.db
+            .select()
+            .from(providerConnections)
+            .where(
+              and(
+                eq(providerConnections.id, stored.replaceConnectionId),
+                eq(providerConnections.organizationId, stored.organizationId),
+                eq(providerConnections.provider, "github"),
+              ),
+            )
+            .limit(1);
+          if (existing?.externalAccountId) {
+            const matchedOpt = classified.find((opt) => {
+              const ids = buildCandidateAccountIds(
+                "github",
+                `gh:acct:${opt.accountId}`,
+                [opt.installationId, opt.accountId, opt.accountLogin],
+              );
+              return ids.includes(existing.externalAccountId!);
+            });
+            if (matchedOpt) {
+              const exchanged = await exchangeGitHubInstallationResult(
+                api,
+                matchedOpt.installationId,
+              );
+              const result = await finalizeOAuthConnection(
+                api,
+                ctx,
+                exchanged,
+                c.get("requestId"),
+              );
+              return c.redirect(result.redirectUrl, 302);
+            }
+          }
+        }
+
+        const selectionToken = generateGitHubSelectionToken();
+        await saveGitHubSelection(api.redis, {
+          selectionToken,
+          attemptId: stored.attemptId,
+          organizationId: stored.organizationId,
+          orgSlug: stored.orgSlug,
+          userId: stored.userId,
+          profile: stored.profile,
+          returnTo: stored.returnTo,
+          mode: stored.mode,
+          replaceConnectionId: stored.replaceConnectionId,
+          installations: classified,
+          createdAt: new Date().toISOString(),
+        });
+
+        return c.redirect(
+          buildPopupResultRedirect(api.consoleOrigin, {
+            attemptId: stored.attemptId,
+            provider: "github",
+            status: "select",
+            selectToken: selectionToken,
+            orgSlug: stored.orgSlug,
+          }),
+          302,
+        );
+      }
+
       const exchanged = await exchangeOAuthCode({
         provider: rawProvider,
         env: api.oauthEnv,
@@ -476,217 +1048,17 @@ export function createConnectionsRouter(api: ApiServices) {
         },
       });
 
-      const connector = getConnector(rawProvider);
-      const verify = await connector.verify(exchanged.credentials);
-      if (!verify.ok) {
-        return respondError(
-          "provider_auth_failed",
-          verify.message ?? `Could not verify ${rawProvider} connection.`,
-        );
-      }
-
-      const externalAccountId =
-        exchanged.externalAccountId ?? verify.externalAccountId ?? null;
-      const candidateIds = buildCandidateAccountIds(
-        rawProvider,
-        externalAccountId,
-        exchanged.legacyExternalAccountIds,
-      );
-      const match = await findExistingAccountLink(api, {
-        provider: rawProvider,
-        organizationId: stored.organizationId,
-        candidateIds,
-        replaceConnectionId: stored.replaceConnectionId,
-      });
-
-      if (match.kind === "other_org") {
-        return respondError(
-          "account_already_connected",
-          alreadyConnectedMessage(rawProvider),
-        );
-      }
-
-      const providerLabel = getProviderDisplayLabel(rawProvider);
-      const displayName = verify.accountLabel
-        ? `${providerLabel} (${verify.accountLabel})`
-        : (exchanged.displayNameHint ?? providerLabel);
-      const authTag =
-        exchanged.credentials.authMethod === "github_app"
-          ? "auth:github_app"
-          : "auth:oauth";
-      const scopes = Array.from(
-        new Set([`profile:${stored.profile}`, authTag, ...exchanged.scopes]),
-      );
-
-      const aad = buildVaultAad({
-        organizationId: stored.organizationId,
-        provider: rawProvider,
-        externalAccountId,
-      });
-      const envelope = encryptSecret(
-        JSON.stringify(exchanged.credentials),
-        aad,
-        api.kekRing,
-        api.kekVersion,
-      );
-
-      let connectionId: string;
-      let outcomeAction: "created" | "updated";
-      let auditAction: "connection.created" | "connection.reconnected";
-
-      if (match.kind === "same_org" && match.row) {
-        connectionId = match.row.id;
-        outcomeAction = "updated";
-        auditAction = "connection.reconnected";
-        await api.db
-          .update(providerConnections)
-          .set({
-            displayName,
-            externalAccountId,
-            scopes,
-            encryptedPayload: envelope.encryptedPayload,
-            wrappedDek: envelope.wrappedDek,
-            kmsKeyVersion: envelope.kmsKeyVersion,
-            status: "active",
-            updatedAt: new Date(),
-          })
-          .where(eq(providerConnections.id, match.row.id));
-      } else {
-        const planCtx = await getOrgPlanContext(api.db, stored.organizationId);
-        const [connCountRow] = await api.db
-          .select({ v: count() })
-          .from(providerConnections)
-          .where(eq(providerConnections.organizationId, stored.organizationId));
-        const currentConnCount = Number(connCountRow?.v ?? 0);
-
-        if (!isWithinLimit(currentConnCount, planCtx.entitlements.maxConnectionsPerOrg)) {
-          return respondError(
-            "plan_limit_reached",
-            `${planCtx.entitlements.name} plan connection limit reached. Upgrade or disconnect an unused provider.`,
-          );
-        }
-
-        connectionId = randomUUID();
-        outcomeAction = "created";
-        auditAction = "connection.created";
-        try {
-          await api.db.insert(providerConnections).values({
-            id: connectionId,
-            organizationId: stored.organizationId,
-            provider: rawProvider,
-            displayName,
-            externalAccountId,
-            scopes,
-            encryptedPayload: envelope.encryptedPayload,
-            wrappedDek: envelope.wrappedDek,
-            kmsKeyVersion: envelope.kmsKeyVersion,
-            status: "active",
-            createdByUserId: stored.userId,
-          });
-        } catch (insertErr) {
-          if (isPgUniqueViolation(insertErr)) {
-            const raceMatch = await findExistingAccountLink(api, {
-              provider: rawProvider,
-              organizationId: stored.organizationId,
-              candidateIds,
-            });
-            if (raceMatch.kind === "other_org") {
-              return respondError(
-                "account_already_connected",
-                alreadyConnectedMessage(rawProvider),
-              );
-            }
-            if (raceMatch.kind === "same_org" && raceMatch.row) {
-              connectionId = raceMatch.row.id;
-              outcomeAction = "updated";
-              auditAction = "connection.reconnected";
-              await api.db
-                .update(providerConnections)
-                .set({
-                  displayName,
-                  externalAccountId,
-                  scopes,
-                  encryptedPayload: envelope.encryptedPayload,
-                  wrappedDek: envelope.wrappedDek,
-                  kmsKeyVersion: envelope.kmsKeyVersion,
-                  status: "active",
-                  updatedAt: new Date(),
-                })
-                .where(eq(providerConnections.id, raceMatch.row.id));
-            } else {
-              throw insertErr;
-            }
-          } else {
-            throw insertErr;
-          }
-        }
-      }
-
-      await recordAuditEvent(api.db, {
-        organizationId: stored.organizationId,
-        actorUserId: stored.userId,
-        actorType: "user",
-        actorId: stored.userId,
-        action: auditAction,
-        resourceType: "provider_connection",
-        resourceId: connectionId,
-        requestId: c.get("requestId"),
-        metadata: {
-          provider: rawProvider,
-          displayName,
-          externalAccountId,
-          authMethod: exchanged.credentials.authMethod ?? "oauth",
-          profile: stored.profile,
-          outcome: outcomeAction,
-        },
-      });
-
-      await completeOAuthAttempt(api.redis, stored.attemptId, {
-        status: "success",
-        action: outcomeAction,
-        connectionId,
-        displayName,
-      });
-
-      api.events.publish(
-        makeStreamEvent(stored.organizationId, "connection.updated", {
-          provider: rawProvider,
-          connectionId,
-          attemptId: stored.attemptId,
-          status: "success",
-          action: outcomeAction,
-        }),
-      );
-
-      void syncConnection(api, stored.organizationId, connectionId);
-
-      if (stored.mode === "popup") {
-        return c.redirect(
-          buildPopupResultRedirect(api.consoleOrigin, {
-            attemptId: stored.attemptId,
-            provider: rawProvider,
-            status: "success",
-            action: outcomeAction,
-            connectionId,
-            name: displayName,
-            orgSlug: stored.orgSlug,
-          }),
-          302,
-        );
-      }
-
-      return c.redirect(
-        buildConsoleRedirect(api.consoleOrigin, stored.orgSlug, stored.returnTo, {
-          connected: rawProvider,
-          action: outcomeAction,
-          name: displayName,
-        }),
-        302,
-      );
+      const result = await finalizeOAuthConnection(api, ctx, exchanged, c.get("requestId"));
+      return c.redirect(result.redirectUrl, 302);
     } catch (err) {
-      return respondError(
-        "oauth_failed",
-        err instanceof Error ? err.message : "OAuth connection failed.",
+      return c.redirect(
+        await emitOAuthError(
+          api,
+          ctx,
+          "oauth_failed",
+          err instanceof Error ? err.message : "OAuth connection failed.",
+        ),
+        302,
       );
     }
   });

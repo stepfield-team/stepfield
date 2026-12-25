@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import Key from "reicon-react/icons/Key";
 import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import { PageHeader } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 
@@ -123,9 +124,9 @@ export function SettingsPage() {
         description="Manage organization settings, team members, personal profile security, and org-scoped API keys (sf_org_*)."
         actions={
           <Button asChild variant="secondary" size="sm">
-            <a href={activeSlug ? buildWorkspacePath(activeSlug, "billing") : "/billing"}>
+            <WorkspaceLink href={activeSlug ? buildWorkspacePath(activeSlug, "billing") : "/billing"}>
               Billing and usage
-            </a>
+            </WorkspaceLink>
           </Button>
         }
       />
@@ -198,9 +199,9 @@ export function SettingsPage() {
             </p>
             <div className="pt-1">
               <Button asChild variant="secondary" size="sm">
-                <a href={activeSlug ? buildWorkspacePath(activeSlug, "projects") : "/projects"}>
+                <WorkspaceLink href={activeSlug ? buildWorkspacePath(activeSlug, "projects") : "/projects"}>
                   Manage projects
-                </a>
+                </WorkspaceLink>
               </Button>
             </div>
           </Card>

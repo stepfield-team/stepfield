@@ -3,8 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { ProjectFilter } from "~/components/project-filter";
+import { TopologySkeleton } from "~/components/section-skeletons";
 import { TopologyBoard } from "~/components/topology-board";
-import { EmptyState, TableSkeleton } from "~/components/ui";
+import { EmptyState } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
@@ -49,7 +51,7 @@ export function BoardPage() {
       </p>
 
       {topology.isLoading ? (
-        <TableSkeleton rows={6} />
+        <TopologySkeleton />
       ) : !hasNodes || !topology.data ? (
         <EmptyState
           title="No services mapped yet"
@@ -60,7 +62,7 @@ export function BoardPage() {
           }
           action={
             <Button asChild variant="primary" size="sm">
-              <a
+              <WorkspaceLink
                 href={
                   activeSlug
                     ? buildWorkspacePath(activeSlug, "connections")
@@ -68,7 +70,7 @@ export function BoardPage() {
                 }
               >
                 Connect provider
-              </a>
+              </WorkspaceLink>
             </Button>
           }
         />

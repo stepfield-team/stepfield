@@ -10,6 +10,7 @@ import type {
   CreateProjectInput,
   DecideApprovalInput,
   Deployment,
+  GitHubInstallOption,
   Incident,
   LogEntry,
   OAuthAttempt,
@@ -146,6 +147,7 @@ export const api = {
       profile?: "monitor" | "deploy";
       returnTo?: "connections" | "projects";
       mode?: "popup" | "redirect";
+      intent?: "default" | "install";
       regionUrl?: string;
       replaceConnectionId?: string;
     },
@@ -155,6 +157,7 @@ export const api = {
     if (options.profile) params.set("profile", options.profile);
     if (options.returnTo) params.set("returnTo", options.returnTo);
     if (options.mode) params.set("mode", options.mode);
+    if (options.intent) params.set("intent", options.intent);
     if (options.regionUrl) params.set("regionUrl", options.regionUrl);
     if (options.replaceConnectionId) {
       params.set("replaceConnectionId", options.replaceConnectionId);
@@ -165,6 +168,17 @@ export const api = {
       orgId,
     );
   },
+  getGitHubSelection: (token: string) =>
+    apiRequest<{ provider: "github"; attemptId: string; options: GitHubInstallOption[] }>(
+      `/api/v1/connections/oauth/github/select?token=${encodeURIComponent(token)}`,
+    ),
+  submitGitHubSelection: (
+    payload: { token: string; installationId?: string; action?: "install_new" },
+  ) =>
+    apiRequest<{ redirectUrl: string }>("/api/v1/connections/oauth/github/select", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getOAuthAttempt: (attemptId: string, orgId?: string) =>
     apiRequest<OAuthAttempt>(
       `/api/v1/connections/oauth/attempts/${encodeURIComponent(attemptId)}`,

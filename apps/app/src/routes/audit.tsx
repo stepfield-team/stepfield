@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import Search from "reicon-react/icons/Search";
-import { EmptyState, TableSkeleton, formatRelative } from "~/components/ui";
+import { DataTableSkeleton } from "~/components/section-skeletons";
+import { EmptyState, formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 
@@ -70,7 +71,7 @@ export function AuditPage() {
       </p>
 
       {audit.isLoading ? (
-        <TableSkeleton rows={8} />
+        <DataTableSkeleton rows={8} cols={4} />
       ) : visibleItems.length === 0 ? (
         <EmptyState
           title="No audit events yet"

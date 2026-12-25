@@ -10,11 +10,12 @@ import ChevronRight from "reicon-react/icons/ChevronRight";
 import Copy from "reicon-react/icons/Copy";
 import Search from "reicon-react/icons/Search";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
+import { ConnectionsGridSkeleton, CardListSkeleton } from "~/components/section-skeletons";
 import {
   EmptyState,
   StatusPill,
-  TableSkeleton,
 } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
@@ -276,14 +277,14 @@ export function ConnectionsPage() {
             </div>
             {atLimit ? (
               <Button asChild variant="secondary" size="xs">
-                <a
+                <WorkspaceLink
                   href={
                     activeSlug ? buildWorkspacePath(activeSlug, "billing") : "/billing"
                   }
                 >
                   Upgrade
                   <ArrowRight size={12} aria-hidden />
-                </a>
+                </WorkspaceLink>
               </Button>
             ) : null}
           </div>
@@ -428,7 +429,7 @@ export function ConnectionsPage() {
       {/* Providers tab body */}
       {tab === "providers" ? (
         connectionsQuery.isLoading ? (
-          <TableSkeleton rows={6} />
+          <ConnectionsGridSkeleton />
         ) : groupedProviders.length === 0 ? (
           <EmptyState
             title="No matching connections"
@@ -625,7 +626,7 @@ export function ConnectionsPage() {
               Workspace agent policies
             </h2>
             {policiesQuery.isLoading ? (
-              <TableSkeleton rows={2} />
+              <CardListSkeleton rows={2} />
             ) : (policiesQuery.data?.items ?? []).length === 0 ? (
               <EmptyState
                 title="No agent policy found"

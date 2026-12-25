@@ -4,7 +4,8 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMemo, useRef, useState } from "react";
 import Search from "reicon-react/icons/Search";
 import { ProjectFilter } from "~/components/project-filter";
-import { EmptyState, StatusPill, TableSkeleton } from "~/components/ui";
+import { LogsStreamSkeleton } from "~/components/section-skeletons";
+import { EmptyState, StatusPill } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 
@@ -139,7 +140,7 @@ export function LogsPage() {
       </p>
 
       {logs.isLoading ? (
-        <TableSkeleton rows={10} />
+        <LogsStreamSkeleton rows={12} />
       ) : filtered.length === 0 ? (
         <EmptyState
           title="No log entries matched"

@@ -12,12 +12,13 @@ import Warning from "reicon-react/icons/Warning";
 import { ConnectProviderDialog } from "~/components/connect-provider-dialog";
 import { CreateProjectDialog } from "~/components/create-project-dialog";
 import { BrandMark } from "~/components/provider-marks";
+import { ProjectsGridSkeleton } from "~/components/section-skeletons";
 import {
   EmptyState,
   StatusPill,
-  TableSkeleton,
   formatRelative,
 } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
@@ -256,7 +257,7 @@ export function ProjectsPage() {
       </p>
 
       {projects.isLoading || connections.isLoading ? (
-        <TableSkeleton rows={4} />
+        <ProjectsGridSkeleton count={6} />
       ) : allItems.length === 0 && !hasGitHub ? (
         <div className="flex flex-1 items-center justify-center py-8 sm:py-12">
           <Card variant="modal" padding="default" className="w-full max-w-96 text-center">
@@ -352,7 +353,7 @@ export function ProjectsPage() {
             const depCount = proj.counts?.deployments ?? 0;
             const svcCount = proj.counts?.services ?? 0;
             return (
-              <a
+              <WorkspaceLink
                 key={proj.id}
                 href={buildWorkspacePath(activeSlug, `projects/${proj.slug}`)}
                 className="group flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover"
@@ -421,7 +422,7 @@ export function ProjectsPage() {
                     />
                   </div>
                 </div>
-              </a>
+              </WorkspaceLink>
             );
           })}
         </div>

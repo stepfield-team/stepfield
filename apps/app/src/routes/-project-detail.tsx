@@ -26,13 +26,19 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
+import {
+  CardListSkeleton,
+  DataTableSkeleton,
+  ProjectDetailSkeleton,
+  TopologySkeleton,
+} from "~/components/section-skeletons";
 import { TopologyBoard } from "~/components/topology-board";
 import {
   EmptyState,
   StatusPill,
-  TableSkeleton,
   formatRelative,
 } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
@@ -201,7 +207,7 @@ export function ProjectDetailPage({
   });
 
   if (projectQuery.isLoading) {
-    return <TableSkeleton rows={6} />;
+    return <ProjectDetailSkeleton />;
   }
 
   if (!project) {
@@ -212,7 +218,9 @@ export function ProjectDetailPage({
           description={`No project named "${projectSlug}" exists in this organization.`}
           action={
             <Button asChild variant="primary" size="md">
-              <a href={buildWorkspacePath(orgSlug, "projects")}>Back to projects</a>
+              <WorkspaceLink href={buildWorkspacePath(orgSlug, "projects")}>
+                Back to projects
+              </WorkspaceLink>
             </Button>
           }
         />
@@ -236,13 +244,13 @@ export function ProjectDetailPage({
   return (
     <div className="space-y-6">
       <div>
-        <a
+        <WorkspaceLink
           href={buildWorkspacePath(orgSlug, "projects")}
           className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
         >
           <ArrowLeft size={14} aria-hidden />
           Projects
-        </a>
+        </WorkspaceLink>
 
         <div className="mt-3 flex flex-wrap items-start justify-between gap-4 border-b border-sf-line pb-5">
           <div className="min-w-0">
@@ -339,7 +347,7 @@ export function ProjectDetailPage({
 
       {tab === "deployments" ? (
         deploymentsQuery.isLoading ? (
-          <TableSkeleton rows={5} />
+          <DataTableSkeleton rows={5} cols={7} />
         ) : projectDeps.length === 0 ? (
           <EmptyState
             title="No deployments in this project yet"
@@ -417,7 +425,7 @@ export function ProjectDetailPage({
 
       {tab === "board" ? (
         topologyQuery.isLoading ? (
-          <TableSkeleton rows={6} />
+          <TopologySkeleton />
         ) : (topologyQuery.data?.nodes ?? []).length === 0 || !topologyQuery.data ? (
           <EmptyState
             title="No services mapped in this project yet"
@@ -529,7 +537,9 @@ export function ProjectDetailPage({
       ) : null}
 
       {tab === "incidents" ? (
-        projectIncs.length === 0 ? (
+        incidentsQuery.isLoading ? (
+          <CardListSkeleton rows={3} />
+        ) : projectIncs.length === 0 ? (
           <EmptyState
             title="No incidents in this project"
             description="Failed production deployments correlated to this project's services appear here automatically."

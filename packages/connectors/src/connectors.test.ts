@@ -8,8 +8,10 @@ import { createGitHubConnector } from "./github";
 import { getConnector } from "./index";
 import {
   buildAuthorizeUrl,
+  exchangeGitHubUserToken,
   generatePkcePair,
   getOAuthConfiguredMap,
+  listGitHubUserInstallations,
 } from "./oauth";
 import { createVercelConnector } from "./vercel";
 
@@ -130,6 +132,41 @@ describe("all 17 connectors and OAuth helpers", () => {
       }),
     );
     assert.equal(ghUrl.pathname, "/apps/stepfield-app/installations/new");
+
+    const ghUserAuthUrl = new URL(
+      buildAuthorizeUrl({
+        provider: "github",
+        env: {
+          ...env,
+          githubAppClientId: "Iv1.test",
+          githubAppClientSecret: "gh_sec_test",
+        },
+        redirectUri: "http://localhost:4200/api/v1/connections/oauth/github/callback",
+        state: "state1234567890123",
+        profile: "monitor",
+        codeChallenge: pkce.codeChallenge,
+      }),
+    );
+    assert.equal(ghUserAuthUrl.origin, "https://github.com");
+    assert.equal(ghUserAuthUrl.pathname, "/login/oauth/authorize");
+    assert.equal(ghUserAuthUrl.searchParams.get("client_id"), "Iv1.test");
+
+    const ghForcedInstallUrl = new URL(
+      buildAuthorizeUrl({
+        provider: "github",
+        env: {
+          ...env,
+          githubAppClientId: "Iv1.test",
+          githubAppClientSecret: "gh_sec_test",
+        },
+        redirectUri: "http://localhost:4200/api/v1/connections/oauth/github/callback",
+        state: "state1234567890123",
+        profile: "monitor",
+        codeChallenge: pkce.codeChallenge,
+        intent: "install",
+      }),
+    );
+    assert.equal(ghForcedInstallUrl.pathname, "/apps/stepfield-app/installations/new");
 
     const cfUrl = new URL(
       buildAuthorizeUrl({
@@ -316,6 +353,33 @@ describe("all 17 connectors and OAuth helpers", () => {
     assert.equal(missing.ok, false);
     const ok = await upstash.verify({ token: "upstash_key_123", email: "dev@acme.com" });
     assert.equal(ok.ok, true);
+  });
+
+  it("exchanges GitHub App user OAuth code and lists accessible installations", async () => {
+    const tokenRes = await exchangeGitHubUserToken(
+      "Iv1.abc",
+      "sec",
+      "code_123",
+      "http://localhost:4200/api/v1/connections/oauth/github/callback",
+      async () =>
+        new Response(JSON.stringify({ access_token: "ghu_user_token" }), { status: 200 }),
+    );
+    assert.equal(tokenRes.accessToken, "ghu_user_token");
+
+    const installs = await listGitHubUserInstallations("ghu_user_token", async () =>
+      new Response(
+        JSON.stringify({
+          installations: [
+            { id: 101, account: { id: 1001, login: "alice", type: "User" } },
+            { id: 202, account: { id: 2002, login: "acme-org", type: "Organization" } },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    assert.equal(installs.length, 2);
+    assert.equal(installs[0]?.accountLogin, "alice");
+    assert.equal(installs[1]?.accountType, "Organization");
   });
 });
 

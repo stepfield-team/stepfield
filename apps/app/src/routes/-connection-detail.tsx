@@ -33,11 +33,16 @@ import User from "reicon-react/icons/User";
 import { ConnectProviderDialog } from "~/components/connect-provider-dialog";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import {
+  CardListSkeleton,
+  ConnectionDetailSkeleton,
+  DataTableSkeleton,
+} from "~/components/section-skeletons";
+import {
   EmptyState,
   StatusPill,
-  TableSkeleton,
   formatRelative,
 } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
@@ -381,6 +386,15 @@ export function ConnectionDetailPage({
                 Add account
               </Button>
             </>
+          ) : connectionsQuery.isLoading || billingQuery.isLoading ? (
+            <div className="h-8 w-32 animate-pulse rounded-lg bg-sf-chip" aria-hidden="true" />
+          ) : atLimit ? (
+            <Button asChild variant="secondary" size="sm">
+              <WorkspaceLink href={buildWorkspacePath(orgSlug, "billing")}>
+                View plans
+                <ArrowRight size={13} aria-hidden />
+              </WorkspaceLink>
+            </Button>
           ) : (
             <Button
               variant="primary"
@@ -419,9 +433,7 @@ export function ConnectionDetailPage({
 
       {/* Main stacked detail column */}
       {connectionsQuery.isLoading ? (
-        <div className="max-w-3xl">
-          <TableSkeleton rows={4} />
-        </div>
+        <ConnectionDetailSkeleton />
       ) : isConnected && activeConn ? (
         <div className="max-w-3xl space-y-6">
           {/* Switcher when multiple connections exist for this provider */}
@@ -561,7 +573,7 @@ export function ConnectionDetailPage({
               </div>
 
               {reposQuery.isLoading ? (
-                <TableSkeleton rows={3} />
+                <DataTableSkeleton rows={3} cols={4} />
               ) : reposQuery.isError ? (
                 <div className="rounded-xl border border-sf-line bg-sf-panel px-4 py-5 text-xs text-muted-foreground">
                   Could not load repositories from GitHub. Try clicking{" "}
@@ -648,7 +660,7 @@ export function ConnectionDetailPage({
               </div>
 
               {servicesQuery.isLoading ? (
-                <TableSkeleton rows={3} />
+                <DataTableSkeleton rows={3} cols={4} />
               ) : providerServices.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-sf-line-strong bg-sf-panel/60 px-4 py-8 text-center text-xs text-muted-foreground">
                   No services synced yet. Click{" "}
@@ -1137,7 +1149,7 @@ export function McpConnectorDetailPage({
         <section className="space-y-2.5">
           <h2 className="text-[14px] font-semibold text-foreground">Workspace agent policies</h2>
           {policiesQuery.isLoading ? (
-            <TableSkeleton rows={2} />
+            <CardListSkeleton rows={2} />
           ) : (policiesQuery.data?.items ?? []).length === 0 ? (
             <div className="rounded-xl border border-dashed border-sf-line-strong bg-sf-panel/60 px-4 py-6 text-center text-xs text-muted-foreground">
               Every newly created workspace automatically seeds a read-first agent policy.

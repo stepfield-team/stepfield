@@ -1,10 +1,15 @@
 import { PROVIDER_CATALOG } from "@stepfield/connectors/catalog";
-import { PROVIDER_IDS, type ProviderId } from "@stepfield/contracts";
-import { Button } from "@stepfield/ui";
+import { PROVIDER_IDS, type GitHubInstallOption, type ProviderId } from "@stepfield/contracts";
+import { Badge, Button } from "@stepfield/ui";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import Add from "reicon-react/icons/Add";
+import Buildings from "reicon-react/icons/Buildings";
+import ChevronRight from "reicon-react/icons/ChevronRight";
+import User from "reicon-react/icons/User";
 import { ConnectionBridgeGraphic } from "~/components/connection-bridge-graphic";
 import type { BrandMarkId } from "~/components/provider-marks";
+import { api } from "~/lib/api";
 import {
   OAUTH_POPUP_SOURCE,
   publishOAuthPopupResult,
@@ -31,30 +36,70 @@ function getProviderLabel(provider: string | undefined): string {
 function OAuthProviderCallbackPage() {
   const sentRef = useRef(false);
   const [closeBlocked, setCloseBlocked] = useState(false);
+  const [selectOptions, setSelectOptions] = useState<GitHubInstallOption[] | null>(null);
+  const [selectError, setSelectError] = useState<string | null>(null);
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
 
-  const payload = useMemo<OAuthPopupResult>(() => {
+  const queryInfo = useMemo(() => {
     if (typeof window === "undefined") {
-      return { source: OAUTH_POPUP_SOURCE, status: "error", code: "loading" };
+      return {
+        isLoading: true,
+        isSelect: false,
+        selectToken: "",
+        payload: { source: OAUTH_POPUP_SOURCE, status: "error", code: "loading" } as OAuthPopupResult,
+      };
     }
     const params = new URLSearchParams(window.location.search);
-    const status = params.get("status") === "success" ? "success" : "error";
+    const rawStatus = params.get("status");
+    const isSelect = rawStatus === "select" && Boolean(params.get("selectToken"));
+    const status = rawStatus === "success" ? "success" : "error";
     const actionRaw = params.get("action");
     return {
-      source: OAUTH_POPUP_SOURCE,
-      attemptId: params.get("attemptId") ?? undefined,
-      provider: params.get("provider") ?? undefined,
-      status,
-      action: actionRaw === "updated" ? "updated" : actionRaw === "created" ? "created" : undefined,
-      connectionId: params.get("connectionId") ?? undefined,
-      code: params.get("code") ?? undefined,
-      name: params.get("name") ?? undefined,
-      message: params.get("message") ?? undefined,
-      orgSlug: params.get("orgSlug") ?? undefined,
+      isLoading: false,
+      isSelect,
+      selectToken: params.get("selectToken") ?? "",
+      payload: {
+        source: OAUTH_POPUP_SOURCE,
+        attemptId: params.get("attemptId") ?? undefined,
+        provider: params.get("provider") ?? undefined,
+        status,
+        action:
+          actionRaw === "updated" ? "updated" : actionRaw === "created" ? "created" : undefined,
+        connectionId: params.get("connectionId") ?? undefined,
+        code: params.get("code") ?? undefined,
+        name: params.get("name") ?? undefined,
+        message: params.get("message") ?? undefined,
+        orgSlug: params.get("orgSlug") ?? undefined,
+      } as OAuthPopupResult,
     };
   }, []);
 
+  const payload = queryInfo.payload;
+
   useEffect(() => {
-    if (sentRef.current || payload.code === "loading") return;
+    if (!queryInfo.isSelect || !queryInfo.selectToken) return;
+    let active = true;
+    api
+      .getGitHubSelection(queryInfo.selectToken)
+      .then((res) => {
+        if (!active) return;
+        setSelectOptions(res.options);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setSelectError(
+          err instanceof Error
+            ? err.message
+            : "Selection session expired. Close this window and try again.",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [queryInfo.isSelect, queryInfo.selectToken]);
+
+  useEffect(() => {
+    if (sentRef.current || queryInfo.isLoading || queryInfo.isSelect) return;
     sentRef.current = true;
     publishOAuthPopupResult(payload);
 
@@ -71,7 +116,43 @@ function OAuthProviderCallbackPage() {
       }, 650);
       return () => window.clearTimeout(timer);
     }
-  }, [payload]);
+  }, [payload, queryInfo.isLoading, queryInfo.isSelect]);
+
+  async function handleChooseInstallation(installationId: string) {
+    if (submittingId || !queryInfo.selectToken) return;
+    setSubmittingId(installationId);
+    setSelectError(null);
+    try {
+      const res = await api.submitGitHubSelection({
+        token: queryInfo.selectToken,
+        installationId,
+      });
+      window.location.replace(res.redirectUrl);
+    } catch (err) {
+      setSubmittingId(null);
+      setSelectError(
+        err instanceof Error ? err.message : "Could not connect selected GitHub account.",
+      );
+    }
+  }
+
+  async function handleInstallNew() {
+    if (submittingId || !queryInfo.selectToken) return;
+    setSubmittingId("__new__");
+    setSelectError(null);
+    try {
+      const res = await api.submitGitHubSelection({
+        token: queryInfo.selectToken,
+        action: "install_new",
+      });
+      window.location.replace(res.redirectUrl);
+    } catch (err) {
+      setSubmittingId(null);
+      setSelectError(
+        err instanceof Error ? err.message : "Could not open GitHub App installation.",
+      );
+    }
+  }
 
   const providerId: BrandMarkId | null = isProviderId(payload.provider ?? null)
     ? (payload.provider as ProviderId)
@@ -99,6 +180,115 @@ function OAuthProviderCallbackPage() {
         window.location.replace(returnHref);
       }
     }, 120);
+  }
+
+  if (queryInfo.isSelect) {
+    return (
+      <div className="flex min-h-dvh w-full items-center justify-center bg-background p-4 text-foreground">
+        <div className="sf-scene-in w-full max-w-md overflow-hidden rounded-2xl border border-sf-line-strong bg-sf-panel shadow-[0_28px_70px_-24px_rgba(0,0,0,0.75)]">
+          <ConnectionBridgeGraphic
+            providerId="github"
+            status="waiting"
+            className="border-b border-sf-line"
+          />
+
+          <div className="px-6 py-5">
+            <h1 className="text-[19px]/7 font-semibold tracking-[-0.025em] text-foreground">
+              Choose a GitHub account
+            </h1>
+            <p className="mt-1 text-[13px]/relaxed text-muted-foreground">
+              Select which GitHub installation to connect to this Stepfield workspace.
+            </p>
+
+            {selectError ? (
+              <p
+                role="alert"
+                className="mt-3.5 rounded-lg border border-status-alert/35 bg-accent-soft px-3 py-2 text-xs/relaxed text-accent-ink"
+              >
+                {selectError}
+              </p>
+            ) : null}
+
+            <div className="mt-4 divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-inset">
+              {selectOptions === null ? (
+                <div className="space-y-2 p-3">
+                  <div className="h-9 animate-pulse rounded-lg bg-sf-chip" />
+                  <div className="h-9 animate-pulse rounded-lg bg-sf-chip" />
+                </div>
+              ) : (
+                selectOptions.map((opt) => {
+                  const locked = opt.status === "connected_elsewhere";
+                  const busy = submittingId === opt.installationId;
+                  return (
+                    <button
+                      key={opt.installationId}
+                      type="button"
+                      disabled={locked || Boolean(submittingId)}
+                      onClick={() => void handleChooseInstallation(opt.installationId)}
+                      className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                        locked
+                          ? "cursor-not-allowed opacity-60"
+                          : "cursor-pointer hover:bg-sf-hover"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-sf-line bg-sf-panel text-muted-foreground">
+                          {opt.accountType === "Organization" ? (
+                            <Buildings size={14} aria-hidden />
+                          ) : (
+                            <User size={14} aria-hidden />
+                          )}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[13px] font-medium text-foreground">
+                            {opt.accountLogin}
+                          </span>
+                          <span className="block text-xs text-muted-foreground">
+                            {opt.accountType === "Organization" ? "Organization" : "Personal account"}
+                          </span>
+                        </span>
+                      </span>
+
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {locked ? (
+                          <Badge variant="alert" size="sm">
+                            Linked elsewhere
+                          </Badge>
+                        ) : opt.status === "connected_here" ? (
+                          <Badge variant="ok" size="sm">
+                            Connected here
+                          </Badge>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                            {busy ? "Connecting…" : "Connect"}
+                            <ChevronRight size={13} aria-hidden />
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sf-line px-6 py-3.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={Boolean(submittingId)}
+              onClick={() => void handleInstallNew()}
+            >
+              <Add size={13} aria-hidden />
+              {submittingId === "__new__" ? "Opening GitHub…" : "Install on another account"}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={handleClose}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const title = isSuccess

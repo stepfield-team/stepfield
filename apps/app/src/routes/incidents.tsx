@@ -4,10 +4,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import Search from "reicon-react/icons/Search";
 import { ProjectFilter } from "~/components/project-filter";
+import { CardListSkeleton } from "~/components/section-skeletons";
 import {
   EmptyState,
   StatusPill,
-  TableSkeleton,
   formatRelative,
 } from "~/components/ui";
 import { api } from "~/lib/api";
@@ -152,7 +152,7 @@ export function IncidentsPage() {
       </p>
 
       {incidents.isLoading ? (
-        <TableSkeleton rows={5} />
+        <CardListSkeleton rows={5} />
       ) : visibleItems.length === 0 ? (
         <EmptyState
           title="No incidents recorded"

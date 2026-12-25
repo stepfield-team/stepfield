@@ -15,8 +15,9 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
 import { CreateProjectDialog } from "~/components/create-project-dialog";
 import { ProjectFilter } from "~/components/project-filter";
-import { StepfieldLoader } from "~/components/stepfield-loader";
+import { OverviewSkeleton } from "~/components/section-skeletons";
 import { StatusPill, formatRelative } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
@@ -57,8 +58,13 @@ export function OverviewPage() {
     enabled: Boolean(session?.user && orgId),
   });
 
-  if (sessionPending || !session?.user || !orgId) {
-    return <StepfieldLoader label="Loading overview…" />;
+  if (
+    sessionPending ||
+    !session?.user ||
+    !orgId ||
+    ((overview.isLoading || billing.isLoading) && !overview.data && !billing.data)
+  ) {
+    return <OverviewSkeleton />;
   }
 
   const projectsUsed = billing.data?.usage.projects.used ?? projects.data?.items.length ?? 0;
@@ -122,12 +128,12 @@ export function OverviewPage() {
               {overview.data?.pendingApprovalsCount === 1 ? "" : "s"} waiting for review.
             </span>
           </div>
-          <a
+          <WorkspaceLink
             href={wsHref("approvals")}
             className="font-medium text-accent hover:text-accent-hover"
           >
             Review queue →
-          </a>
+          </WorkspaceLink>
         </div>
       ) : null}
 
@@ -210,12 +216,12 @@ export function OverviewPage() {
                 })()}
               </span>
             </div>
-            <a
+            <WorkspaceLink
               href={wsHref("billing")}
               className="font-medium text-muted-foreground transition-colors hover:text-foreground"
             >
               Quotas →
-            </a>
+            </WorkspaceLink>
           </div>
         </form>
 
@@ -236,10 +242,10 @@ export function OverviewPage() {
             size="sm"
             className="rounded-lg border-sf-line-strong bg-sf-control"
           >
-            <a href={wsHref("connections")}>
+            <WorkspaceLink href={wsHref("connections")}>
               <Plug size={15} aria-hidden />
               Connect GitHub / Vercel
-            </a>
+            </WorkspaceLink>
           </Button>
           <Button
             asChild
@@ -247,10 +253,10 @@ export function OverviewPage() {
             size="sm"
             className="rounded-lg border-sf-line-strong bg-sf-control"
           >
-            <a href={wsHref("approvals")}>
+            <WorkspaceLink href={wsHref("approvals")}>
               <ShieldCheck size={15} aria-hidden />
               Review approvals
-            </a>
+            </WorkspaceLink>
           </Button>
         </div>
       </section>
@@ -261,16 +267,16 @@ export function OverviewPage() {
           <h2 className="text-[13px] font-medium text-foreground/90">
             Quick workflows
           </h2>
-          <a
+          <WorkspaceLink
             href={wsHref("projects")}
             className="text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             All projects
-          </a>
+          </WorkspaceLink>
         </div>
 
         <div className="grid gap-3 md:grid-cols-3">
-          <a
+          <WorkspaceLink
             href={wsHref("connections")}
             className="group flex flex-col justify-between rounded-2xl border border-sf-line bg-sf-panel p-5 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover"
           >
@@ -299,9 +305,9 @@ export function OverviewPage() {
                   aria-hidden
                 />
             </div>
-          </a>
+          </WorkspaceLink>
 
-          <a
+          <WorkspaceLink
             href={wsHref("mcp")}
             className="group flex flex-col justify-between rounded-2xl border border-sf-line bg-sf-panel p-5 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover"
           >
@@ -330,9 +336,9 @@ export function OverviewPage() {
                   aria-hidden
                 />
             </div>
-          </a>
+          </WorkspaceLink>
 
-          <a
+          <WorkspaceLink
             href={wsHref("projects")}
             className="group flex flex-col justify-between rounded-2xl border border-sf-line bg-sf-panel p-5 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover"
           >
@@ -361,7 +367,7 @@ export function OverviewPage() {
                   aria-hidden
                 />
             </div>
-          </a>
+          </WorkspaceLink>
         </div>
       </section>
 
@@ -374,12 +380,12 @@ export function OverviewPage() {
                 <Pulse size={15} className="text-accent" aria-hidden />
                 Recent deployments
               </h2>
-              <a
+              <WorkspaceLink
                 href={wsHref("deployments")}
                 className="text-xs text-muted-foreground hover:text-foreground"
               >
                 View all
-              </a>
+              </WorkspaceLink>
             </div>
             {recentDeps.length === 0 ? (
               <p className="px-4 py-6 text-center text-xs text-muted-foreground">
@@ -415,12 +421,12 @@ export function OverviewPage() {
           <Card padding="none" className="overflow-hidden border-sf-line bg-sf-panel">
             <div className="flex items-center justify-between border-b border-sf-line px-4 py-3">
               <h2 className="text-xs font-medium text-foreground">Open incidents</h2>
-              <a
+              <WorkspaceLink
                 href={wsHref("incidents")}
                 className="text-xs text-muted-foreground hover:text-foreground"
               >
                 View all
-              </a>
+              </WorkspaceLink>
             </div>
             {openIncs.length === 0 ? (
               <p className="px-4 py-6 text-center text-xs text-muted-foreground">

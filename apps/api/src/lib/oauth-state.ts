@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { OAuthProviderId } from "@stepfield/connectors/oauth";
 import type { PermissionProfile } from "@stepfield/connectors/manifests";
-import type { OAuthAttempt, OAuthAttemptStatus } from "@stepfield/contracts";
+import type { GitHubInstallOption, OAuthAttempt, OAuthAttemptStatus } from "@stepfield/contracts";
 import type { Redis } from "ioredis";
 
 export type OAuthFlowMode = "popup" | "redirect";
@@ -29,13 +29,33 @@ export interface StoredOAuthAttempt extends OAuthAttempt {
   createdAt: string;
 }
 
+export interface StoredGitHubSelection {
+  selectionToken: string;
+  attemptId: string;
+  organizationId: string;
+  orgSlug: string;
+  userId: string;
+  profile: PermissionProfile;
+  returnTo: "connections" | "projects";
+  mode: OAuthFlowMode;
+  replaceConnectionId?: string;
+  installations: GitHubInstallOption[];
+  createdAt: string;
+}
+
 const STATE_PREFIX = "oauth:provider:state:";
 const ATTEMPT_PREFIX = "oauth:provider:attempt:";
+const GH_SELECT_PREFIX = "oauth:provider:gh-select:";
 const STATE_TTL_SECONDS = 600;
 const ATTEMPT_TTL_SECONDS = 900;
+const GH_SELECT_TTL_SECONDS = 300;
 
 export function generateOAuthAttemptId(): string {
   return randomBytes(18).toString("base64url");
+}
+
+export function generateGitHubSelectionToken(): string {
+  return randomBytes(24).toString("base64url");
 }
 
 export async function saveOAuthState(
@@ -120,4 +140,44 @@ export async function completeOAuthAttempt(
   };
   await saveOAuthAttempt(redis, updated);
   return updated;
+}
+
+export async function saveGitHubSelection(
+  redis: Redis,
+  selection: StoredGitHubSelection,
+): Promise<void> {
+  await redis.set(
+    `${GH_SELECT_PREFIX}${selection.selectionToken}`,
+    JSON.stringify(selection),
+    "EX",
+    GH_SELECT_TTL_SECONDS,
+  );
+}
+
+export async function getGitHubSelection(
+  redis: Redis,
+  selectionToken: string,
+): Promise<StoredGitHubSelection | null> {
+  if (!selectionToken || selectionToken.length < 16 || selectionToken.length > 160) return null;
+  const raw = await redis.get(`${GH_SELECT_PREFIX}${selectionToken}`);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as StoredGitHubSelection;
+  } catch {
+    return null;
+  }
+}
+
+export async function consumeGitHubSelection(
+  redis: Redis,
+  selectionToken: string,
+): Promise<StoredGitHubSelection | null> {
+  if (!selectionToken || selectionToken.length < 16 || selectionToken.length > 160) return null;
+  const raw = await redis.getdel(`${GH_SELECT_PREFIX}${selectionToken}`);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as StoredGitHubSelection;
+  } catch {
+    return null;
+  }
 }

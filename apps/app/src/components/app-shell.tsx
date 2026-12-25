@@ -20,7 +20,7 @@ import {
 } from "@stepfield/ui/tooltip";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import Add from "reicon-react/icons/Add";
 import Buildings from "reicon-react/icons/Buildings";
 import Check from "reicon-react/icons/Check";
@@ -44,6 +44,7 @@ import Search from "reicon-react/icons/Search";
 import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import SidebarLeft from "reicon-react/icons/SidebarLeft";
 import SidebarRight from "reicon-react/icons/SidebarRight";
+import Sort from "reicon-react/icons/Sort";
 import Sun from "reicon-react/icons/Sun";
 import User from "reicon-react/icons/User";
 import Users from "reicon-react/icons/Users";
@@ -70,21 +71,60 @@ type IconComponent = ComponentType<{
   "aria-hidden"?: boolean;
 }>;
 
-const PRIMARY_NAV: ReadonlyArray<{ section: string; label: string; icon: IconComponent }> = [
-  { section: "", label: "Overview", icon: Home },
-  { section: "projects", label: "Projects", icon: Folder },
-  { section: "deployments", label: "Deployments", icon: Pulse },
-  { section: "incidents", label: "Incidents", icon: Warning },
-  { section: "logs", label: "Logs", icon: DocumentText },
-  { section: "connections", label: "Connections", icon: Plug },
-  { section: "approvals", label: "Approvals", icon: ShieldCheck },
-  { section: "mcp", label: "Remote MCP", icon: McpAgent },
+const NAV_GROUPS: ReadonlyArray<{
+  id: string;
+  label: string;
+  items: ReadonlyArray<{ section: string; label: string; icon: IconComponent }>;
+}> = [
+  {
+    id: "workspace",
+    label: "Workspace",
+    items: [
+      { section: "", label: "Overview", icon: Home },
+      { section: "projects", label: "Projects", icon: Folder },
+    ],
+  },
+  {
+    id: "operations",
+    label: "Operations",
+    items: [
+      { section: "deployments", label: "Deployments", icon: Pulse },
+      { section: "incidents", label: "Incidents", icon: Warning },
+      { section: "logs", label: "Logs", icon: DocumentText },
+    ],
+  },
+  {
+    id: "control",
+    label: "Control",
+    items: [
+      { section: "connections", label: "Connections", icon: Plug },
+      { section: "approvals", label: "Approvals", icon: ShieldCheck },
+    ],
+  },
 ];
 
 const SECONDARY_NAV: ReadonlyArray<{ section: string; label: string; icon: IconComponent }> = [
   { section: "spend", label: "Spend", icon: Coins },
   { section: "audit", label: "Audit Trail", icon: History },
 ];
+
+const BOTTOM_MCP_ITEM: { section: string; label: string; icon: IconComponent } = {
+  section: "mcp",
+  label: "Remote MCP",
+  icon: McpAgent,
+};
+
+type ProjectSortMode = "recent" | "name_asc" | "name_desc" | "deployments" | "attention";
+
+const PROJECT_SORT_OPTIONS: ReadonlyArray<{ id: ProjectSortMode; label: string }> = [
+  { id: "recent", label: "Latest activity" },
+  { id: "name_asc", label: "Name (A–Z)" },
+  { id: "name_desc", label: "Name (Z–A)" },
+  { id: "deployments", label: "Most deployments" },
+  { id: "attention", label: "Needs attention" },
+];
+
+const PROJECTS_SORT_KEY = "sf-sidebar-projects-sort";
 
 const SECTION_LABELS: Record<string, string> = {
   "": "Overview",
@@ -107,6 +147,48 @@ function getInitials(nameOrEmail: string): string {
   if (parts.length === 0) return "S";
   if (parts.length === 1) return parts[0]!.slice(0, 1).toUpperCase();
   return (parts[0]!.slice(0, 1) + parts[1]!.slice(0, 1)).toUpperCase();
+}
+
+function NavIcon({
+  icon: Icon,
+  size,
+  active,
+}: {
+  icon: IconComponent;
+  size: number;
+  active: boolean;
+}) {
+  if (active) {
+    return (
+      <Icon
+        size={size}
+        weight="Filled"
+        className="shrink-0 text-foreground transition-colors duration-200 ease-out"
+        aria-hidden
+      />
+    );
+  }
+  return (
+    <span
+      className="relative inline-flex shrink-0 items-center justify-center"
+      style={{ width: size, height: size }}
+      aria-hidden
+    >
+      <Icon
+        size={size}
+        weight="Outline"
+        strokeWidth={1.6}
+        className="absolute inset-0 text-muted-foreground opacity-100 transition-opacity duration-200 ease-out group-hover:opacity-0 group-focus-visible:opacity-0 motion-reduce:transition-none"
+        aria-hidden
+      />
+      <Icon
+        size={size}
+        weight="Filled"
+        className="absolute inset-0 text-foreground opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none"
+        aria-hidden
+      />
+    </span>
+  );
 }
 
 function RailTooltip({
@@ -148,6 +230,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [projectsExpanded, setProjectsExpanded] = useState(true);
+  const [projectsSort, setProjectsSort] = useState<ProjectSortMode>("recent");
+  const [projectsSortOpen, setProjectsSortOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [appearanceMenuOpen, setAppearanceMenuOpen] = useState(false);
   const [switchingOrg, setSwitchingOrg] = useState<{ name: string; slug: string } | null>(null);
@@ -156,13 +240,33 @@ export function AppShell({ children }: { children: ReactNode }) {
     "connecting",
   );
   const appearanceTimerRef = useRef<number | null>(null);
+  const hasBootedRef = useRef(false);
 
-  // Restore saved compact sidebar preference cleanly
+  // Restore saved compact sidebar and project sort preferences cleanly
   useEffect(() => {
-    if (typeof window !== "undefined" && window.localStorage.getItem("sf-sidebar-collapsed") === "true") {
+    if (typeof window === "undefined") return;
+    if (window.localStorage.getItem("sf-sidebar-collapsed") === "true") {
       setCollapsed(true);
     }
+    const storedSort = window.localStorage.getItem(PROJECTS_SORT_KEY);
+    if (
+      storedSort === "recent" ||
+      storedSort === "name_asc" ||
+      storedSort === "name_desc" ||
+      storedSort === "deployments" ||
+      storedSort === "attention"
+    ) {
+      setProjectsSort(storedSort);
+    }
   }, []);
+
+  const updateProjectsSort = (next: ProjectSortMode) => {
+    setProjectsSort(next);
+    setProjectsSortOpen(false);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(PROJECTS_SORT_KEY, next);
+    }
+  };
 
   const setCompactSidebar = (next: boolean) => {
     setCollapsed(next);
@@ -348,7 +452,48 @@ export function AppShell({ children }: { children: ReactNode }) {
     window.location.href = "/sign-in";
   }
 
-  if (sessionPending) {
+  const rawProjectList = projectsQuery.data?.items ?? [];
+  const projectList = useMemo(() => {
+    const copy = [...rawProjectList];
+    const timestamp = (val: string | null | undefined) => {
+      if (!val) return 0;
+      const ms = Date.parse(val);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    switch (projectsSort) {
+      case "name_asc":
+        return copy.sort((a, b) => a.name.localeCompare(b.name));
+      case "name_desc":
+        return copy.sort((a, b) => b.name.localeCompare(a.name));
+      case "deployments":
+        return copy.sort(
+          (a, b) =>
+            (b.counts?.deployments ?? 0) - (a.counts?.deployments ?? 0) ||
+            a.name.localeCompare(b.name),
+        );
+      case "attention":
+        return copy.sort((a, b) => {
+          const aScore =
+            (a.counts?.openIncidents ?? 0) * 10 + (a.latestDeploymentStatus === "error" ? 5 : 0);
+          const bScore =
+            (b.counts?.openIncidents ?? 0) * 10 + (b.latestDeploymentStatus === "error" ? 5 : 0);
+          if (bScore !== aScore) return bScore - aScore;
+          return (
+            timestamp(b.latestDeploymentAt ?? b.updatedAt) -
+            timestamp(a.latestDeploymentAt ?? a.updatedAt)
+          );
+        });
+      case "recent":
+      default:
+        return copy.sort(
+          (a, b) =>
+            timestamp(b.latestDeploymentAt ?? b.updatedAt ?? b.createdAt) -
+            timestamp(a.latestDeploymentAt ?? a.updatedAt ?? a.createdAt),
+        );
+    }
+  }, [rawProjectList, projectsSort]);
+
+  if (sessionPending && !hasBootedRef.current) {
     return (
       <WorkspaceTransitionLoader
         title="Opening your workspace"
@@ -357,7 +502,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
     );
   }
-  if (!session?.user) {
+  if (!sessionPending && !session?.user) {
     return (
       <WorkspaceTransitionLoader
         title="Redirecting to sign in"
@@ -365,7 +510,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
     );
   }
-  if (orgsPending) {
+  if (orgsPending && !hasBootedRef.current) {
     return (
       <WorkspaceTransitionLoader
         title="Loading your workspaces"
@@ -391,7 +536,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
     );
   }
-  if (!activeOrgId || !urlOrg || urlOrg.id !== activeOrgId) {
+  if ((!activeOrgId || !urlOrg || urlOrg.id !== activeOrgId) && !hasBootedRef.current) {
     const targetSlug = urlOrg?.slug ?? activeOrg.slug;
     return (
       <WorkspaceTransitionLoader
@@ -402,8 +547,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const resolvedSlug = urlOrg.slug;
-  const projectList = projectsQuery.data?.items ?? [];
+  hasBootedRef.current = true;
+  const resolvedSlug = urlOrg?.slug ?? activeOrg.slug;
   const planName = billingQuery.data?.planName ?? "Starter";
   const projectsUsed = billingQuery.data?.usage.projects.used ?? projectList.length;
   const projectsLimit = billingQuery.data?.usage.projects.limit ?? 2;
@@ -417,8 +562,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     ? projectList.find((p) => p.slug === projectSlug) ?? null
     : null;
 
-  const userEmail = session.user.email;
-  const userDisplay = session.user.name || userEmail;
+  const userEmail = session?.user?.email ?? "";
+  const userDisplay = session?.user?.name || userEmail;
   const userInitials = getInitials(userDisplay);
 
   const navigateTo = (section: string) => {
@@ -431,9 +576,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
     return (
       <div className="flex h-full flex-col bg-background text-foreground">
-        {/* Top header — exact optical height & rhythm */}
+        {/* Top header — uniform sizing in closed rail, aligned h-12 baseline when open */}
         {isNarrow ? (
-          <div className="flex shrink-0 flex-col items-center gap-1 px-2 pt-3 pb-2">
+          <div className="flex shrink-0 flex-col items-center px-2 pt-2.5 pb-1">
             <RailTooltip enabled label="Stepfield Overview">
               <Link
                 to="/$orgSlug"
@@ -441,53 +586,57 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-label="Stepfield Overview"
                 className="flex size-9.5 items-center justify-center rounded-xl text-foreground transition-colors hover:bg-sf-hover"
               >
-                <StepfieldMark size={18} />
+                <StepfieldMark size={19} />
               </Link>
             </RailTooltip>
 
-            <RailTooltip enabled label="Expand sidebar" shortcut={["⌘", "B"]}>
-              <button
-                type="button"
-                onClick={() => setCompactSidebar(false)}
-                aria-label="Expand sidebar"
-                className="flex size-9.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-              >
-                <SidebarRight size={18} weight="Outline" strokeWidth={1.6} aria-hidden />
-              </button>
-            </RailTooltip>
+            <div className="mt-1 flex flex-col items-center gap-0.5">
+              <RailTooltip enabled label="Expand sidebar" shortcut={["⌘", "B"]}>
+                <button
+                  type="button"
+                  onClick={() => setCompactSidebar(false)}
+                  aria-label="Expand sidebar"
+                  className="group flex size-9.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <NavIcon icon={SidebarRight} size={19} active={false} />
+                </button>
+              </RailTooltip>
 
-            <RailTooltip enabled label="Search workspace" shortcut={["⌘", "K"]}>
-              <button
-                type="button"
-                onClick={() => setCmdOpen(true)}
-                aria-label="Search workspace"
-                className="flex size-9.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-              >
-                <Search size={18} weight="Outline" strokeWidth={1.6} aria-hidden />
-              </button>
-            </RailTooltip>
+              <RailTooltip enabled label="Search workspace" shortcut={["⌘", "K"]}>
+                <button
+                  type="button"
+                  onClick={() => setCmdOpen(true)}
+                  aria-label="Search workspace"
+                  className="group flex size-9.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <NavIcon icon={Search} size={19} active={false} />
+                </button>
+              </RailTooltip>
+            </div>
+
+            <div className="mt-2 h-px w-5 bg-sf-line" aria-hidden="true" />
           </div>
         ) : (
-          <div className="flex h-14 shrink-0 items-center justify-between px-4">
+          <div className="flex h-12 shrink-0 items-center justify-between px-3">
             <Link
               to="/$orgSlug"
               params={{ orgSlug: resolvedSlug }}
               onClick={() => setMobileOpen(false)}
-              className="inline-flex min-w-0 items-center gap-2.5 text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+              className="inline-flex min-w-0 items-center gap-2 rounded-xl px-1.5 py-1 text-[14px] font-semibold tracking-[-0.02em] text-foreground transition-colors hover:bg-sf-hover"
             >
-              <StepfieldMark size={17} className="shrink-0 text-foreground" />
+              <StepfieldMark size={16} className="shrink-0 text-foreground" />
               <span className="truncate">Stepfield</span>
             </Link>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
               {isMobileDrawer ? (
                 <button
                   type="button"
                   onClick={() => setMobileOpen(false)}
                   aria-label="Close navigation"
-                  className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                  className="flex size-7.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
                 >
-                  <X size={17} weight="Outline" aria-hidden />
+                  <X size={16} weight="Outline" aria-hidden />
                 </button>
               ) : (
                 <>
@@ -496,9 +645,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                       type="button"
                       onClick={() => setCompactSidebar(true)}
                       aria-label="Collapse sidebar"
-                      className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                      className="group flex size-7.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
                     >
-                      <SidebarLeft size={17} weight="Outline" strokeWidth={1.6} aria-hidden />
+                      <NavIcon icon={SidebarLeft} size={16} active={false} />
                     </button>
                   </RailTooltip>
                   <RailTooltip enabled side="bottom" label="Search workspace" shortcut={["⌘", "K"]}>
@@ -506,9 +655,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                       type="button"
                       onClick={() => setCmdOpen(true)}
                       aria-label="Search workspace"
-                      className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                      className="group flex size-7.5 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
                     >
-                      <Search size={17} weight="Outline" strokeWidth={1.6} aria-hidden />
+                      <NavIcon icon={Search} size={16} active={false} />
                     </button>
                   </RailTooltip>
                 </>
@@ -517,102 +666,144 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        {/* Unified scrollable sidebar nav — identical h-9.5 & gap-1 in BOTH open and closed states */}
+        {/* Grouped scrollable sidebar nav — labels when open, crisp dividers when closed */}
         <nav
           aria-label="Console navigation"
-          className={`min-h-0 flex-1 overflow-y-auto pb-3 ${isNarrow ? "px-2 pt-1" : "px-3 pt-1"}`}
+          className={`min-h-0 flex-1 overflow-y-auto pb-2 ${isNarrow ? "px-2 pt-1.5" : "px-2.5 pt-1"}`}
         >
-          <div className={`flex flex-col gap-1 ${isNarrow ? "items-center" : ""}`}>
-            {PRIMARY_NAV.map((item) => {
-              const Icon = item.icon;
-              const active =
-                item.section === "projects"
-                  ? currentSection === "projects" && !projectSlug
-                  : currentSection === item.section;
+          {NAV_GROUPS.map((group, groupIndex) => (
+            <div
+              key={group.id}
+              className={
+                isNarrow
+                  ? "flex flex-col items-center"
+                  : groupIndex === 0
+                    ? ""
+                    : "mt-3.5"
+              }
+            >
+              {isNarrow ? (
+                groupIndex > 0 ? (
+                  <div className="my-1.5 h-px w-5 bg-sf-line" aria-hidden="true" />
+                ) : null
+              ) : (
+                <p className="mb-1 px-2.5 text-xs font-medium text-muted-foreground/75">
+                  {group.label}
+                </p>
+              )}
 
-              const badgeDot =
-                item.section === "approvals" && pendingApprovals > 0 ? "ember" : null;
+              <div className={`flex flex-col gap-0.5 ${isNarrow ? "items-center" : ""}`}>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active =
+                    item.section === "projects"
+                      ? currentSection === "projects" && !projectSlug
+                      : currentSection === item.section;
 
-              const tooltipText =
-                item.section === "approvals" && pendingApprovals > 0
-                  ? `Approvals (${pendingApprovals})`
-                  : item.label;
+                  const badgeDot =
+                    item.section === "approvals" && pendingApprovals > 0 ? "ember" : null;
 
-              return (
-                <RailTooltip key={item.section || "overview"} enabled={isNarrow} label={tooltipText}>
-                  <a
-                    href={buildWorkspacePath(resolvedSlug, item.section)}
-                    aria-label={isNarrow ? item.label : undefined}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigateTo(item.section);
-                    }}
-                    className={`relative flex items-center rounded-xl text-[13px] transition-colors ${
-                      isNarrow ? "size-9.5 justify-center" : "h-9.5 justify-between gap-2 px-3"
-                    } ${
-                      active
-                        ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
-                        : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                    }`}
-                  >
-                    <span className={`inline-flex min-w-0 items-center ${isNarrow ? "" : "gap-3"}`}>
-                      <Icon
-                        size={18}
-                        weight={active ? "Filled" : "Outline"}
-                        strokeWidth={1.6}
-                        className={active ? "shrink-0 text-foreground" : "shrink-0 text-muted-foreground"}
-                        aria-hidden
-                      />
-                      {!isNarrow ? <span className="truncate">{item.label}</span> : null}
-                    </span>
+                  const tooltipText =
+                    item.section === "approvals" && pendingApprovals > 0
+                      ? `Approvals (${pendingApprovals})`
+                      : item.label;
 
-                    {!isNarrow && badgeDot === "ember" ? (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums text-accent-ink">
-                        {pendingApprovals}
-                        <span className="size-1.5 rounded-full bg-accent" />
-                      </span>
-                    ) : isNarrow && badgeDot === "ember" ? (
-                      <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />
-                    ) : null}
-                  </a>
-                </RailTooltip>
-              );
-            })}
-          </div>
+                  return (
+                    <RailTooltip key={item.section || "overview"} enabled={isNarrow} label={tooltipText}>
+                      <a
+                        href={buildWorkspacePath(resolvedSlug, item.section)}
+                        aria-label={isNarrow ? item.label : undefined}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigateTo(item.section);
+                        }}
+                        className={`group relative flex items-center rounded-xl text-[13px] transition-colors ${
+                          isNarrow ? "size-9.5 justify-center" : "h-8 justify-between gap-2 px-2.5"
+                        } ${
+                          active
+                            ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
+                            : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                        }`}
+                      >
+                        <span className={`inline-flex min-w-0 items-center ${isNarrow ? "" : "gap-2.5"}`}>
+                          <NavIcon icon={Icon} size={isNarrow ? 19 : 16} active={active} />
+                          {!isNarrow ? <span className="truncate">{item.label}</span> : null}
+                        </span>
 
-          {/* Projects quick-list section */}
+                        {!isNarrow && badgeDot === "ember" ? (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums text-accent-ink">
+                            {pendingApprovals}
+                            <span className="size-1.5 rounded-full bg-accent" />
+                          </span>
+                        ) : isNarrow && badgeDot === "ember" ? (
+                          <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />
+                        ) : null}
+                      </a>
+                    </RailTooltip>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+
+          {/* Projects quick-list section with Sort menu */}
           {!isNarrow ? (
-            <div className="mt-5">
-              <div className="mb-1.5 flex items-center justify-between px-2.5">
+            <div className="mt-4 border-t border-sf-line pt-3">
+              <div className="mb-1 flex items-center justify-between px-2.5">
                 <button
                   type="button"
                   onClick={() => setProjectsExpanded((v) => !v)}
-                  className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground/75 transition-colors hover:text-foreground"
                 >
                   <span>Projects</span>
                   {projectsExpanded ? (
-                    <ChevronDown size={13} weight="Outline" aria-hidden />
+                    <ChevronDown size={12} weight="Outline" aria-hidden />
                   ) : (
-                    <ChevronRight size={13} weight="Outline" aria-hidden />
+                    <ChevronRight size={12} weight="Outline" aria-hidden />
                   )}
                 </button>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs tabular-nums text-muted-foreground/80">
+                <div className="flex items-center gap-1">
+                  <span className="font-mono text-xs tabular-nums text-muted-foreground/75">
                     {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
                   </span>
-                  <RailTooltip enabled side="top" label="Create project">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileOpen(false);
-                        setCreateProjectOpen(true);
-                      }}
-                      aria-label="Create project"
-                      className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                    >
-                      <Add size={14} weight="Outline" aria-hidden />
-                    </button>
-                  </RailTooltip>
+                  <Popover open={projectsSortOpen} onOpenChange={setProjectsSortOpen}>
+                    <RailTooltip enabled={!projectsSortOpen} side="top" label="Sort projects">
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Sort projects"
+                          className="flex size-5.5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+                        >
+                          <Sort size={13} weight="Outline" aria-hidden />
+                        </button>
+                      </PopoverTrigger>
+                    </RailTooltip>
+                    <PopoverContent side="right" align="start" sideOffset={8} className="w-46 p-1.5">
+                      <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                        Sort projects
+                      </p>
+                      <div className="mt-0.5 space-y-0.5">
+                        {PROJECT_SORT_OPTIONS.map((opt) => {
+                          const selected = projectsSort === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => updateProjectsSort(opt.id)}
+                              className={`flex h-7.5 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-xs transition-colors hover:bg-sf-hover ${
+                                selected ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {selected ? (
+                                <Check size={13} className="shrink-0 text-accent" aria-hidden />
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 </div>
               </div>
 
@@ -624,7 +815,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       setMobileOpen(false);
                       setCreateProjectOpen(true);
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                    className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
                   >
                     <Add size={13} aria-hidden />
                     <span>No projects yet — add one</span>
@@ -648,13 +839,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                               e.preventDefault();
                               navigateTo(`projects/${proj.slug}`);
                             }}
-                            className={`flex h-8.5 items-center justify-between gap-2 rounded-lg px-2.5 text-[13px] transition-colors ${
+                            className={`flex h-7.5 items-center justify-between gap-2 rounded-xl px-2.5 text-[13px] transition-colors ${
                               active
                                 ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
                                 : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
                             }`}
                           >
-                            <span className="inline-flex min-w-0 items-center gap-2.5">
+                            <span className="inline-flex min-w-0 items-center gap-2">
                               <span
                                 className={`size-1.5 shrink-0 rounded-full ${dotTone}`}
                                 aria-hidden="true"
@@ -678,8 +869,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         {/* Bottom utility links (Spend, Audit Trail) + rich Org-aware Profile popover */}
-        <div className={`shrink-0 border-t border-sf-line ${isNarrow ? "px-2 py-2.5" : "px-3 py-2.5"}`}>
-          <div className={`flex flex-col gap-1 pb-2 ${isNarrow ? "items-center" : ""}`}>
+        <div className={`shrink-0 border-t border-sf-line ${isNarrow ? "px-2 py-2" : "px-2.5 py-2"}`}>
+          {!isNarrow ? (
+            <p className="mb-1 px-2.5 text-xs font-medium text-muted-foreground/75">
+              Usage &amp; audit
+            </p>
+          ) : null}
+          <div className={`flex flex-col gap-0.5 pb-2 ${isNarrow ? "items-center" : ""}`}>
             {SECONDARY_NAV.map((item) => {
               const Icon = item.icon;
               const active = currentSection === item.section;
@@ -692,26 +888,47 @@ export function AppShell({ children }: { children: ReactNode }) {
                       e.preventDefault();
                       navigateTo(item.section);
                     }}
-                    className={`flex items-center rounded-xl text-[13px] transition-colors ${
-                      isNarrow ? "size-9.5 justify-center" : "h-9 gap-3 px-3"
+                    className={`group flex items-center rounded-xl text-[13px] transition-colors ${
+                      isNarrow ? "size-9.5 justify-center" : "h-8 gap-2.5 px-2.5"
                     } ${
                       active
                         ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
                         : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
                     }`}
                   >
-                    <Icon
-                      size={18}
-                      weight={active ? "Filled" : "Outline"}
-                      strokeWidth={1.6}
-                      className={active ? "shrink-0 text-foreground" : "shrink-0 text-muted-foreground"}
-                      aria-hidden
-                    />
+                    <NavIcon icon={Icon} size={isNarrow ? 19 : 16} active={active} />
                     {!isNarrow ? <span className="truncate">{item.label}</span> : null}
                   </a>
                 </RailTooltip>
               );
             })}
+
+            {(() => {
+              const McpIcon = BOTTOM_MCP_ITEM.icon;
+              const active = currentSection === BOTTOM_MCP_ITEM.section;
+              return (
+                <RailTooltip enabled={isNarrow} label={BOTTOM_MCP_ITEM.label}>
+                  <a
+                    href={buildWorkspacePath(resolvedSlug, BOTTOM_MCP_ITEM.section)}
+                    aria-label={isNarrow ? BOTTOM_MCP_ITEM.label : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateTo(BOTTOM_MCP_ITEM.section);
+                    }}
+                    className={`group flex items-center rounded-xl text-[13px] transition-colors ${
+                      isNarrow ? "size-9.5 justify-center" : "h-8 gap-2.5 px-2.5"
+                    } ${
+                      active
+                        ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
+                        : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                    }`}
+                  >
+                    <NavIcon icon={McpIcon} size={isNarrow ? 19 : 16} active={active} />
+                    {!isNarrow ? <span className="truncate">{BOTTOM_MCP_ITEM.label}</span> : null}
+                  </a>
+                </RailTooltip>
+              );
+            })()}
           </div>
 
           {/* Portaled Radix Popover — animated open/close, never clipped */}

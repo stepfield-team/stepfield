@@ -19,10 +19,10 @@ import {
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import Add from "reicon-react/icons/Add";
 import AlertCircle from "reicon-react/icons/AlertCircle";
 import ArrowRight from "reicon-react/icons/ArrowRight";
 import Check from "reicon-react/icons/Check";
-import FolderAdd from "reicon-react/icons/FolderAdd";
 import Globe from "reicon-react/icons/Globe";
 import Lock from "reicon-react/icons/Lock";
 import Search from "reicon-react/icons/Search";
@@ -30,6 +30,7 @@ import { ApiClientError, api } from "~/lib/api";
 import { buildWorkspacePath, toWorkspaceSlug } from "~/lib/workspace-routes";
 import { ConnectProviderDialog } from "./connect-provider-dialog";
 import { QuotaMeter } from "./quota-meter";
+import { WorkspaceLink } from "./workspace-link";
 
 type ProjectEnvironment = "production" | "staging" | "preview" | "development";
 
@@ -52,9 +53,11 @@ export function CreateProjectDialog({
   const [slugTouched, setSlugTouched] = useState(false);
   const [environment, setEnvironment] = useState<ProjectEnvironment>("production");
   const [description, setDescription] = useState("");
+  const [showDescription, setShowDescription] = useState(false);
   const [repoFullName, setRepoFullName] = useState("");
   const [defaultBranch, setDefaultBranch] = useState("main");
   const [repoSearch, setRepoSearch] = useState("");
+  const [changingRepo, setChangingRepo] = useState(false);
   const [justConnectedGitHub, setJustConnectedGitHub] = useState(false);
   const [error, setError] = useState("");
 
@@ -110,6 +113,7 @@ export function CreateProjectDialog({
     if (!open) {
       setJustConnectedGitHub(false);
       setRepoSearch("");
+      setChangingRepo(false);
       setError("");
     }
   }, [open]);
@@ -122,14 +126,14 @@ export function CreateProjectDialog({
   const filteredRepos = useMemo(() => {
     const items = reposQuery.data?.items ?? [];
     const q = repoSearch.trim().toLowerCase();
-    if (!q) return items.slice(0, 8);
+    if (!q) return items.slice(0, 6);
     return items
       .filter(
         (r) =>
           r.fullName.toLowerCase().includes(q) ||
           (r.description ?? "").toLowerCase().includes(q),
       )
-      .slice(0, 8);
+      .slice(0, 6);
   }, [reposQuery.data?.items, repoSearch]);
 
   const createMutation = useMutation({
@@ -151,9 +155,11 @@ export function CreateProjectDialog({
       setSlugTouched(false);
       setEnvironment("production");
       setDescription("");
+      setShowDescription(false);
       setRepoFullName("");
       setDefaultBranch("main");
       setRepoSearch("");
+      setChangingRepo(false);
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["projects", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["billing", orgId] });
@@ -173,6 +179,8 @@ export function CreateProjectDialog({
   function selectRepo(fullName: string, repoName: string, branch: string) {
     setRepoFullName(fullName);
     setDefaultBranch(branch || "main");
+    setChangingRepo(false);
+    setRepoSearch("");
     if (!name.trim()) {
       const pretty = repoName
         .replace(/[-_]+/g, " ")
@@ -216,7 +224,7 @@ export function CreateProjectDialog({
     createMutation.mutate();
   }
 
-  // Hard gate: while GitHub is not connected, render Screenshot 1 -> Screenshot 2 modal
+  // Hard gate: while GitHub is not connected, open the GitHub connect flow directly.
   if (open && !connections.isLoading && !hasGitHub && !limitReached) {
     return (
       <ConnectProviderDialog
@@ -245,143 +253,163 @@ export function CreateProjectDialog({
     );
   }
 
+  const showRepoPicker = !selectedRepoParts || changingRepo;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <div className="mb-1.5 flex items-center gap-2">
-            <span className="flex size-8 items-center justify-center rounded-lg border border-sf-line-strong bg-sf-chip text-foreground">
-              <FolderAdd size={17} weight="Outline" aria-hidden />
-            </span>
-            {billing.data ? (
-              <Badge variant={limitReached ? "alert" : "neutral"} size="sm">
+          <div className="flex items-center justify-between gap-3 pr-7">
+            <DialogTitle>Create project</DialogTitle>
+            {billing.data && !limitReached ? (
+              <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                 {billing.data.planName} · {usedProjects}/
-                {maxProjects === null ? "∞" : maxProjects} projects
-              </Badge>
+                {maxProjects === null ? "∞" : maxProjects}
+              </span>
             ) : null}
           </div>
-          <DialogTitle>Create project</DialogTitle>
           <DialogDescription>
-            Pick a GitHub repository to auto-detect your stack and link deployments.
+            Link a GitHub repository to track its services and deployments.
           </DialogDescription>
         </DialogHeader>
 
-        {billing.data ? (
-          <div className="mt-3.5 rounded-xl border border-sf-line bg-sf-inset p-3">
-            <QuotaMeter
-              compact
-              label="Active projects"
-              used={usedProjects}
-              limit={maxProjects}
-            />
-          </div>
-        ) : null}
-
         {limitReached && billing.data ? (
-          <div className="mt-3.5 space-y-3 rounded-xl border border-status-alert/30 bg-accent-soft p-3.5">
-            <div className="flex items-start gap-2.5">
-              <AlertCircle
-                size={17}
-                weight="Filled"
-                className="mt-0.5 shrink-0 text-accent"
-                aria-hidden
-              />
-              <div className="text-xs/relaxed text-accent-ink">
-                <p className="font-medium">Project limit reached on {billing.data.planName}</p>
-                <p className="mt-1 text-accent-ink/90">
-                  {billing.data.planName} includes up to {maxProjects} active projects per
-                  organization. Upgrade to Pro for up to 10 projects or Team for unlimited
-                  projects.
-                </p>
+          <div className="mt-4 space-y-4">
+            <div className="space-y-3 rounded-xl border border-status-alert/30 bg-accent-soft p-3.5">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle
+                  size={16}
+                  weight="Filled"
+                  className="mt-0.5 shrink-0 text-accent"
+                  aria-hidden
+                />
+                <div className="min-w-0 flex-1 space-y-1 text-xs/relaxed text-accent-ink">
+                  <p className="font-medium">
+                    Project limit reached on {billing.data.planName}
+                  </p>
+                  <p className="text-accent-ink/90">
+                    Upgrade to Pro for up to 10 projects or Team for unlimited projects.
+                  </p>
+                </div>
               </div>
+              <QuotaMeter
+                compact
+                label="Active projects"
+                used={usedProjects}
+                limit={maxProjects}
+              />
             </div>
-            <div className="flex justify-end gap-2">
+
+            <DialogFooter>
               <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
                 Close
               </Button>
               <Button asChild variant="accent" size="sm">
-                <a
+                <WorkspaceLink
                   href={buildWorkspacePath(orgSlug, "billing")}
                   onClick={() => onOpenChange(false)}
                 >
                   View plans
                   <ArrowRight size={14} aria-hidden />
-                </a>
+                </WorkspaceLink>
               </Button>
-            </div>
+            </DialogFooter>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-4 space-y-3.5" noValidate>
-            {/* Required GitHub Repository Picker */}
             <div>
               <Label htmlFor="proj-repo" className="mb-1.5">
-                GitHub repository{" "}
+                Repository{" "}
                 <span className="text-accent" aria-hidden="true">
                   *
                 </span>
               </Label>
 
-              {reposQuery.data && reposQuery.data.items.length > 0 ? (
-                <div className="space-y-2">
-                  <InputGroup
-                    size="sm"
-                    leading={<Search size={14} className="text-muted-foreground" aria-hidden />}
-                  >
-                    <input
-                      id="proj-repo"
-                      type="text"
-                      value={repoSearch}
-                      onChange={(e) => setRepoSearch(e.target.value)}
-                      placeholder="Filter connected repositories…"
-                      className="h-full min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
-                    />
-                  </InputGroup>
-
-                  <div className="max-h-36 divide-y divide-sf-line overflow-y-auto rounded-xl border border-sf-line bg-sf-inset">
-                    {filteredRepos.length === 0 ? (
-                      <p className="px-3 py-2.5 text-xs text-muted-foreground">
-                        No repositories match “{repoSearch}”.
-                      </p>
-                    ) : (
-                      filteredRepos.map((repo) => {
-                        const selected = repoFullName === repo.fullName;
-                        return (
-                          <button
-                            key={repo.id}
-                            type="button"
-                            onClick={() =>
-                              selectRepo(repo.fullName, repo.name, repo.defaultBranch)
-                            }
-                            className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                              selected
-                                ? "bg-sf-elevated font-medium text-foreground"
-                                : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                            }`}
-                          >
-                            <span className="inline-flex min-w-0 items-center gap-2">
-                              <GitBranch size={13} className="shrink-0" aria-hidden />
-                              <span className="truncate font-mono">{repo.fullName}</span>
-                              {repo.isPrivate ? (
-                                <Lock size={12} className="shrink-0 opacity-70" aria-hidden />
-                              ) : null}
-                            </span>
-                            {selected ? (
-                              <Check size={14} className="shrink-0 text-status-ok" aria-hidden />
-                            ) : (
-                              <span className="shrink-0 font-mono text-xs opacity-70">
-                                {repo.defaultBranch}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
+              {hasGitHub && reposQuery.isLoading ? (
+                <div className="space-y-1.5" role="status" aria-label="Loading repositories">
+                  <div className="h-8 w-full animate-pulse rounded-lg bg-sf-chip" />
+                  <div className="h-24 w-full animate-pulse rounded-lg border border-sf-line bg-sf-inset" />
                 </div>
+              ) : reposQuery.data && reposQuery.data.items.length > 0 ? (
+                showRepoPicker ? (
+                  <div className="space-y-1.5">
+                    <InputGroup
+                      size="sm"
+                      leading={<Search size={14} className="text-muted-foreground" aria-hidden />}
+                    >
+                      <input
+                        id="proj-repo"
+                        type="text"
+                        value={repoSearch}
+                        onChange={(e) => setRepoSearch(e.target.value)}
+                        placeholder="Search repositories…"
+                        className="h-full min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
+                      />
+                    </InputGroup>
+
+                    <div className="max-h-34 divide-y divide-sf-line overflow-y-auto rounded-lg border border-sf-line bg-sf-inset">
+                      {filteredRepos.length === 0 ? (
+                        <p className="px-3 py-2 text-xs text-muted-foreground">
+                          No repositories match “{repoSearch}”.
+                        </p>
+                      ) : (
+                        filteredRepos.map((repo) => {
+                          const selected = repoFullName === repo.fullName;
+                          return (
+                            <button
+                              key={repo.id}
+                              type="button"
+                              onClick={() =>
+                                selectRepo(repo.fullName, repo.name, repo.defaultBranch)
+                              }
+                              className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                                selected
+                                  ? "bg-sf-elevated font-medium text-foreground"
+                                  : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                              }`}
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-2">
+                                <GitBranch size={13} className="shrink-0" aria-hidden />
+                                <span className="truncate font-mono">{repo.fullName}</span>
+                                {repo.isPrivate ? (
+                                  <Lock size={11} className="shrink-0 opacity-70" aria-hidden />
+                                ) : null}
+                              </span>
+                              {selected ? (
+                                <Check size={13} className="shrink-0 text-status-ok" aria-hidden />
+                              ) : (
+                                <span className="shrink-0 font-mono text-xs opacity-65">
+                                  {repo.defaultBranch}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex h-9 items-center justify-between gap-2 rounded-lg border border-sf-line bg-sf-inset px-3">
+                    <span className="inline-flex min-w-0 items-center gap-2 text-xs">
+                      <GitBranch size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="truncate font-mono text-foreground">{repoFullName}</span>
+                      <span className="shrink-0 font-mono text-muted-foreground">
+                        {defaultBranch}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setChangingRepo(true)}
+                      className="shrink-0 cursor-pointer text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      Change
+                    </button>
+                  </div>
+                )
               ) : (
-                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_6.5rem]">
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_6rem]">
                   <InputGroup
-                    leading={<GitBranch size={15} className="text-muted-foreground" aria-hidden />}
+                    leading={<GitBranch size={14} className="text-muted-foreground" aria-hidden />}
                   >
                     <input
                       id="proj-repo"
@@ -407,7 +435,7 @@ export function CreateProjectDialog({
               )}
 
               {detectQuery.data && detectQuery.data.detectedProviders.length > 0 ? (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                   <span className="text-xs text-muted-foreground">Detected:</span>
                   {detectQuery.data.detectedProviders.map((item) => (
                     <Badge key={item.providerId} variant="neutral" size="sm">
@@ -431,13 +459,13 @@ export function CreateProjectDialog({
               />
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9.5rem]">
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_8.75rem]">
               <div>
                 <Label htmlFor="proj-slug" className="mb-1.5">
                   Slug
                 </Label>
                 <InputGroup
-                  leading={<Globe size={15} className="text-muted-foreground" aria-hidden />}
+                  leading={<Globe size={14} className="text-muted-foreground" aria-hidden />}
                 >
                   <input
                     id="proj-slug"
@@ -472,18 +500,29 @@ export function CreateProjectDialog({
               </div>
             </div>
 
-            <div>
-              <Label htmlFor="proj-desc" className="mb-1.5">
-                Description{" "}
-                <span className="font-normal text-muted-foreground">(optional)</span>
-              </Label>
-              <Input
-                id="proj-desc"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Customer checkout and marketing storefront"
-              />
-            </div>
+            {showDescription || description ? (
+              <div>
+                <Label htmlFor="proj-desc" className="mb-1.5">
+                  Description{" "}
+                  <span className="font-normal text-muted-foreground">(optional)</span>
+                </Label>
+                <Input
+                  id="proj-desc"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Customer checkout and storefront"
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowDescription(true)}
+                className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <Add size={13} aria-hidden />
+                <span>Add description</span>
+              </button>
+            )}
 
             {error ? (
               <p

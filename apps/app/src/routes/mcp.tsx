@@ -4,7 +4,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import Check from "reicon-react/icons/Check";
 import Copy from "reicon-react/icons/Copy";
-import { EmptyState, StatusPill, TableSkeleton } from "~/components/ui";
+import { CardListSkeleton } from "~/components/section-skeletons";
+import { EmptyState, StatusPill } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
@@ -91,7 +92,7 @@ export function McpPage() {
           Workspace agent policies
         </h2>
         {policies.isLoading ? (
-          <TableSkeleton rows={3} />
+          <CardListSkeleton rows={2} />
         ) : (policies.data?.items ?? []).length === 0 ? (
           <EmptyState
             title="No agent policy found"
