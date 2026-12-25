@@ -248,6 +248,22 @@ export function ProjectDetailPage({
     },
   });
 
+  const boardRepositories = useMemo<ProjectRepository[]>(() => {
+    if (!project) return [];
+    if (project.repositories && project.repositories.length > 0) {
+      return project.repositories;
+    }
+    if (project.repoFullName) {
+      return [
+        {
+          repoFullName: project.repoFullName,
+          defaultBranch: project.defaultBranch ?? "main",
+        },
+      ];
+    }
+    return [];
+  }, [project]);
+
   if (projectQuery.isLoading) {
     return tab === "board" ? (
       <div className="flex h-full min-h-0 w-full items-center justify-center p-6">
@@ -282,22 +298,6 @@ export function ProjectDetailPage({
   const projectSvcs = servicesQuery.data?.items ?? [];
   const projectIncs = incidentsQuery.data?.items ?? [];
   const projectLogs = logsQuery.data?.items ?? [];
-
-  const boardRepositories = useMemo<ProjectRepository[]>(() => {
-    if (!project) return [];
-    if (project.repositories && project.repositories.length > 0) {
-      return project.repositories;
-    }
-    if (project.repoFullName) {
-      return [
-        {
-          repoFullName: project.repoFullName,
-          defaultBranch: project.defaultBranch ?? "main",
-        },
-      ];
-    }
-    return [];
-  }, [project]);
 
   function onSaveSettings(e: FormEvent) {
     e.preventDefault();
