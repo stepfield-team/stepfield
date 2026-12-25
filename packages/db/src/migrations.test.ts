@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const dbPkgDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const drizzleDir = resolve(dbPkgDir, "drizzle");
+
+test("drizzle migration journal entries are strictly ordered and backed by SQL files", () => {
+  const journalPath = resolve(drizzleDir, "meta/_journal.json");
+  assert.ok(existsSync(journalPath), "meta/_journal.json must exist");
+
+  const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+    entries: Array<{ idx: number; when: number; tag: string; breakpoints: boolean }>;
+  };
+
+  assert.ok(journal.entries.length >= 7, "expected migrations 0000..0006");
+
+  let prevWhen = 0;
+  for (let i = 0; i < journal.entries.length; i++) {
+    const entry = journal.entries[i]!;
+    assert.equal(entry.idx, i, `expected idx ${i} for ${entry.tag}`);
+    assert.ok(entry.when > prevWhen, `expected strictly ascending timestamp for ${entry.tag}`);
+    prevWhen = entry.when;
+
+    const sqlPath = resolve(drizzleDir, `${entry.tag}.sql`);
+    assert.ok(existsSync(sqlPath), `missing SQL file ${entry.tag}.sql`);
+    const sqlText = readFileSync(sqlPath, "utf8").trim();
+    assert.ok(sqlText.length > 0, `${entry.tag}.sql must not be empty`);
+  }
+});
+
+test("migration 0006 uses idempotent DDL statements for safe startup auto-migration", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0006_infra_board_deployments_analytics.sql"),
+    "utf8",
+  );
+
+  // Every ADD COLUMN in 0006 must be guarded with IF NOT EXISTS
+  const addCols = sql.match(/ADD COLUMN\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(addCols.length, 0, "all ADD COLUMN statements in 0006 must use IF NOT EXISTS");
+
+  // Every CREATE TABLE / CREATE [UNIQUE] INDEX in 0006 must be guarded with IF NOT EXISTS
+  const createTables = sql.match(/CREATE TABLE\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createTables.length, 0, "all CREATE TABLE statements in 0006 must use IF NOT EXISTS");
+
+  const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0006 must use IF NOT EXISTS");
+});

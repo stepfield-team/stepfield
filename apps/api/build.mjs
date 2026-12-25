@@ -30,6 +30,7 @@ const external = Array.from(
     "better-auth/client/plugins",
     "better-auth/react",
     "drizzle-orm/node-postgres",
+    "drizzle-orm/node-postgres/migrator",
     "drizzle-orm/pg-core",
     "hono/cors",
     "hono/streaming",

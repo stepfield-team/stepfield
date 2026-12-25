@@ -44,6 +44,7 @@ RUN addgroup --system --gid 1001 nodejs \
 COPY --from=prod-deps --chown=stepfield:nodejs /app/node_modules ./node_modules
 COPY --from=builder --chown=stepfield:nodejs /app/apps/api/package.json ./apps/api/package.json
 COPY --from=builder --chown=stepfield:nodejs /app/apps/api/dist ./apps/api/dist
+COPY --from=builder --chown=stepfield:nodejs /app/packages/db/drizzle ./packages/db/drizzle
 
 USER stepfield
 EXPOSE 4200

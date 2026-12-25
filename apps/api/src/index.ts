@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createStepfieldRedis } from "@stepfield/auth/redis";
 import { createAuth } from "@stepfield/auth/server";
@@ -237,12 +240,24 @@ app.use(
 
 app.onError((err, c) => {
   const requestId = c.get("requestId");
+  const pgCode =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : typeof err === "object" &&
+          err !== null &&
+          "cause" in err &&
+          typeof (err as { cause?: unknown }).cause === "object" &&
+          (err as { cause?: unknown }).cause !== null &&
+          "code" in ((err as { cause?: Record<string, unknown> }).cause ?? {})
+        ? String((err as { cause?: { code?: unknown } }).cause?.code ?? "")
+        : undefined;
   logJson("error", {
     msg: "unhandled_error",
     requestId,
     method: c.req.method,
     path: c.req.path,
     error: err instanceof Error ? err.message : String(err),
+    ...(pgCode ? { pgCode } : {}),
   });
   return c.json({ error: { code: "internal_error", message: "Internal server error.", requestId } }, 500);
 });
@@ -362,6 +377,45 @@ app.on(["GET", "POST", "DELETE"], "/mcp", (c) => {
 app.notFound((c) => c.json({ error: { code: "not_found", message: "Route not found." } }, 404));
 
 export type AppType = typeof app;
+
+function resolveMigrationsFolder(): string | null {
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(moduleDir, "../../../packages/db/drizzle"),
+    resolve(process.cwd(), "packages/db/drizzle"),
+    resolve(process.cwd(), "../../packages/db/drizzle"),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(resolve(dir, "meta/_journal.json"))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+if (env.STEPFIELD_AUTO_MIGRATE) {
+  const migrationsFolder = resolveMigrationsFolder();
+  if (migrationsFolder) {
+    try {
+      const result = await dbBundle.migrate(migrationsFolder);
+      logJson("info", {
+        msg: "db_migrations_ready",
+        migrationsFolder,
+        baselined: result.baselined,
+      });
+    } catch (err) {
+      logJson("error", {
+        msg: "db_migrations_failed",
+        migrationsFolder,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      await Promise.allSettled([dbBundle.close(), redis.quit()]);
+      process.exit(1);
+    }
+  } else {
+    logJson("warn", { msg: "db_migrations_folder_not_found" });
+  }
+}
 
 const server = serve(
   {

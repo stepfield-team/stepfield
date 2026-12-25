@@ -34,6 +34,7 @@ import { requireOrgAuth } from "../middleware/auth";
 
 function inferAttachedLabel(svc: typeof services.$inferSelect): string | null {
   const cfg = (svc.config ?? {}) as Record<string, unknown>;
+  const meta = (svc.metadata ?? {}) as Record<string, unknown>;
   if (typeof cfg.attachedLabel === "string" && cfg.attachedLabel.trim()) {
     return cfg.attachedLabel.trim();
   }
@@ -41,14 +42,14 @@ function inferAttachedLabel(svc: typeof services.$inferSelect): string | null {
     return cfg.customDomain.trim();
   }
   if (svc.kind === "database") {
-    const branch = typeof svc.metadata.branch === "string" ? svc.metadata.branch : "main";
+    const branch = typeof meta.branch === "string" ? meta.branch : "main";
     return `${svc.provider}-pg · ${branch}`;
   }
   if (svc.kind === "cache") {
     return `${svc.provider}-redis${svc.region ? ` · ${svc.region}` : ""}`;
   }
   if (svc.kind === "repo") {
-    const branch = typeof svc.metadata.defaultBranch === "string" ? svc.metadata.defaultBranch : "main";
+    const branch = typeof meta.defaultBranch === "string" ? meta.defaultBranch : "main";
     return `branch · ${branch}`;
   }
   if (svc.url) {
@@ -182,21 +183,24 @@ export function createBoardRouter(api: ApiServices) {
 
     // Build implicit deploys edges from repo node to hosting services if no explicit edge exists
     const explicitPairs = new Set(edgeRows.map((e) => `${e.sourceServiceId}->${e.targetServiceId}`));
-    const edges = edgeRows.map((e) => ({
-      id: e.id,
-      source: e.sourceServiceId,
-      target: e.targetServiceId,
-      edgeKind: e.edgeKind as "deploys" | "env_wire" | "dns_route" | "observes",
-      label:
-        e.envMappings.length > 0
-          ? e.envMappings.map((m) => m.targetKey).join(", ")
-          : e.edgeKind === "deploys"
-            ? "deploys"
-            : e.edgeKind === "dns_route"
-              ? "routes"
-              : undefined,
-      envMappings: e.envMappings,
-    }));
+    const edges = edgeRows.map((e) => {
+      const mappings = Array.isArray(e.envMappings) ? e.envMappings : [];
+      return {
+        id: e.id,
+        source: e.sourceServiceId,
+        target: e.targetServiceId,
+        edgeKind: e.edgeKind as "deploys" | "env_wire" | "dns_route" | "observes",
+        label:
+          mappings.length > 0
+            ? mappings.map((m) => m.targetKey).join(", ")
+            : e.edgeKind === "deploys"
+              ? "deploys"
+              : e.edgeKind === "dns_route"
+                ? "routes"
+                : undefined,
+        envMappings: mappings,
+      };
+    });
 
     const repoNode = svcRows.find((s) => s.kind === "repo");
     if (repoNode) {

@@ -193,10 +193,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Warn if SQL migrations changed
+      - name: Note if SQL migrations changed
         if: needs.changes.outputs.db_migrations == 'true'
         run: |
-          echo "::warning::New SQL migrations detected under packages/db/drizzle/. Review and apply manually on the database after deploy."
+          echo "::notice::New SQL migrations detected under packages/db/drizzle/. stepfield-api applies pending Drizzle migrations automatically on startup."
 
       - name: Prepare SSH key
         env:

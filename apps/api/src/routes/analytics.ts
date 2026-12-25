@@ -387,17 +387,17 @@ export async function computeAnalyticsSummary(
         openIncidents: pIncs.length,
         pageviews:
           pTraffic.length > 0
-            ? pTraffic.reduce((s, r) => s + Number(r.metrics.pageviews ?? 0), 0)
+            ? pTraffic.reduce((s, r) => s + Number((r.metrics ?? {}).pageviews ?? 0), 0)
             : null,
         errorEvents:
           pErrors.length > 0
-            ? pErrors.reduce((s, r) => s + Number(r.metrics.errorCount ?? 0), 0)
+            ? pErrors.reduce((s, r) => s + Number((r.metrics ?? {}).errorCount ?? 0), 0)
             : null,
         uptimePct:
           pUptime.length > 0
             ? Number(
                 (
-                  pUptime.reduce((s, r) => s + Number(r.metrics.uptimePct ?? 0), 0) /
+                  pUptime.reduce((s, r) => s + Number((r.metrics ?? {}).uptimePct ?? 0), 0) /
                   pUptime.length
                 ).toFixed(2),
               )
