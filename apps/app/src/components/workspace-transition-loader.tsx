@@ -7,49 +7,175 @@ export function formatWorkspaceTarget(slug: string): string {
   return clean ? `console.stepfield.dev/${clean}` : "console.stepfield.dev";
 }
 
-/** Theme-aware console silhouette backdrop used behind setup & workspace transitions. */
+/**
+ * Theme-aware console silhouette backdrop mirroring the new All-Projects Overview
+ * dashboard, used behind `/workspace-setup` and workspace transition screens.
+ */
 export function ConsoleBackdropSkeleton() {
   return (
     <div
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 flex overflow-hidden bg-background"
     >
-      {/* Skeleton sidebar */}
-      <div className="hidden w-60 shrink-0 flex-col gap-2.5 p-3.5 lg:flex">
-        <div className="h-3 w-18 rounded-full bg-sf-chip" />
-        <div className="h-7 w-full rounded-lg bg-sf-hover" />
-        <div className="mt-2 space-y-2.5">
-          {["w-24", "w-32", "w-28", "w-20", "w-30", "w-24", "w-26", "w-20"].map((w, i) => (
-            <div key={i} className={`h-2 ${w} rounded-full bg-sf-hover`} />
-          ))}
+      {/* Skeleton sidebar matching AppShell navigation groups */}
+      <div className="hidden w-60 shrink-0 flex-col gap-3 p-3.5 lg:flex">
+        {/* Workspace switcher */}
+        <div className="flex items-center justify-between rounded-lg border border-sf-line/70 bg-sf-panel/60 px-2.5 py-2">
+          <div className="flex items-center gap-2">
+            <div className="size-5 rounded-md bg-sf-chip" />
+            <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
+          </div>
+          <div className="size-3 rounded bg-sf-hover" />
         </div>
-        <div className="mt-5 space-y-2.5">
-          <div className="h-2 w-14 rounded-full bg-sf-hover" />
-          <div className="h-2 w-28 rounded-full bg-sf-hover" />
-          <div className="h-2 w-32 rounded-full bg-sf-hover" />
-          <div className="h-2 w-24 rounded-full bg-sf-hover" />
+
+        {/* Search shortcut bar */}
+        <div className="h-7 w-full rounded-lg bg-sf-hover/70" />
+
+        {/* Workspace group */}
+        <div className="mt-1 space-y-2">
+          <div className="h-2 w-14 rounded-full bg-sf-hover/60" />
+          <div className="h-7 w-full rounded-lg bg-sf-chip/80" />
+          <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
         </div>
-        <div className="mt-auto flex items-center gap-2">
-          <div className="size-7 rounded-full bg-sf-chip" />
-          <div className="h-2 w-24 rounded-full bg-sf-hover" />
+
+        {/* Operations group */}
+        <div className="mt-3 space-y-2.5">
+          <div className="h-2 w-16 rounded-full bg-sf-hover/60" />
+          <div className="h-2.5 w-28 rounded-full bg-sf-hover" />
+          <div className="h-2.5 w-22 rounded-full bg-sf-hover" />
+          <div className="h-2.5 w-20 rounded-full bg-sf-hover" />
+        </div>
+
+        {/* Control group */}
+        <div className="mt-3 space-y-2.5">
+          <div className="h-2 w-14 rounded-full bg-sf-hover/60" />
+          <div className="h-2.5 w-26 rounded-full bg-sf-hover" />
+          <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
+        </div>
+
+        {/* Secondary links + user footer */}
+        <div className="mt-4 space-y-2.5 border-t border-sf-line/50 pt-3">
+          <div className="h-2.5 w-18 rounded-full bg-sf-hover" />
+          <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
+        </div>
+
+        <div className="mt-auto space-y-2.5 border-t border-sf-line/50 pt-3">
+          <div className="h-7 w-full rounded-lg bg-sf-hover/60" />
+          <div className="flex items-center gap-2">
+            <div className="size-7 rounded-full bg-sf-chip" />
+            <div className="space-y-1">
+              <div className="h-2 w-22 rounded-full bg-sf-hover" />
+              <div className="h-1.5 w-16 rounded-full bg-sf-hover/60" />
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Skeleton inset main canvas */}
-      <div className="flex flex-1 p-2 pl-0">
-        <div className="flex flex-1 flex-col rounded-2xl border border-sf-line bg-sf-canvas/70 p-5">
-          <div className="h-7 w-full rounded-lg bg-sf-hover" />
-          <div className="mt-8 space-y-2.5">
-            <div className="h-2.5 w-56 rounded-full bg-sf-hover" />
-            <div className="h-2.5 w-88 max-w-full rounded-full bg-sf-hover" />
-            <div className="h-2.5 w-64 rounded-full bg-sf-hover" />
+      {/* Skeleton inset main canvas mirroring OverviewSkeleton */}
+      <div className="flex flex-1 p-2 lg:pl-0">
+        <div className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-sf-line bg-sf-canvas/70">
+          {/* Top console breadcrumb bar */}
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-sf-line/70 px-5">
+            <div className="h-3 w-24 rounded-full bg-sf-hover" />
+            <div className="flex items-center gap-2">
+              <div className="h-6 w-20 rounded-md bg-sf-hover/70" />
+              <div className="size-6 rounded-md bg-sf-hover/70" />
+            </div>
           </div>
-          <div className="mt-8 space-y-2.5">
-            <div className="h-2.5 w-44 rounded-full bg-sf-hover" />
-            <div className="h-2.5 w-80 max-w-full rounded-full bg-sf-hover" />
-            <div className="h-2.5 w-52 rounded-full bg-sf-hover" />
+
+          <div className="flex flex-1 flex-col gap-5 overflow-hidden p-5 sm:p-6">
+            {/* Operational header */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line/70 pb-4">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="h-5 w-44 rounded-md bg-sf-chip" />
+                  <div className="h-4 w-28 rounded-full bg-sf-hover" />
+                </div>
+                <div className="h-2.5 w-72 max-w-full rounded-full bg-sf-hover/80" />
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="h-7 w-24 rounded-lg bg-sf-hover" />
+                <div className="h-7 w-18 rounded-lg bg-sf-hover" />
+                <div className="h-7 w-24 rounded-lg bg-sf-chip" />
+              </div>
+            </div>
+
+            {/* 5-column KPI strip */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-3.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="h-2.5 w-18 rounded-full bg-sf-hover" />
+                    <div className="size-6 rounded-md bg-sf-hover/80" />
+                  </div>
+                  <div className="mt-3 h-6 w-14 rounded-md bg-sf-chip" />
+                  <div className="mt-2 h-2 w-24 rounded-full bg-sf-hover/70" />
+                </div>
+              ))}
+            </div>
+
+            {/* 2-column analytics charts */}
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4">
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-36 rounded-md bg-sf-chip" />
+                  <div className="h-4 w-16 rounded-full bg-sf-hover" />
+                </div>
+                <div className="mt-4 flex h-34 items-end gap-3 border-b border-sf-line/60 px-2 pb-2">
+                  {["h-12", "h-22", "h-16", "h-28", "h-18", "h-24", "h-14"].map((h, idx) => (
+                    <div key={idx} className={`${h} flex-1 rounded-t-md bg-sf-hover/80`} />
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4">
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-32 rounded-md bg-sf-chip" />
+                  <div className="h-4 w-14 rounded-full bg-sf-hover" />
+                </div>
+                <div className="mt-4 grid grid-cols-2 gap-2.5">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg border border-sf-line/60 bg-sf-inset/50 p-3"
+                    >
+                      <div className="h-2.5 w-14 rounded-full bg-sf-hover" />
+                      <div className="mt-2 h-4 w-12 rounded-md bg-sf-chip" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Projects strip + bottom operational split */}
+            <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+              <div className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4">
+                <div className="h-3.5 w-36 rounded-md bg-sf-chip" />
+                <div className="mt-4 space-y-3">
+                  {[0, 1, 2].map((idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-3">
+                      <div className="h-3 w-48 max-w-full rounded-full bg-sf-hover" />
+                      <div className="h-4 w-14 rounded-full bg-sf-hover/80" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4">
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-32 rounded-md bg-sf-chip" />
+                  <div className="h-4 w-16 rounded-full bg-sf-hover" />
+                </div>
+                <div className="mt-3.5 space-y-2.5">
+                  <div className="h-10 w-full rounded-lg bg-sf-inset/60" />
+                  <div className="h-10 w-full rounded-lg bg-sf-inset/60" />
+                </div>
+              </div>
+            </div>
           </div>
-          <div className="mt-auto h-16 w-full rounded-xl border border-sf-line bg-sf-hover/35" />
         </div>
       </div>
     </div>

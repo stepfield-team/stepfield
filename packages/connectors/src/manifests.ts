@@ -351,8 +351,8 @@ export const CONNECT_MANIFESTS: readonly ConnectManifest[] = [
     status: "live",
     primaryAuth: "api_key_pair",
     oauthSupported: false,
-    supportsDeployProfile: false,
-    note: "Redis throughput, evictions, and memory headroom.",
+    supportsDeployProfile: true,
+    note: "Redis throughput, evictions, memory headroom, and one-click Redis provisioning.",
     tokenForm: {
       title: "Use Upstash Developer API key",
       description: "Upstash uses HTTP Basic Auth with your account email and Developer API key.",
@@ -362,9 +362,10 @@ export const CONNECT_MANIFESTS: readonly ConnectManifest[] = [
       guideTitle: "How to generate an Upstash API key",
       portalLabel: "Upstash Developer API",
       portalUrl: "https://console.upstash.com/account/api",
-      steps: ["Create a Read Only Developer API key and provide your account email below."],
+      steps: ["Create a Read Only key for Monitor or a Full Management key for Deploy, and provide your account email below."],
       permissionsByProfile: {
         monitor: ["Developer API: Read Only"],
+        deploy: ["Developer API: Read & Write (create Redis databases)"],
       },
       supportsEmail: true,
       dataUsageSummary: DEFAULT_DATA_USAGE,

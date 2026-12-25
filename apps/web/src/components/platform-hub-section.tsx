@@ -58,7 +58,7 @@ const ALL_ITEMS: HubItem[] = [
     tag: "Topology",
     title: "Live infra board",
     description:
-      "Every connected host, database, queue, and volume rendered on one dotted topology canvas.",
+      "Map and one-click deploy every host, database, and DNS record in your own accounts.",
     palette: "titanium",
     pillPrefix: "Connected to",
     pillSubject: "acme-prod topology",
@@ -125,10 +125,10 @@ const ALL_ITEMS: HubItem[] = [
   {
     id: "spend",
     num: "06",
-    tag: "Cloud spend",
-    title: "Spend & scaling intel",
+    tag: "Analytics",
+    title: "Unified & project analytics",
     description:
-      "Track cloud run-rate across Vercel, Render, Supabase, and Upstash alongside live traffic surges.",
+      "Combined across all projects or per app—deploys, traffic, errors, uptime, and spend.",
     palette: "copper-alloy",
     pillPrefix: "Metering across",
     pillSubject: "4 connected clouds",

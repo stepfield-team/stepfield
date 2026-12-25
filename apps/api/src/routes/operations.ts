@@ -16,7 +16,7 @@ import {
   services,
   spendSnapshots,
 } from "@stepfield/db/schema";
-import { and, count, desc, eq, gte, ne } from "@stepfield/db/operators";
+import { and, count, desc, eq, gte, isNotNull, ne, or } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
@@ -49,16 +49,29 @@ export function createOperationsRouter(api: ApiServices) {
           eq(approvalRequests.status, "pending"),
         )
       : and(eq(approvalRequests.organizationId, orgId), eq(approvalRequests.status, "pending"));
+    const depScopedClause = and(
+      ne(deployments.origin, "legacy_unscoped"),
+      or(isNotNull(deployments.projectId), eq(deployments.origin, "stepfield")),
+    );
     const dep24hWhere = projectId
       ? and(
           eq(deployments.organizationId, orgId),
           eq(deployments.projectId, projectId),
+          depScopedClause,
           gte(deployments.startedAt, since24h),
         )
-      : and(eq(deployments.organizationId, orgId), gte(deployments.startedAt, since24h));
+      : and(
+          eq(deployments.organizationId, orgId),
+          depScopedClause,
+          gte(deployments.startedAt, since24h),
+        );
     const depListWhere = projectId
-      ? and(eq(deployments.organizationId, orgId), eq(deployments.projectId, projectId))
-      : eq(deployments.organizationId, orgId);
+      ? and(
+          eq(deployments.organizationId, orgId),
+          eq(deployments.projectId, projectId),
+          depScopedClause,
+        )
+      : and(eq(deployments.organizationId, orgId), depScopedClause);
 
     const [
       projectCount,
@@ -312,18 +325,23 @@ export function createOperationsRouter(api: ApiServices) {
   router.get("/deployments", requireOrgAuth(api, { deployment: ["read"] }), async (c) => {
     const actor = c.get("actor");
     const projectId = c.req.query("projectId")?.trim() || null;
+    const originFilter = c.req.query("origin")?.trim() || null;
     const limit = Math.min(Number(c.req.query("limit") ?? 50), 200);
+
+    const conditions = [
+      eq(deployments.organizationId, actor.organizationId),
+      ne(deployments.origin, "legacy_unscoped"),
+      or(isNotNull(deployments.projectId), eq(deployments.origin, "stepfield")),
+    ];
+    if (projectId) conditions.push(eq(deployments.projectId, projectId));
+    if (originFilter === "stepfield" || originFilter === "github_repo") {
+      conditions.push(eq(deployments.origin, originFilter));
+    }
+
     const rows = await api.db
       .select()
       .from(deployments)
-      .where(
-        projectId
-          ? and(
-              eq(deployments.organizationId, actor.organizationId),
-              eq(deployments.projectId, projectId),
-            )
-          : eq(deployments.organizationId, actor.organizationId),
-      )
+      .where(and(...conditions))
       .orderBy(desc(deployments.startedAt))
       .limit(Number.isFinite(limit) && limit > 0 ? limit : 50);
 
@@ -424,10 +442,18 @@ export function createOperationsRouter(api: ApiServices) {
 
   router.get("/spend", requireOrgAuth(api, { spend: ["read"] }), async (c) => {
     const actor = c.get("actor");
+    const projectId = c.req.query("projectId")?.trim() || null;
     const rows = await api.db
       .select()
       .from(spendSnapshots)
-      .where(eq(spendSnapshots.organizationId, actor.organizationId))
+      .where(
+        projectId
+          ? and(
+              eq(spendSnapshots.organizationId, actor.organizationId),
+              eq(spendSnapshots.projectId, projectId),
+            )
+          : eq(spendSnapshots.organizationId, actor.organizationId),
+      )
       .orderBy(desc(spendSnapshots.periodStart))
       .limit(120);
 

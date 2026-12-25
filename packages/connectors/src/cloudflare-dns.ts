@@ -21,6 +21,14 @@ export function createCloudflareDnsConnector(
   return {
     provider: "cloudflare_dns",
     fetchImpl,
+    capabilities: {
+      canProvision: true,
+      canDeploy: true,
+      canSyncEnv: false,
+      canRollback: false,
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const res = await fetchImpl(`${CF_API}/zones?per_page=5`, {
@@ -124,10 +132,139 @@ export function createCloudflareDnsConnector(
       };
     },
 
-    async execute(): Promise<ConnectorExecuteResult> {
+    async provision(creds, input) {
+      const dns = input.dnsRecord;
+      if (!dns?.name || !dns?.content) {
+        return {
+          ok: false,
+          message: "Cloudflare DNS requires a record name (hostname) and target content.",
+        };
+      }
+
+      let zoneId = dns.zoneId?.trim();
+      if (!zoneId) {
+        const zonesRes = await fetchImpl(`${CF_API}/zones?per_page=50`, {
+          headers: { Authorization: `Bearer ${creds.token}` },
+        });
+        if (!zonesRes.ok) {
+          return {
+            ok: false,
+            message: `Cloudflare zone lookup failed (${zonesRes.status}).`,
+          };
+        }
+        const zData = (await zonesRes.json()) as {
+          result?: Array<{ id: string; name: string }>;
+        };
+        const host = dns.name.toLowerCase();
+        const matchedZone = (zData.result ?? []).find(
+          (z) => host === z.name.toLowerCase() || host.endsWith(`.${z.name.toLowerCase()}`),
+        );
+        zoneId = matchedZone?.id;
+      }
+
+      if (!zoneId) {
+        return {
+          ok: false,
+          message: `No Cloudflare DNS zone matched "${dns.name}". Confirm the domain exists in your Cloudflare account.`,
+        };
+      }
+
+      const cleanContent = dns.content.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+      // Check if an identical record name + type already exists to upsert cleanly
+      const listRes = await fetchImpl(
+        `${CF_API}/zones/${encodeURIComponent(zoneId)}/dns_records?type=${encodeURIComponent(dns.type)}&name=${encodeURIComponent(dns.name)}`,
+        { headers: { Authorization: `Bearer ${creds.token}` } },
+      );
+      let existingRecordId: string | null = null;
+      if (listRes.ok) {
+        const existingData = (await listRes.json()) as {
+          result?: Array<{ id: string }>;
+        };
+        existingRecordId = existingData.result?.[0]?.id ?? null;
+      }
+
+      const targetUrl = existingRecordId
+        ? `${CF_API}/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(existingRecordId)}`
+        : `${CF_API}/zones/${encodeURIComponent(zoneId)}/dns_records`;
+      const method = existingRecordId ? "PATCH" : "POST";
+
+      const writeRes = await fetchImpl(targetUrl, {
+        method,
+        headers: {
+          Authorization: `Bearer ${creds.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          type: dns.type,
+          name: dns.name,
+          content: cleanContent,
+          proxied: dns.type === "TXT" ? false : Boolean(dns.proxied ?? true),
+          ttl: 1,
+        }),
+      });
+      if (!writeRes.ok) {
+        const text = await writeRes.text().catch(() => "");
+        return {
+          ok: false,
+          message: `Cloudflare DNS write failed (${writeRes.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      const written = (await writeRes.json()) as {
+        success?: boolean;
+        result?: { id: string; name: string; content: string; type: string };
+      };
+      if (!written.success || !written.result?.id) {
+        return {
+          ok: false,
+          message: "Cloudflare DNS API rejected the record patch.",
+        };
+      }
+
+      const publicUrl = `https://${written.result.name}`;
+      return {
+        ok: true,
+        externalId: `${zoneId}:${written.result.id}`,
+        name: written.result.name,
+        url: publicUrl,
+        region: "global-dns",
+        outputs: {
+          CUSTOM_DOMAIN_URL: publicUrl,
+          PUBLIC_URL: publicUrl,
+        },
+        metadata: {
+          scope: "dns_only",
+          zoneId,
+          recordId: written.result.id,
+          recordType: written.result.type,
+          content: written.result.content,
+        },
+      };
+    },
+
+    async execute(creds, action, payload): Promise<ConnectorExecuteResult> {
+      if (action === "dns:upsert" && this.provision) {
+        const res = await this.provision(creds, {
+          name: String(payload.name ?? "dns"),
+          kind: "dns",
+          dnsRecord: {
+            zoneId: typeof payload.zoneId === "string" ? payload.zoneId : undefined,
+            type: (payload.type === "A" || payload.type === "TXT" ? payload.type : "CNAME"),
+            name: String(payload.name ?? ""),
+            content: String(payload.content ?? ""),
+            proxied: payload.proxied !== false,
+          },
+        });
+        return {
+          ok: res.ok,
+          summary: res.ok
+            ? `Upserted Cloudflare DNS record ${res.name}.`
+            : (res.message ?? "Cloudflare DNS write failed."),
+          externalActionId: res.externalId,
+        };
+      }
       return {
         ok: false,
-        summary: "Automatic DNS mutations are disabled; apply approved DNS patches manually or enable DNS write connector.",
+        summary: `Unsupported Cloudflare DNS action "${action}". Scope is strictly DNS records only.`,
       };
     },
 

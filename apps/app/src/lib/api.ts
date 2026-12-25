@@ -1,26 +1,37 @@
 import type {
   AgentPolicy,
+  AnalyticsRange,
+  AnalyticsSummary,
   ApprovalRequest,
   AuditEvent,
   BillingSummary,
+  BlueprintPresetInput,
   ConnectionSummary,
   ConnectionUpsertResult,
   CreateApprovalRequestInput,
   CreateConnectionInput,
+  CreateDraftServiceInput,
   CreateProjectInput,
+  CreateServiceEdgeInput,
   DecideApprovalInput,
   Deployment,
+  DeployPlanResponse,
   GitHubInstallOption,
   Incident,
   LogEntry,
   OAuthAttempt,
   OverviewSummary,
   Project,
+  ProjectBoardResponse,
+  SaveBoardLayoutInput,
   Service,
+  ServiceEnvVarItem,
   SpendSnapshot,
+  StackDeployRun,
   TopologyResponse,
   UpdateAgentPolicyInput,
   UpdateProjectInput,
+  UpsertServiceEnvVarInput,
 } from "@stepfield/contracts";
 import type { ProviderCatalogEntry } from "@stepfield/connectors/catalog";
 import type { GitHubRepoSummary, GitHubStackDetection } from "@stepfield/connectors/github";
@@ -229,9 +240,16 @@ export const api = {
 
   getTopology: (orgId?: string, projectId?: string | null) =>
     apiRequest<TopologyResponse>(withProject("/api/v1/topology", projectId), {}, orgId),
-  listDeployments: (orgId?: string, projectId?: string | null) =>
+  listDeployments: (
+    orgId?: string,
+    projectId?: string | null,
+    origin?: "all" | "stepfield" | "github_repo",
+  ) =>
     apiRequest<{ items: Deployment[] }>(
-      withProject("/api/v1/deployments", projectId, { limit: 100 }),
+      withProject("/api/v1/deployments", projectId, {
+        limit: 100,
+        ...(origin && origin !== "all" ? { origin } : {}),
+      }),
       {},
       orgId,
     ),
@@ -253,8 +271,138 @@ export const api = {
       {},
       orgId,
     ),
-  listSpend: (orgId?: string) =>
-    apiRequest<{ items: SpendSnapshot[] }>("/api/v1/spend", {}, orgId),
+  listSpend: (orgId?: string, projectId?: string | null) =>
+    apiRequest<{ items: SpendSnapshot[] }>(withProject("/api/v1/spend", projectId), {}, orgId),
+
+  // Analytics (All Projects Combined & Project-Wise)
+  getAnalyticsSummary: (
+    range: AnalyticsRange = "7d",
+    projectId?: string | null,
+    orgId?: string,
+  ) =>
+    apiRequest<AnalyticsSummary>(
+      withProject("/api/v1/analytics/summary", projectId, { range }),
+      {},
+      orgId,
+    ),
+  refreshAnalytics: (
+    range: AnalyticsRange = "7d",
+    projectId?: string | null,
+    orgId?: string,
+  ) =>
+    apiRequest<{ sync: { ok: boolean; snapshotsUpserted: number; spendUpserted: number; skipped?: boolean }; summary: AnalyticsSummary }>(
+      withProject("/api/v1/analytics/refresh", projectId, { range }),
+      { method: "POST" },
+      orgId,
+    ),
+
+  // Project Infra Board & One-Click Stack Deploy
+  getProjectBoard: (projectIdOrSlug: string, orgId?: string) =>
+    apiRequest<ProjectBoardResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectIdOrSlug)}/board`,
+      {},
+      orgId,
+    ),
+  saveBoardLayout: (projectId: string, input: SaveBoardLayoutInput, orgId?: string) =>
+    apiRequest<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/layout`,
+      { method: "PATCH", body: JSON.stringify(input) },
+      orgId,
+    ),
+  addDraftBoardService: (
+    projectId: string,
+    input: CreateDraftServiceInput,
+    orgId?: string,
+  ) =>
+    apiRequest<{
+      service: Service;
+      deployResult: { ok: boolean; runId: string; summary: string } | null;
+    }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services`,
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  applyBoardBlueprint: (
+    projectId: string,
+    input: BlueprintPresetInput,
+    orgId?: string,
+  ) =>
+    apiRequest<{ ok: boolean; createdIds: Record<string, string> }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/blueprint`,
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  removeBoardService: (projectId: string, serviceId: string, orgId?: string) =>
+    apiRequest<{ ok: boolean; deleted: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services/${encodeURIComponent(serviceId)}`,
+      { method: "DELETE" },
+      orgId,
+    ),
+  createBoardEdge: (projectId: string, input: CreateServiceEdgeInput, orgId?: string) =>
+    apiRequest<{ ok: boolean; id: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/edges`,
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  deleteBoardEdge: (projectId: string, edgeId: string, orgId?: string) =>
+    apiRequest<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/edges/${encodeURIComponent(edgeId)}`,
+      { method: "DELETE" },
+      orgId,
+    ),
+  listLinkableResources: (projectId: string, orgId?: string) =>
+    apiRequest<{ items: Service[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/linkable-resources`,
+      {},
+      orgId,
+    ),
+  listServiceEnvVars: (projectId: string, serviceId: string, orgId?: string) =>
+    apiRequest<{ items: ServiceEnvVarItem[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env`,
+      {},
+      orgId,
+    ),
+  upsertServiceEnvVar: (
+    projectId: string,
+    serviceId: string,
+    input: UpsertServiceEnvVarInput,
+    orgId?: string,
+  ) =>
+    apiRequest<{ ok: boolean; key: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env`,
+      { method: "PUT", body: JSON.stringify(input) },
+      orgId,
+    ),
+  deleteServiceEnvVar: (projectId: string, serviceId: string, key: string, orgId?: string) =>
+    apiRequest<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/env/${encodeURIComponent(key)}`,
+      { method: "DELETE" },
+      orgId,
+    ),
+  getDeployPlan: (projectId: string, serviceId?: string, orgId?: string) =>
+    apiRequest<DeployPlanResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/deploy-plan${serviceId ? `?serviceId=${encodeURIComponent(serviceId)}` : ""}`,
+      {},
+      orgId,
+    ),
+  deployProjectStack: (projectId: string, serviceIds?: string[], orgId?: string) =>
+    apiRequest<{ ok: boolean; runId: string; summary: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/deploy-stack`,
+      { method: "POST", body: JSON.stringify(serviceIds ? { serviceIds } : {}) },
+      orgId,
+    ),
+  deploySingleService: (projectId: string, serviceId: string, orgId?: string) =>
+    apiRequest<{ ok: boolean; runId: string; summary: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/deploy`,
+      { method: "POST" },
+      orgId,
+    ),
+  listDeployRuns: (projectId: string, orgId?: string) =>
+    apiRequest<{ items: StackDeployRun[] }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/deploy-runs`,
+      {},
+      orgId,
+    ),
 
   listPolicies: (orgId?: string) =>
     apiRequest<{ items: AgentPolicy[] }>("/api/v1/policies", {}, orgId),

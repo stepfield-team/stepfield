@@ -59,7 +59,10 @@ function RootComponent() {
           }}
         />
       </head>
-      <body className="bg-background text-foreground antialiased">
+      <body
+        suppressHydrationWarning
+        className="bg-background text-foreground antialiased"
+      >
         <QueryClientProvider client={queryClient}>
           {isAuthSplit ? (
             <AuthSplitForm initialMode={pathname === "/sign-up" ? "signup" : "signin"} />

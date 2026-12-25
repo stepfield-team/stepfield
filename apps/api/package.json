@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "start": "node --env-file-if-exists=../../.env.local dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/email.test.ts ../../packages/auth/src/auth.test.ts ../../packages/crypto/src/crypto.test.ts ../../packages/connectors/src/connectors.test.ts"
+    "test": "tsx --test src/email.test.ts src/jobs/stack-deployer.test.ts ../../packages/auth/src/auth.test.ts ../../packages/crypto/src/crypto.test.ts ../../packages/connectors/src/connectors.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.13",

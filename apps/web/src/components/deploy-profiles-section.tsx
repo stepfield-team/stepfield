@@ -50,29 +50,29 @@ const CAPABILITY_ROWS: CapabilityRow[] = [
 const STACK_STEPS = [
   {
     step: "1",
-    layer: "Database",
-    detail: "Provisions Postgres or MongoDB and captures the connection string server-side.",
-    marks: ["neon", "supabase"] as const,
-    extra: "MongoDB Atlas",
+    layer: "Data & cache",
+    detail: "Provisions Postgres and Redis in your accounts and captures URLs server-side.",
+    marks: ["neon", "supabase", "upstash"] as const,
+    extra: null,
   },
   {
     step: "2",
     layer: "Backend",
     detail: "Creates the API service from your GitHub repo with DATABASE_URL injected.",
-    marks: ["render", "railway", "fly"] as const,
+    marks: ["render", "railway"] as const,
     extra: null,
   },
   {
     step: "3",
     layer: "Frontend",
     detail: "Builds the web app with the live backend endpoint wired into env config.",
-    marks: ["vercel", "netlify"] as const,
+    marks: ["vercel"] as const,
     extra: null,
   },
   {
     step: "4",
-    layer: "DNS & health",
-    detail: "Optionally sets routing records and maps every service onto the live board.",
+    layer: "DNS & analytics",
+    detail: "Sets Cloudflare DNS-only records and wires the stack to live analytics.",
     marks: ["cloudflare", "github"] as const,
     extra: null,
   },
@@ -232,13 +232,13 @@ export function DeployProfilesSection() {
                   <h3 className="text-[15px] font-medium text-foreground">
                     One-click full-stack deploy order
                   </h3>
-                  <span className="shrink-0 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-xs text-muted-foreground">
-                    Planned
+                  <span className="shrink-0 rounded-full border border-status-ok/30 bg-status-ok/12 px-2.5 py-0.5 text-xs font-medium text-status-ok">
+                    Your accounts
                   </span>
                 </div>
                 <p className="mt-2.5 text-sm/relaxed text-muted-foreground">
                   Connect GitHub, pick your target providers, and Stepfield provisions
-                  services in dependency order—wiring real URLs and secrets server-side.
+                  services in dependency order inside your own accounts.
                 </p>
 
                 <ol className="mt-6 divide-y divide-white/7 border-t border-b border-white/7">

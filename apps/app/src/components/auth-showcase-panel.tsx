@@ -1,4 +1,4 @@
-import { Bell, Bot, Check } from "lucide-react";
+import { Activity, Check, Layers } from "lucide-react";
 import { useEffect, useState } from "react";
 import { OrganicMist, type MistPalette } from "./organic-mist";
 
@@ -11,42 +11,42 @@ interface StageStep {
   caption: string;
   railProgress: number;
   palette: MistPalette;
-  icon: typeof Bell;
+  icon: typeof Activity;
 }
 
 const STAGES: StageStep[] = [
   {
-    id: "detect",
-    tab: "Sentinel detects",
-    title: "18 webhook 502s traced to PR #418",
-    subtitle: "Pooler saturated 3m post-deploy · alert dispatched",
-    badge: "Sentinel",
+    id: "deploy",
+    tab: "Deploy stack",
+    title: "Full stack live in your own accounts",
+    subtitle: "Neon PG, Upstash Redis, Render API & Vercel wired server-side",
+    badge: "Your cloud",
     caption:
-      "Your always-on agent watches every log stream and surfaces regressions with root cause.",
+      "Provision databases, caches, APIs, frontends, and DNS in one click inside your own cloud accounts—zero lock-in.",
     railProgress: 0.35,
     palette: "titanium",
-    icon: Bell,
+    icon: Layers,
   },
   {
-    id: "diagnose",
-    tab: "Agent diagnoses",
-    title: "Claude Code drafted rollback via MCP",
-    subtitle: "Verified pool_max 40 → 64 diff on live topology",
-    badge: "Running",
+    id: "insights",
+    tab: "AI insights",
+    title: "AI spotted p95 latency & 502 spike after dpl_418",
+    subtitle: "Correlated Sentry errors, Better Stack uptime & spend across projects",
+    badge: "AI Insights",
     caption:
-      "Coding agents inspect live production over Stepfield MCP without holding raw cloud admin keys.",
+      "Built-in AI analyzes your combined and project-wise analytics to surface regressions, uptime drops, and spend drift.",
     railProgress: 0.65,
     palette: "cobalt-steel",
-    icon: Bot,
+    icon: Activity,
   },
   {
     id: "approve",
-    tab: "Human approves",
-    title: "Rollback promoted · 0% 502s verified",
-    subtitle: "Signed off by engineering · audit stream #8841",
-    badge: "Closed",
+    tab: "MCP sign-off",
+    title: "Claude Code proposed rollback · approved",
+    subtitle: "Scoped Remote MCP dry-run verified · audit stream #8841",
+    badge: "Approved",
     caption:
-      "Every production mutation closes on live telemetry proof and a named human approval.",
+      "Connect Claude Code, Codex, or Cursor over Remote MCP—every AI-proposed write waits for named human approval.",
     railProgress: 0.9,
     palette: "steel-teal",
     icon: Check,
@@ -54,10 +54,10 @@ const STAGES: StageStep[] = [
 ];
 
 const RAIL_POINTS = [
-  { label: "Watch logs", left: "10%", threshold: 0.1 },
-  { label: "Correlate", left: "35%", threshold: 0.35 },
-  { label: "Draft fix", left: "65%", threshold: 0.65 },
-  { label: "Sign-off", left: "90%", threshold: 0.9 },
+  { label: "Deploy stack", left: "10%", threshold: 0.1 },
+  { label: "Track metrics", left: "35%", threshold: 0.35 },
+  { label: "AI insights", left: "65%", threshold: 0.65 },
+  { label: "MCP sign-off", left: "90%", threshold: 0.9 },
 ];
 
 const AUTO_MS = 5200;

@@ -42,6 +42,14 @@ export function createVercelConnector(
   return {
     provider: "vercel",
     fetchImpl,
+    capabilities: {
+      canProvision: true,
+      canDeploy: true,
+      canSyncEnv: true,
+      canRollback: true,
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const headers = { Authorization: `Bearer ${creds.token}` };
@@ -369,6 +377,195 @@ export function createVercelConnector(
       return {
         ok: false,
         summary: `Unsupported Vercel execution action: ${action}`,
+      };
+    },
+
+    async syncEnvVars(creds, externalId, vars) {
+      const entries = Object.entries(vars);
+      if (entries.length === 0) return { ok: true, syncedCount: 0 };
+      const body = entries.map(([key, value]) => ({
+        key,
+        value,
+        type: "encrypted",
+        target: ["production", "preview"],
+      }));
+      const res = await fetchImpl(
+        `${VERCEL_API}${appendTeamId(`/v10/projects/${encodeURIComponent(externalId)}/env?upsert=true`, creds.teamId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          syncedCount: 0,
+          message: `Vercel env sync failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, syncedCount: entries.length };
+    },
+
+    async deploy(creds, input) {
+      if (input.envVars && Object.keys(input.envVars).length > 0 && this.syncEnvVars) {
+        const envRes = await this.syncEnvVars(creds, input.externalId, input.envVars);
+        if (!envRes.ok) {
+          return { ok: false, summary: envRes.message ?? "Vercel env sync failed." };
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        name: input.name.toLowerCase().replace(/[^a-z0-9-]/g, "-"),
+        project: input.externalId,
+        target: input.environment === "preview" ? undefined : "production",
+      };
+      if (input.repoFullName && input.repoFullName.includes("/")) {
+        const [org, repo] = input.repoFullName.split("/");
+        payload.gitSource = {
+          type: "github",
+          org,
+          repo,
+          ref: input.branch || "main",
+        };
+      }
+
+      const res = await fetchImpl(
+        `${VERCEL_API}${appendTeamId("/v13/deployments", creds.teamId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Vercel deploy trigger failed (${res.status}): ${text.slice(0, 200)}`,
+        };
+      }
+      const dep = (await res.json()) as {
+        id?: string;
+        uid?: string;
+        url?: string;
+        readyState?: string;
+        status?: string;
+      };
+      const depId = dep.id ?? dep.uid;
+      const liveUrl = dep.url ? `https://${dep.url}` : null;
+      return {
+        ok: true,
+        externalDeploymentId: depId,
+        status: mapVercelState(dep.readyState ?? dep.status ?? "BUILDING"),
+        url: liveUrl,
+        summary: `Triggered Vercel deployment ${depId ?? input.name}.`,
+        metadata: { url: liveUrl },
+      };
+    },
+
+    async provision(creds, input) {
+      const slugName = input.name
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 64);
+
+      const body: Record<string, unknown> = {
+        name: slugName || "stepfield-web",
+      };
+      if (input.framework) body.framework = input.framework;
+      if (input.rootDirectory) body.rootDirectory = input.rootDirectory;
+      if (input.buildCommand) body.buildCommand = input.buildCommand;
+      if (input.repoFullName && input.repoFullName.includes("/")) {
+        body.gitRepository = {
+          type: "github",
+          repo: input.repoFullName,
+        };
+      }
+
+      const res = await fetchImpl(
+        `${VERCEL_API}${appendTeamId("/v10/projects", creds.teamId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          message: `Vercel project creation failed (${res.status}): ${text.slice(0, 200)}`,
+        };
+      }
+      const created = (await res.json()) as {
+        id: string;
+        name: string;
+      };
+
+      if (input.envVars && Object.keys(input.envVars).length > 0 && this.syncEnvVars) {
+        const envSync = await this.syncEnvVars(creds, created.id, input.envVars);
+        if (!envSync.ok) {
+          return { ok: false, message: envSync.message };
+        }
+      }
+
+      let liveUrl = `https://${created.name}.vercel.app`;
+      let syncedDeployment: SyncedDeployment | undefined;
+      if (this.deploy) {
+        const depRes = await this.deploy(creds, {
+          externalId: created.id,
+          name: created.name,
+          repoFullName: input.repoFullName,
+          branch: input.branch,
+          environment: "production",
+        });
+        if (depRes.ok && depRes.externalDeploymentId) {
+          if (depRes.url) liveUrl = depRes.url;
+          syncedDeployment = {
+            externalDeploymentId: depRes.externalDeploymentId,
+            serviceExternalId: created.id,
+            commitSha: depRes.commitSha ?? null,
+            commitMessage: `Deployed ${created.name} from Stepfield`,
+            branch: input.branch ?? "main",
+            environment: "production",
+            status: depRes.status ?? "building",
+            url: liveUrl,
+            preview: false,
+            startedAt: new Date(),
+            finishedAt: null,
+            metadata: { projectName: created.name },
+          };
+        }
+      }
+
+      return {
+        ok: true,
+        externalId: created.id,
+        name: created.name,
+        url: liveUrl,
+        region: "global-edge",
+        outputs: {
+          PUBLIC_URL: liveUrl,
+          FRONTEND_URL: liveUrl,
+        },
+        deployment: syncedDeployment,
+        metadata: {
+          framework: input.framework ?? null,
+          repo: input.repoFullName ?? null,
+        },
       };
     },
 

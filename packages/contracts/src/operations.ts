@@ -93,10 +93,23 @@ export const ServiceSchema = z.object({
   url: z.string().nullable(),
   region: z.string().nullable(),
   status: ServiceStatusSchema,
+  provisionState: z.enum(["linked", "draft", "provisioning", "live", "failed"]).optional(),
+  managedByStepfield: z.boolean().optional(),
+  positionX: z.number().nullable().optional(),
+  positionY: z.number().nullable().optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
   metadata: z.record(z.string(), z.unknown()),
   lastSeenAt: z.string(),
 });
 export type Service = z.infer<typeof ServiceSchema>;
+
+export const DeploymentOriginSchema = z.enum([
+  "stepfield",
+  "github_repo",
+  "provider_sync",
+  "legacy_unscoped",
+]);
+export type DeploymentOrigin = z.infer<typeof DeploymentOriginSchema>;
 
 export const DeploymentStatusSchema = z.enum([
   "queued",
@@ -112,8 +125,10 @@ export const DeploymentSchema = z.object({
   organizationId: z.string(),
   projectId: z.string().nullable(),
   serviceId: z.string().nullable(),
+  stackDeployRunId: z.string().nullable().optional(),
   provider: ProviderIdSchema,
   externalDeploymentId: z.string(),
+  origin: DeploymentOriginSchema.optional(),
   commitSha: z.string().nullable(),
   commitMessage: z.string().nullable(),
   branch: z.string().nullable(),
@@ -121,6 +136,7 @@ export const DeploymentSchema = z.object({
   status: DeploymentStatusSchema,
   url: z.string().nullable(),
   preview: z.boolean(),
+  durationMs: z.number().int().nullable().optional(),
   startedAt: z.string(),
   finishedAt: z.string().nullable(),
   metadata: z.record(z.string(), z.unknown()),
@@ -157,6 +173,7 @@ export const UpdateIncidentSchema = z.object({
 export const SpendSnapshotSchema = z.object({
   id: z.string(),
   organizationId: z.string(),
+  projectId: z.string().nullable().optional(),
   providerConnectionId: z.string().nullable(),
   provider: ProviderIdSchema,
   periodStart: z.string(),
@@ -231,6 +248,10 @@ export const StreamEventSchema = z.object({
     "connection.synced",
     "connection.updated",
     "audit.recorded",
+    "stack.run.updated",
+    "stack.step.updated",
+    "topology.updated",
+    "analytics.synced",
   ]),
   organizationId: z.string(),
   timestamp: z.string(),

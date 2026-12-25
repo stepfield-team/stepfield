@@ -9,9 +9,10 @@ import {
   providerConnections,
   services,
 } from "@stepfield/db/schema";
-import { and, count, desc, eq, inArray, ne, or, sql } from "@stepfield/db/operators";
+import { and, count, desc, eq, inArray, isNull, ne, or, sql } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import { syncOrgProjectConnections } from "../jobs/processor";
 import { getOrgPlanContext } from "../lib/billing";
 import { requireOrgAuth } from "../middleware/auth";
 
@@ -302,8 +303,42 @@ export function createProjectsRouter(api: ApiServices) {
       );
     }
 
-    // Auto-link any previously synced services/deployments/incidents matching this repo
+    // Ensure the project's primary GitHub repo node exists on its Infra Board
     const repoLower = repoClean.toLowerCase();
+    const [existingRepoSvc] = await api.db
+      .select({ id: services.id })
+      .from(services)
+      .where(
+        and(
+          eq(services.organizationId, actor.organizationId),
+          eq(services.provider, "github"),
+          sql`lower(${services.externalId}) = ${repoLower}`,
+        ),
+      )
+      .limit(1);
+
+    if (!existingRepoSvc) {
+      await api.db.insert(services).values({
+        id: randomUUID(),
+        organizationId: actor.organizationId,
+        projectId: created.id,
+        providerConnectionId: activeGitHub.id,
+        provider: "github",
+        externalId: repoClean,
+        name: repoClean,
+        kind: "repo",
+        url: `https://github.com/${repoClean}`,
+        region: null,
+        status: "healthy",
+        provisionState: "live",
+        positionX: 80,
+        positionY: 220,
+        metadata: { repo: repoLower, repoFullName: repoClean, defaultBranch: branchClean },
+        lastSeenAt: new Date(),
+      });
+    }
+
+    // Auto-link any previously synced services/deployments/incidents matching this repo
     const matchingServices = await api.db
       .select({ id: services.id })
       .from(services)
@@ -330,7 +365,7 @@ export function createProjectsRouter(api: ApiServices) {
 
       const updatedDeps = await api.db
         .update(deployments)
-        .set({ projectId: created.id })
+        .set({ projectId: created.id, origin: "github_repo" })
         .where(
           and(
             eq(deployments.organizationId, actor.organizationId),
@@ -350,6 +385,9 @@ export function createProjectsRouter(api: ApiServices) {
           ),
         );
     }
+
+    // Trigger asynchronous targeted sync so this project's repo deployments populate immediately
+    void syncOrgProjectConnections(api, actor.organizationId);
 
     await recordAuditEvent(api.db, {
       organizationId: actor.organizationId,
@@ -474,6 +512,36 @@ export function createProjectsRouter(api: ApiServices) {
 
     return c.json({ ok: true, id: deleted.id });
   });
+
+  router.get(
+    "/:id/linkable-resources",
+    requireOrgAuth(api, { project: ["read"] }),
+    async (c) => {
+      const actor = c.get("actor");
+      const id = c.req.param("id");
+      const rows = await api.db
+        .select()
+        .from(services)
+        .where(
+          and(
+            eq(services.organizationId, actor.organizationId),
+            ne(services.provider, "github"),
+            or(isNull(services.projectId), ne(services.projectId, id)),
+            ne(services.provisionState, "draft"),
+          ),
+        )
+        .orderBy(desc(services.lastSeenAt));
+
+      return c.json({
+        items: rows.map((s) => ({
+          ...s,
+          lastSeenAt: s.lastSeenAt.toISOString(),
+          createdAt: s.createdAt.toISOString(),
+          updatedAt: s.updatedAt.toISOString(),
+        })),
+      });
+    },
+  );
 
   return router;
 }

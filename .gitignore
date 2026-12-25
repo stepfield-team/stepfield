@@ -2,6 +2,7 @@ node_modules
 .turbo
 .next
 .output
+.tanstack
 dist
 .env
 .env.local

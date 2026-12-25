@@ -425,6 +425,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     source.addEventListener("approval.decided", refresh);
     source.addEventListener("connection.synced", refresh);
     source.addEventListener("connection.updated", refresh);
+    source.addEventListener("stack.run.updated", refresh);
+    source.addEventListener("stack.step.updated", refresh);
+    source.addEventListener("topology.updated", refresh);
+    source.addEventListener("analytics.synced", refresh);
     source.onerror = () => setLiveStatus("offline");
 
     return () => source.close();

@@ -19,15 +19,15 @@ const FAQS = [
   },
   {
     q: "Can Stepfield deploy a full stack across multiple providers in one click?",
-    a: "Yes — that orchestration workflow is planned on top of the Deploy profile. Pick your GitHub repo and target stack (for example Neon or MongoDB Atlas for data, Render or Railway for your API, Vercel or Netlify for your frontend, and optional Cloudflare DNS). Stepfield creates resources in dependency order and injects connection URLs server-side without returning secrets to the browser.",
+    a: "Yes. With Deploy scopes enabled, Stepfield provisions databases, caches, APIs, frontends, and Cloudflare DNS in dependency order inside your own accounts—wiring connection URLs server-side with zero hosting lock-in.",
   },
   {
     q: "How is the audit log protected against tampering?",
     a: "Every recorded event lands in a dedicated PostgreSQL audit.audit_events table guarded by BEFORE UPDATE, DELETE, and TRUNCATE triggers at the database layer. Events track actor type (user, agent, api_key, system), action, resource, organization, and request ID, and can only be read by authorized org members.",
   },
   {
-    q: "How is the Live Infra Board different from a single-cloud canvas?",
-    a: "Unlike single-host canvases that only map services inside one PaaS, Stepfield renders your entire multi-provider stack—Vercel frontend, Railway API, Upstash Redis, Supabase Postgres, and Inngest workers—on one live topology board.",
+    q: "How do workspace analytics and deployment tracking work?",
+    a: "Your main dashboard combines deployments, traffic, errors, uptime, email delivery, and spend across all projects, while each project isolates its own stack. Deployments track strictly your project GitHub repos and Stepfield deploys.",
   },
   {
     q: "How does Stepfield pricing work?",

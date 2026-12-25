@@ -2,72 +2,206 @@ function Bar({ className }: { className: string }) {
   return <div className={`animate-pulse rounded-md bg-sf-chip ${className}`} aria-hidden="true" />;
 }
 
-/** Skeleton matching the centered Overview workspace layout. */
+/** Skeleton matching the All-Projects Combined Overview & Analytics layout. */
 export function OverviewSkeleton() {
   return (
-    <div
-      role="status"
-      aria-label="Loading overview"
-      className="mx-auto flex w-full max-w-220 flex-1 flex-col justify-center py-6 sm:py-10"
-    >
-      <div className="flex flex-col items-center">
-        <Bar className="h-7 w-72 max-w-full rounded-lg" />
-
-        <div className="mt-6 w-full overflow-hidden rounded-2xl border border-sf-line bg-sf-panel">
-          <div className="px-5 pt-5 pb-3">
-            <Bar className="h-5 w-64 max-w-full" />
+    <div role="status" aria-label="Loading workspace overview" className="space-y-6">
+      {/* Operational Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
+        <div className="space-y-2">
+          <div className="flex items-center gap-2.5">
+            <Bar className="h-6 w-48 rounded-lg" />
+            <Bar className="h-5 w-32 rounded-full" />
           </div>
-          <div className="flex items-center justify-between gap-2 px-4 pb-3">
-            <div className="flex items-center gap-2">
-              <Bar className="size-8 rounded-lg" />
-              <Bar className="h-8 w-36 rounded-lg" />
-              <Bar className="hidden h-7 w-24 rounded-lg sm:block" />
-            </div>
-            <Bar className="size-8 rounded-lg" />
-          </div>
-          <div className="flex items-center justify-between gap-4 border-t border-sf-line bg-sf-inset px-5 py-2.5">
-            <div className="flex items-center gap-4">
-              <Bar className="h-3 w-20" />
-              <Bar className="h-3 w-24" />
-              <Bar className="h-3 w-20" />
-            </div>
-            <Bar className="h-3 w-14" />
-          </div>
+          <Bar className="h-3.5 w-76 max-w-full" />
         </div>
-
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-          <Bar className="h-8 w-30 rounded-lg" />
-          <Bar className="h-8 w-40 rounded-lg" />
-          <Bar className="h-8 w-34 rounded-lg" />
+        <div className="flex flex-wrap items-center gap-2">
+          <Bar className="h-8 w-28 rounded-lg" />
+          <Bar className="h-8 w-22 rounded-lg" />
+          <Bar className="h-8 w-28 rounded-lg" />
         </div>
       </div>
 
-      <div className="mt-12">
-        <div className="mb-3 flex items-center justify-between">
-          <Bar className="h-3.5 w-28" />
-          <Bar className="h-3 w-16" />
+      {/* 5-Column Combined KPI Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div
+            key={i}
+            className="flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <Bar className="h-3 w-22" />
+              <Bar className="size-7 rounded-lg" />
+            </div>
+            <Bar className="mt-3 h-7 w-18 rounded-md" />
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <Bar className="h-3 w-28" />
+              <Bar className="h-3 w-10" />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* 2-Column Combined Analytics Charts */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-sf-line bg-sf-panel p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="space-y-1.5">
+              <Bar className="h-4 w-44" />
+              <Bar className="h-3 w-36" />
+            </div>
+            <Bar className="h-5 w-20 rounded-full" />
+          </div>
+          <div className="mt-5 flex h-44 items-end gap-3 border-b border-sf-line px-2 pb-2">
+            {["h-16", "h-28", "h-20", "h-34", "h-24", "h-32", "h-18"].map((h, idx) => (
+              <Bar key={idx} className={`${h} flex-1 rounded-t-md`} />
+            ))}
+          </div>
+          <div className="mt-3 flex items-center gap-4">
+            <Bar className="h-3 w-20" />
+            <Bar className="h-3 w-24" />
+            <Bar className="h-3 w-18" />
+          </div>
         </div>
-        <div className="grid gap-3 md:grid-cols-3">
+
+        <div className="rounded-xl border border-sf-line bg-sf-panel p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="space-y-1.5">
+              <Bar className="h-4 w-40" />
+              <Bar className="h-3 w-48 max-w-full" />
+            </div>
+            <Bar className="h-5 w-16 rounded-full" />
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="rounded-lg border border-sf-line bg-sf-inset/50 p-3"
+              >
+                <div className="flex items-center justify-between">
+                  <Bar className="h-3 w-16" />
+                  <Bar className="size-4 rounded" />
+                </div>
+                <Bar className="mt-2.5 h-5 w-14" />
+                <Bar className="mt-2 h-2.5 w-24" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Projects Portfolio Grid */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="space-y-1.5">
+            <Bar className="h-4 w-28" />
+            <Bar className="h-3 w-72 max-w-full" />
+          </div>
+          <Bar className="h-3.5 w-24" />
+        </div>
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((i) => (
             <div
               key={i}
-              className="flex flex-col justify-between rounded-2xl border border-sf-line bg-sf-panel p-5"
+              className="flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4"
             >
               <div>
-                <div className="flex items-center justify-between">
-                  <Bar className="size-8 rounded-lg" />
-                  <Bar className="h-4 w-12 rounded-full" />
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-1.5">
+                    <Bar className="h-4 w-32" />
+                    <Bar className="h-3 w-40" />
+                  </div>
+                  <Bar className="h-5 w-16 rounded-full" />
                 </div>
-                <Bar className="mt-4 h-4 w-32" />
-                <Bar className="mt-2.5 h-3 w-full" />
-                <Bar className="mt-1.5 h-3 w-4/5" />
+                <div className="mt-3 flex items-center gap-1.5">
+                  <Bar className="size-6 rounded-md" />
+                  <Bar className="size-6 rounded-md" />
+                  <Bar className="size-6 rounded-md" />
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-sf-line bg-sf-inset/50 p-2.5">
+                  <div className="space-y-1.5">
+                    <Bar className="h-2.5 w-12" />
+                    <Bar className="h-3.5 w-8" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Bar className="h-2.5 w-12" />
+                    <Bar className="h-3.5 w-8" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Bar className="h-2.5 w-12" />
+                    <Bar className="h-3.5 w-10" />
+                  </div>
+                </div>
               </div>
-              <div className="mt-6 flex items-center justify-between">
-                <Bar className="h-3 w-24" />
-                <Bar className="size-3.5 rounded-full" />
+              <div className="mt-3 flex items-center justify-between border-t border-sf-line pt-3">
+                <Bar className="h-5 w-20 rounded-full" />
+                <div className="flex items-center gap-1.5">
+                  <Bar className="h-7 w-16 rounded-md" />
+                  <Bar className="h-7 w-20 rounded-md" />
+                </div>
               </div>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* Bottom Operational Split: Recent Deployments + AI Insights / Remote MCP */}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
+          <div className="flex items-center justify-between border-b border-sf-line px-4 py-3">
+            <div className="space-y-1.5">
+              <Bar className="h-3.5 w-40" />
+              <Bar className="h-3 w-56 max-w-full" />
+            </div>
+            <Bar className="h-3 w-16" />
+          </div>
+          <div className="divide-y divide-sf-line">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="space-y-1.5">
+                  <Bar className="h-3.5 w-48 max-w-full" />
+                  <Bar className="h-2.5 w-36" />
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <Bar className="h-5 w-14 rounded-full" />
+                  <Bar className="h-3 w-12" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-4">
+          <div className="rounded-xl border border-sf-line bg-sf-panel p-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <Bar className="size-8 rounded-lg" />
+                <div className="space-y-1.5">
+                  <Bar className="h-3.5 w-36" />
+                  <Bar className="h-2.5 w-28" />
+                </div>
+              </div>
+              <Bar className="h-5 w-16 rounded-full" />
+            </div>
+            <div className="mt-4 space-y-2.5">
+              <Bar className="h-11 w-full rounded-lg" />
+              <Bar className="h-11 w-full rounded-lg" />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-sf-line bg-sf-panel p-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <Bar className="size-8 rounded-lg" />
+                <div className="space-y-1.5">
+                  <Bar className="h-3.5 w-40" />
+                  <Bar className="h-2.5 w-32" />
+                </div>
+              </div>
+              <Bar className="h-5 w-14 rounded-full" />
+            </div>
+            <Bar className="mt-3.5 h-9 w-full rounded-lg" />
+          </div>
         </div>
       </div>
     </div>

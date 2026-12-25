@@ -16,6 +16,15 @@ export interface ConnectorCredentials {
   oauthScope?: string;
 }
 
+export interface ConnectorCapabilities {
+  canProvision: boolean;
+  canDeploy: boolean;
+  canSyncEnv: boolean;
+  canRollback: boolean;
+  canFetchAnalytics: boolean;
+  canFetchSpend: boolean;
+}
+
 export interface ConnectorVerifyResult {
   ok: boolean;
   externalAccountId?: string;
@@ -81,9 +90,82 @@ export interface ConnectorExecuteResult {
   metadata?: Record<string, unknown>;
 }
 
+export interface ProvisionResourceInput {
+  name: string;
+  kind: SyncedService["kind"];
+  region?: string | null;
+  repoFullName?: string | null;
+  branch?: string | null;
+  rootDirectory?: string | null;
+  buildCommand?: string | null;
+  startCommand?: string | null;
+  framework?: string | null;
+  envVars?: Record<string, string>;
+  dnsRecord?: {
+    zoneId?: string;
+    domain?: string;
+    type: "CNAME" | "A" | "TXT";
+    name: string;
+    content: string;
+    proxied?: boolean;
+  };
+  extra?: Record<string, unknown>;
+}
+
+export interface ProvisionResourceResult {
+  ok: boolean;
+  externalId?: string;
+  name?: string;
+  url?: string | null;
+  region?: string | null;
+  /** Server-side-only outputs (e.g. DATABASE_URL, REDIS_URL, PUBLIC_URL). Never echoed to browsers. */
+  outputs?: Record<string, string>;
+  deployment?: SyncedDeployment;
+  metadata?: Record<string, unknown>;
+  message?: string;
+}
+
+export interface DeployServiceInput {
+  externalId: string;
+  name: string;
+  repoFullName?: string | null;
+  branch?: string | null;
+  environment?: string;
+  envVars?: Record<string, string>;
+  metadata?: Record<string, unknown>;
+}
+
+export interface DeployServiceResult {
+  ok: boolean;
+  externalDeploymentId?: string;
+  status?: SyncedDeployment["status"];
+  url?: string | null;
+  commitSha?: string | null;
+  summary: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ConnectorAnalyticsSample {
+  serviceExternalId?: string | null;
+  category: "traffic" | "errors" | "uptime" | "email" | "database" | "cache" | "jobs";
+  bucketStart: Date;
+  bucketEnd: Date;
+  metrics: Record<string, number>;
+}
+
+export interface ConnectorSpendSample {
+  serviceExternalId?: string | null;
+  periodStart: Date;
+  periodEnd: Date;
+  currency: string;
+  amountCents: number;
+  breakdown: Record<string, unknown>;
+}
+
 export interface ProviderConnector {
   readonly provider: ProviderId;
   readonly fetchImpl?: typeof fetch;
+  readonly capabilities?: ConnectorCapabilities;
   verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult>;
   listResources(creds: ConnectorCredentials): Promise<SyncedService[]>;
   listDeployments(
@@ -92,7 +174,7 @@ export interface ProviderConnector {
   ): Promise<SyncedDeployment[]>;
   tailLogs(
     creds: ConnectorCredentials,
-    options?: { deploymentId?: string; limit?: number },
+    options?: { deploymentId?: string; resourceId?: string; limit?: number },
   ): Promise<ConnectorLogEntry[]>;
   dryRun(
     creds: ConnectorCredentials,
@@ -105,4 +187,26 @@ export interface ProviderConnector {
     payload: Record<string, unknown>,
   ): Promise<ConnectorExecuteResult>;
   verifyWebhook(rawBody: string, signatureHeader: string | undefined, secret: string): boolean;
+  provision?(
+    creds: ConnectorCredentials,
+    input: ProvisionResourceInput,
+  ): Promise<ProvisionResourceResult>;
+  deploy?(
+    creds: ConnectorCredentials,
+    input: DeployServiceInput,
+  ): Promise<DeployServiceResult>;
+  syncEnvVars?(
+    creds: ConnectorCredentials,
+    externalId: string,
+    vars: Record<string, string>,
+    metadata?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; syncedCount: number; message?: string }>;
+  fetchAnalytics?(
+    creds: ConnectorCredentials,
+    options: { resourceIds?: string[]; since: Date; until: Date },
+  ): Promise<ConnectorAnalyticsSample[]>;
+  fetchSpend?(
+    creds: ConnectorCredentials,
+    options: { since: Date; until: Date },
+  ): Promise<ConnectorSpendSample[]>;
 }

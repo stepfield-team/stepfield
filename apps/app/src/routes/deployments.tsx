@@ -1,16 +1,13 @@
-import { Button } from "@stepfield/ui";
+import { Badge, Button } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import Search from "reicon-react/icons/Search";
 import Undo from "reicon-react/icons/Undo";
 import { ProjectFilter } from "~/components/project-filter";
+import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { DataTableSkeleton } from "~/components/section-skeletons";
-import {
-  EmptyState,
-  StatusPill,
-  formatRelative,
-} from "~/components/ui";
+import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 
@@ -19,19 +16,28 @@ export const Route = createFileRoute("/deployments")({
 });
 
 type DepStatusFilter = "all" | "ready" | "building" | "error";
+type OriginFilter = "all" | "stepfield" | "github_repo";
+
+function formatDuration(ms: number | null | undefined): string {
+  if (typeof ms !== "number" || ms <= 0) return "—";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
 
 export function DeploymentsPage() {
   const { data: session } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
   const queryClient = useQueryClient();
   const [projectId, setProjectId] = useState("");
+  const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<DepStatusFilter>("all");
   const [notice, setNotice] = useState("");
 
   const deps = useQuery({
-    queryKey: ["deployments", orgId, projectId],
-    queryFn: () => api.listDeployments(orgId, projectId || null),
+    queryKey: ["deployments", orgId, projectId, originFilter],
+    queryFn: () => api.listDeployments(orgId, projectId || null, originFilter),
     enabled: Boolean(session?.user && orgId),
   });
 
@@ -104,13 +110,42 @@ export function DeploymentsPage() {
         <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
           Deployments
         </h1>
-        <ProjectFilter
-          orgId={orgId}
-          value={projectId}
-          onChange={setProjectId}
-          size="sm"
-          className="w-46"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Filter by deployment origin"
+            className="inline-flex rounded-lg border border-sf-line bg-sf-inset p-0.5"
+          >
+            {(
+              [
+                { id: "all" as const, label: "All tracked" },
+                { id: "stepfield" as const, label: "From Stepfield" },
+                { id: "github_repo" as const, label: "Project GitHub" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setOriginFilter(opt.id)}
+                className={`h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium transition-colors ${
+                  originFilter === opt.id
+                    ? "bg-sf-elevated text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <ProjectFilter
+            orgId={orgId}
+            value={projectId}
+            onChange={setProjectId}
+            size="sm"
+            className="w-46"
+          />
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -172,8 +207,9 @@ export function DeploymentsPage() {
       </div>
 
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
-        Unified release history across connected providers. Filter by project or inspect
-        org-wide releases and propose approval-gated rollbacks.
+        Strictly scoped to GitHub repositories added to your Stepfield projects and
+        deployments triggered from your Project Infra Boards—never cluttered with
+        unrelated repos in your accounts.
       </p>
 
       {notice ? (
@@ -186,13 +222,13 @@ export function DeploymentsPage() {
         <DataTableSkeleton rows={7} cols={8} />
       ) : visibleItems.length === 0 ? (
         <EmptyState
-          title="No deployments found"
+          title="No tracked deployments found"
           description={
             projectId
-              ? "Link a synced service to this project to see its deployments here."
+              ? "Deploy from this project's Infra Board or push a deployment to its linked GitHub repository."
               : allItems.length === 0
-                ? "Sync a GitHub or Vercel connection to populate deployment history and commit SHAs."
-                : "Try clearing your search or status filter."
+                ? "Create a project linked to a GitHub repo or trigger a one-click stack deploy from a project's Infra Board to start tracking deployments."
+                : "Try clearing your search, origin, or status filter."
           }
         />
       ) : (
@@ -201,11 +237,12 @@ export function DeploymentsPage() {
             <thead className="border-b border-sf-line bg-sf-inset/60 text-xs text-muted-foreground">
               <tr>
                 <th className="px-4 py-2.5 font-medium">Commit / ID</th>
-                <th className="px-4 py-2.5 font-medium">Message</th>
+                <th className="px-4 py-2.5 font-medium">Summary</th>
                 <th className="px-4 py-2.5 font-medium">Project</th>
+                <th className="px-4 py-2.5 font-medium">Origin</th>
                 <th className="px-4 py-2.5 font-medium">Provider</th>
-                <th className="px-4 py-2.5 font-medium">Environment</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
+                <th className="px-4 py-2.5 font-medium">Duration</th>
                 <th className="px-4 py-2.5 font-medium">Started</th>
                 <th className="px-4 py-2.5 text-right font-medium">Action</th>
               </tr>
@@ -214,28 +251,42 @@ export function DeploymentsPage() {
               {visibleItems.map((dep) => (
                 <tr key={dep.id} className="hover:bg-sf-hover">
                   <td className="px-4 py-2.5 font-mono text-xs text-accent-ink">
-                    {dep.commitSha?.slice(0, 7) ?? dep.externalDeploymentId.slice(0, 8)}
+                    {dep.commitSha?.slice(0, 7) ?? dep.externalDeploymentId.slice(0, 10)}
                   </td>
                   <td className="max-w-72 truncate px-4 py-2.5 text-foreground">
                     {dep.commitMessage ?? "—"}
                   </td>
                   <td className="px-4 py-2.5 text-xs text-muted-foreground">
-                    {dep.projectId ? (projectNameById.get(dep.projectId) ?? "Linked") : "Org-wide"}
+                    {dep.projectId ? (projectNameById.get(dep.projectId) ?? "Project") : "Stepfield"}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <Badge variant="neutral" size="sm">
+                      {dep.origin === "stepfield" ? "Stepfield" : "GitHub repo"}
+                    </Badge>
                   </td>
                   <td className="px-4 py-2.5 text-xs text-muted-foreground">
-                    {dep.provider}
-                  </td>
-                  <td className="px-4 py-2.5 text-xs text-muted-foreground">
-                    {dep.environment}
+                    <span className="inline-flex items-center gap-1.5">
+                      <BrandMark
+                        id={dep.provider as BrandMarkId}
+                        className="size-3.5 text-foreground"
+                      />
+                      {dep.provider}
+                    </span>
                   </td>
                   <td className="px-4 py-2.5">
                     <StatusPill status={dep.status} />
                   </td>
                   <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
+                    {formatDuration(dep.durationMs)}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
                     {formatRelative(dep.startedAt)}
                   </td>
                   <td className="px-4 py-2.5 text-right">
-                    {dep.status === "ready" && dep.provider === "vercel" ? (
+                    {dep.status === "ready" &&
+                    (dep.provider === "vercel" ||
+                      dep.provider === "render" ||
+                      dep.provider === "railway") ? (
                       <Button
                         variant="secondary"
                         size="xs"

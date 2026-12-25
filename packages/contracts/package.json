@@ -9,7 +9,9 @@
     "./errors": "./src/errors.ts",
     "./connections": "./src/connections.ts",
     "./operations": "./src/operations.ts",
-    "./governance": "./src/governance.ts"
+    "./governance": "./src/governance.ts",
+    "./deploy": "./src/deploy.ts",
+    "./analytics": "./src/analytics.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

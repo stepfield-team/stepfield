@@ -115,7 +115,7 @@ a {
   );
 }
 
-/* Railway-style dark dotted production board background */
+/* Dark dotted production board background */
 .sf-board-dots {
   background-color: #0d0d0f;
   background-image: radial-gradient(rgba(247, 243, 236, 0.13) 1px, transparent 1px);

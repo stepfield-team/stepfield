@@ -12,6 +12,7 @@ import ArrowRight from "reicon-react/icons/ArrowRight";
 import ChevronDown from "reicon-react/icons/ChevronDown";
 import Envelope from "reicon-react/icons/Envelope";
 import FileText from "reicon-react/icons/FileText";
+import Grid from "reicon-react/icons/Grid";
 import History from "reicon-react/icons/History";
 import Radio from "reicon-react/icons/Radio";
 import ShieldCheck from "reicon-react/icons/ShieldCheck";
@@ -22,16 +23,16 @@ import { CONSOLE_SIGN_UP_URL } from "@/lib/urls";
 
 const PLATFORM_MENU_ITEMS = [
   {
-    href: "/#platform",
-    label: "Always-on sentinel",
-    desc: "24/7 logs and root-cause alerts.",
-    icon: Radio,
+    href: "/platform",
+    label: "Platform overview",
+    desc: "Live board, stack deploy, and governance.",
+    icon: Grid,
   },
   {
-    href: "/mcp",
-    label: "Remote MCP control",
-    desc: "Tools for Claude Code, Codex, and Cursor.",
-    icon: McpAgent,
+    href: "/#permissions",
+    label: "One-click stack deploy",
+    desc: "Ship across your own cloud accounts.",
+    icon: Radio,
   },
   {
     href: "/#how-it-works",
@@ -40,10 +41,10 @@ const PLATFORM_MENU_ITEMS = [
     icon: Workflow,
   },
   {
-    href: "/#rollout",
-    label: "Rollout & guardrails",
-    desc: "Zero-migration OAuth and policies.",
-    icon: ShieldCheck,
+    href: "/mcp",
+    label: "Remote MCP control",
+    desc: "Tools for Claude Code, Codex, and Cursor.",
+    icon: McpAgent,
   },
 ] as const;
 

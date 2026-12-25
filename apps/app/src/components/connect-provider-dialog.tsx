@@ -80,6 +80,7 @@ export function ConnectProviderDialog({
   gateDescription,
   returnTo = "connections",
   startOnToken = false,
+  initialProfile = "monitor",
   replaceConnectionId,
   showSuccessScreen = true,
   onConnected,
@@ -94,6 +95,8 @@ export function ConnectProviderDialog({
   gateDescription?: string;
   returnTo?: "connections" | "projects";
   startOnToken?: boolean;
+  /** Pre-select Monitor or Deploy permission profile when opened from a deploy gate. */
+  initialProfile?: PermissionProfile;
   /** Optional existing connection ID in this workspace to update/rotate in place. */
   replaceConnectionId?: string;
   /** When true (default), shows the bridge success view after connect/update. */
@@ -106,7 +109,7 @@ export function ConnectProviderDialog({
   const hasEntryView = Boolean(manifest?.oauthSupported) && !startOnToken;
 
   const [step, setStep] = useState<ModalStep>(hasEntryView ? "entry" : "token");
-  const [profile, setProfile] = useState<PermissionProfile>("monitor");
+  const [profile, setProfile] = useState<PermissionProfile>(initialProfile);
   const [guideOpen, setGuideOpen] = useState(false);
   const [dataInfoOpen, setDataInfoOpen] = useState(false);
 
@@ -168,6 +171,9 @@ export function ConnectProviderDialog({
     void queryClient.invalidateQueries({ queryKey: ["services"] });
     void queryClient.invalidateQueries({ queryKey: ["deployments"] });
     void queryClient.invalidateQueries({ queryKey: ["topology"] });
+    void queryClient.invalidateQueries({ queryKey: ["project-board"] });
+    void queryClient.invalidateQueries({ queryKey: ["deploy-plan"] });
+    void queryClient.invalidateQueries({ queryKey: ["analytics"] });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
     if (providerId === "github") {
       void queryClient.invalidateQueries({ queryKey: ["github-repos"] });
@@ -220,7 +226,7 @@ export function ConnectProviderDialog({
     teardownHandshake();
     handledAttemptRef.current = null;
     setStep(manifest.oauthSupported && !startOnToken ? "entry" : "token");
-    setProfile("monitor");
+    setProfile(initialProfile);
     setGuideOpen(false);
     setDataInfoOpen(false);
     setStartingOAuth(false);

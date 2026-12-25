@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev --port 3001",
-    "build": "vite build",
+    "build": "node ./scripts/build.mjs",
     "start": "node .output/server/index.mjs",
     "typecheck": "tsc --noEmit"
   },

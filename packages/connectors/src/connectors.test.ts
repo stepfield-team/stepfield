@@ -33,9 +33,10 @@ describe("GitHub connector", () => {
     assert.equal(gh.verifyWebhook(body, "sha256=bad", "whsec_test"), false);
   });
 
-  it("maps repositories and commits using injected fetch", async () => {
+  it("maps repositories and real GitHub Deployments API (never importing arbitrary repos)", async () => {
     const gh = createGitHubConnector(async (url) => {
-      if (String(url).includes("/user/repos")) {
+      const target = String(url);
+      if (target.includes("/user/repos")) {
         return new Response(
           JSON.stringify([
             {
@@ -50,23 +51,48 @@ describe("GitHub connector", () => {
           { status: 200 },
         );
       }
-      return new Response(
-        JSON.stringify([
-          {
-            sha: "abcdef1234567890",
-            html_url: "https://github.com/stepfield/web/commit/abcdef1",
-            commit: { message: "feat: add board\nbody", author: { name: "Ada" } },
-          },
-        ]),
-        { status: 200 },
-      );
+      if (target.includes("/deployments/501/statuses")) {
+        return new Response(
+          JSON.stringify([
+            {
+              state: "success",
+              environment_url: "https://stepfield.dev",
+              updated_at: "2026-12-23T10:02:00Z",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/repos/stepfield/web/deployments")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 501,
+              sha: "abcdef1234567890",
+              ref: "main",
+              environment: "production",
+              description: "feat: deploy board",
+              created_at: "2026-12-23T10:00:00Z",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
     });
 
     const resources = await gh.listResources({ token: "ghp_test" });
     assert.equal(resources[0]?.name, "stepfield/web");
+    // Without an explicit project repo resourceId, returns [] so random repos are never tracked
+    const unscoped = await gh.listDeployments({ token: "ghp_test" });
+    assert.equal(unscoped.length, 0);
+
     const deps = await gh.listDeployments({ token: "ghp_test" }, { resourceId: "stepfield/web" });
+    assert.equal(deps.length, 1);
     assert.equal(deps[0]?.commitSha, "abcdef1234567890");
-    assert.equal(deps[0]?.commitMessage, "feat: add board");
+    assert.equal(deps[0]?.commitMessage, "feat: deploy board");
+    assert.equal(deps[0]?.status, "ready");
+    assert.equal(deps[0]?.url, "https://stepfield.dev");
   });
 });
 
@@ -465,5 +491,153 @@ describe("canonical externalAccountId uniqueness hygiene", () => {
       assert.equal(res.ok, true, `${id} should verify ok`);
       assert.equal(res.externalAccountId, undefined, `${id} must not emit placeholder id`);
     }
+  });
+});
+
+describe("Core Full-Stack Pack provisioning and analytics adapters", () => {
+  it("provisions Neon Postgres and captures DATABASE_URL output server-side", async () => {
+    const neon = getConnector("neon", async (_url, init) => {
+      assert.equal(init?.method, "POST");
+      return new Response(
+        JSON.stringify({
+          project: { id: "neon_p1", name: "store-db", region_id: "aws-us-east-2", pg_version: 16 },
+          connection_uris: [{ connection_uri: "postgresql://neondb_owner:secret@ep-1.neon.tech/neondb" }],
+          branch: { id: "br_1", name: "main" },
+        }),
+        { status: 201 },
+      );
+    });
+    assert.equal(neon.capabilities?.canProvision, true);
+    const res = await neon.provision!({ token: "napi_test" }, { name: "store-db", kind: "database" });
+    assert.equal(res.ok, true);
+    assert.equal(res.externalId, "neon_p1");
+    assert.match(res.outputs?.DATABASE_URL ?? "", /^postgresql:\/\//);
+  });
+
+  it("provisions Upstash Redis and captures REDIS_URL and REST credentials", async () => {
+    const upstash = getConnector("upstash", async (_url, init) => {
+      assert.equal(init?.method, "POST");
+      return new Response(
+        JSON.stringify({
+          database_id: "up_db_1",
+          database_name: "store-redis",
+          endpoint: "us1-test.upstash.io",
+          port: 6379,
+          password: "secret_password",
+          rest_token: "rest_tok_123",
+        }),
+        { status: 200 },
+      );
+    });
+    const res = await upstash.provision!(
+      { token: "up_key", email: "dev@acme.com" },
+      { name: "store-redis", kind: "cache" },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.externalId, "up_db_1");
+    assert.match(res.outputs?.REDIS_URL ?? "", /^rediss:\/\//);
+    assert.equal(res.outputs?.UPSTASH_REDIS_REST_TOKEN, "rest_tok_123");
+  });
+
+  it("provisions Vercel project, injects env vars, and triggers deployment", async () => {
+    const calls: string[] = [];
+    const vercel = createVercelConnector(async (url, init) => {
+      const target = String(url);
+      calls.push(`${init?.method ?? "GET"} ${target}`);
+      if (target.includes("/v10/projects") && target.includes("/env")) {
+        return new Response(JSON.stringify({ created: [] }), { status: 200 });
+      }
+      if (target.includes("/v10/projects")) {
+        return new Response(JSON.stringify({ id: "prj_v1", name: "store-web" }), { status: 200 });
+      }
+      if (target.includes("/v13/deployments")) {
+        return new Response(
+          JSON.stringify({ id: "dpl_v1", url: "store-web.vercel.app", readyState: "BUILDING" }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    const res = await vercel.provision!(
+      { token: "vcp_deploy" },
+      {
+        name: "store-web",
+        kind: "frontend",
+        repoFullName: "acme/store",
+        branch: "main",
+        envVars: { NEXT_PUBLIC_API_URL: "https://api.example.com" },
+      },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.externalId, "prj_v1");
+    assert.equal(res.deployment?.externalDeploymentId, "dpl_v1");
+    assert.equal(calls.length, 3);
+  });
+
+  it("upserts Cloudflare DNS-only CNAME record without touching non-DNS endpoints", async () => {
+    const urls: string[] = [];
+    const cf = createCloudflareDnsConnector(async (url, init) => {
+      const target = String(url);
+      urls.push(`${init?.method ?? "GET"} ${target}`);
+      if (target.includes("/zones?")) {
+        return new Response(
+          JSON.stringify({ success: true, result: [{ id: "z_1", name: "acme.dev" }] }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/dns_records?")) {
+        return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: { id: "rec_1", type: "CNAME", name: "app.acme.dev", content: "store-web.vercel.app" },
+        }),
+        { status: 200 },
+      );
+    });
+    const res = await cf.provision!(
+      { token: "cf_dns_edit" },
+      {
+        name: "app.acme.dev",
+        kind: "dns",
+        dnsRecord: { type: "CNAME", name: "app.acme.dev", content: "https://store-web.vercel.app" },
+      },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.url, "https://app.acme.dev");
+    assert.ok(urls.every((u) => !/workers|r2|billing|pages/i.test(u)));
+  });
+
+  it("fetches PostHog traffic and Sentry error analytics buckets", async () => {
+    const posthog = getConnector("posthog", async () =>
+      new Response(
+        JSON.stringify({ results: [["2026-12-20 00:00:00", 1420, 380]] }),
+        { status: 200 },
+      ),
+    );
+    const phSamples = await posthog.fetchAnalytics!(
+      { token: "phx_test" },
+      { resourceIds: ["123"], since: new Date("2026-12-18T00:00:00Z"), until: new Date("2026-12-25T00:00:00Z") },
+    );
+    assert.equal(phSamples.length, 1);
+    assert.equal(phSamples[0]?.metrics.pageviews, 1420);
+    assert.equal(phSamples[0]?.metrics.visitors, 380);
+
+    const sentry = getConnector("sentry", async () =>
+      new Response(
+        JSON.stringify({
+          intervals: ["2026-12-20T00:00:00Z"],
+          groups: [{ series: { "sum(quantity)": [19] } }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const seSamples = await sentry.fetchAnalytics!(
+      { token: "sntrys_test", orgSlug: "acme" },
+      { resourceIds: ["42"], since: new Date("2026-12-18T00:00:00Z"), until: new Date("2026-12-25T00:00:00Z") },
+    );
+    assert.equal(seSamples.length, 1);
+    assert.equal(seSamples[0]?.metrics.errorCount, 19);
   });
 });

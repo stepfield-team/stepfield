@@ -1,7 +1,9 @@
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import { createAnalyticsRouter } from "./analytics";
 import { createAuditRouter } from "./audit";
 import { createBillingRouter } from "./billing";
+import { createBoardRouter } from "./board";
 import { createConnectionsRouter } from "./connections";
 import { createGovernanceRouter } from "./governance";
 import { buildOpenApiSpec } from "./openapi";
@@ -35,6 +37,8 @@ export function createApiV1Router(api: ApiServices, apiOrigin: string) {
     })
     .route("/billing", createBillingRouter(api))
     .route("/projects", createProjectsRouter(api))
+    .route("/projects", createBoardRouter(api))
+    .route("/analytics", createAnalyticsRouter(api))
     .route("/connections", createConnectionsRouter(api))
     .route("/", createOperationsRouter(api))
     .route("/", createGovernanceRouter(api))

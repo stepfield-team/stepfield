@@ -98,6 +98,14 @@ export function createRenderConnector(
   return {
     provider: "render",
     fetchImpl,
+    capabilities: {
+      canProvision: true,
+      canDeploy: true,
+      canSyncEnv: true,
+      canRollback: true,
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const res = await providerFetch(fetchImpl, `${RENDER_API}/owners?limit=1`, {
@@ -259,7 +267,203 @@ export function createRenderConnector(
       return defaultDryRun("Render", action, payload);
     },
 
-    async execute(_creds, action) {
+    async syncEnvVars(creds, externalId, vars) {
+      const entries = Object.entries(vars).map(([key, value]) => ({ key, value }));
+      if (entries.length === 0) return { ok: true, syncedCount: 0 };
+      const res = await providerFetch(
+        fetchImpl,
+        `${RENDER_API}/services/${encodeURIComponent(externalId)}/env-vars`,
+        {
+          method: "PUT",
+          headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+          body: JSON.stringify(entries),
+        },
+      );
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          syncedCount: 0,
+          message: `Render env sync failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      return { ok: true, syncedCount: entries.length };
+    },
+
+    async deploy(creds, input) {
+      if (input.envVars && Object.keys(input.envVars).length > 0 && this.syncEnvVars) {
+        const envRes = await this.syncEnvVars(creds, input.externalId, input.envVars);
+        if (!envRes.ok) {
+          return { ok: false, summary: envRes.message ?? "Render env sync failed." };
+        }
+      }
+      const res = await providerFetch(
+        fetchImpl,
+        `${RENDER_API}/services/${encodeURIComponent(input.externalId)}/deploys`,
+        {
+          method: "POST",
+          headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+          body: JSON.stringify({ clearCache: "do_not_clear" }),
+        },
+      );
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          summary: `Render deploy trigger failed (${res.status}): ${text.slice(0, 180)}`,
+        };
+      }
+      const dep = (await res.json()) as { id?: string; status?: string };
+      return {
+        ok: true,
+        externalDeploymentId: dep.id,
+        status: mapRenderStatus(dep.status ?? "build_in_progress"),
+        summary: `Triggered Render deploy ${dep.id ?? input.name}.`,
+      };
+    },
+
+    async provision(creds, input) {
+      if (!input.repoFullName || !input.repoFullName.includes("/")) {
+        return {
+          ok: false,
+          message: "Render provisioning requires a GitHub repository (owner/repo).",
+        };
+      }
+
+      let ownerId = typeof input.extra?.ownerId === "string" ? input.extra.ownerId : undefined;
+      if (!ownerId) {
+        const ownRes = await providerFetch(fetchImpl, `${RENDER_API}/owners?limit=1`, {
+          headers: bearerHeaders(creds.token),
+        });
+        if (ownRes.ok) {
+          const rows = (await ownRes.json()) as Array<{ owner?: { id?: string } }>;
+          ownerId = rows[0]?.owner?.id;
+        }
+      }
+      if (!ownerId) {
+        return {
+          ok: false,
+          message: "Could not resolve Render ownerId. Confirm your Render API key has workspace access.",
+        };
+      }
+
+      const renderType =
+        input.kind === "worker"
+          ? "background_worker"
+          : input.kind === "frontend"
+            ? "static_site"
+            : "web_service";
+
+      const envVars = Object.entries(input.envVars ?? {}).map(([key, value]) => ({
+        key,
+        value,
+      }));
+
+      const serviceDetails: Record<string, unknown> = {
+        runtime: "node",
+        region: input.region || "oregon",
+        plan: "starter",
+        envSpecificDetails: {
+          buildCommand: input.buildCommand || "npm install && npm run build",
+          startCommand: input.startCommand || "npm start",
+        },
+      };
+
+      const res = await providerFetch(fetchImpl, `${RENDER_API}/services`, {
+        method: "POST",
+        headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          type: renderType,
+          name: input.name,
+          ownerId,
+          repo: `https://github.com/${input.repoFullName}`,
+          branch: input.branch || "main",
+          rootDir: input.rootDirectory || undefined,
+          autoDeploy: "yes",
+          envVars,
+          serviceDetails,
+        }),
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        return {
+          ok: false,
+          message: `Render service creation failed (${res.status}): ${text.slice(0, 220)}`,
+        };
+      }
+      const created = (await res.json()) as {
+        service?: {
+          id: string;
+          name: string;
+          serviceDetails?: { url?: string; region?: string };
+        };
+        deployId?: string;
+      };
+      const svc = created.service;
+      if (!svc?.id) {
+        return { ok: false, message: "Render API returned an unexpected service payload." };
+      }
+      const liveUrl = svc.serviceDetails?.url ?? `https://${svc.name.toLowerCase().replace(/[^a-z0-9-]/g, "-")}.onrender.com`;
+      return {
+        ok: true,
+        externalId: svc.id,
+        name: svc.name,
+        url: liveUrl,
+        region: svc.serviceDetails?.region ?? input.region ?? "oregon",
+        outputs: {
+          PUBLIC_URL: liveUrl,
+          API_URL: liveUrl,
+        },
+        deployment: created.deployId
+          ? {
+              externalDeploymentId: created.deployId,
+              serviceExternalId: svc.id,
+              commitSha: null,
+              commitMessage: `Provisioned & deployed ${svc.name} from Stepfield`,
+              branch: input.branch || "main",
+              environment: "production",
+              status: "building",
+              url: liveUrl,
+              preview: false,
+              startedAt: new Date(),
+              finishedAt: null,
+              metadata: { ownerId },
+            }
+          : undefined,
+        metadata: {
+          type: renderType,
+          ownerId,
+          repo: input.repoFullName,
+        },
+      };
+    },
+
+    async execute(creds, action, payload) {
+      if (action === "deployment:rollback") {
+        const serviceId = String(payload.serviceId ?? payload.projectId ?? "");
+        const deployId = String(payload.targetDeploymentId ?? "");
+        if (!serviceId || !deployId) {
+          return { ok: false, summary: "Missing serviceId or targetDeploymentId for Render rollback." };
+        }
+        const res = await providerFetch(
+          fetchImpl,
+          `${RENDER_API}/services/${encodeURIComponent(serviceId)}/rollback`,
+          {
+            method: "POST",
+            headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+            body: JSON.stringify({ deployId }),
+          },
+        );
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          return { ok: false, summary: `Render rollback failed (${res.status}): ${text.slice(0, 180)}` };
+        }
+        return {
+          ok: true,
+          summary: `Rolled back Render service ${serviceId} to ${deployId}.`,
+          externalActionId: deployId,
+        };
+      }
       return defaultExecute("Render", action);
     },
 
@@ -437,6 +641,14 @@ export function createRailwayConnector(
   return {
     provider: "railway",
     fetchImpl,
+    capabilities: {
+      canProvision: true,
+      canDeploy: true,
+      canSyncEnv: true,
+      canRollback: true,
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       try {
@@ -562,7 +774,213 @@ export function createRailwayConnector(
       return defaultDryRun("Railway", action, payload);
     },
 
-    async execute(_creds, action) {
+    async syncEnvVars(creds, externalId, vars, metadata) {
+      const entries = Object.entries(vars);
+      if (entries.length === 0) return { ok: true, syncedCount: 0 };
+      const projectId = typeof metadata?.projectId === "string" ? metadata.projectId : "";
+      const environmentId =
+        typeof metadata?.environmentId === "string" ? metadata.environmentId : "";
+      if (!projectId || !environmentId) {
+        return {
+          ok: false,
+          syncedCount: 0,
+          message: "Railway env sync requires projectId and environmentId metadata.",
+        };
+      }
+      try {
+        await gql(
+          creds.token,
+          "mutation ($input: VariableCollectionUpsertInput!) { variableCollectionUpsert(input: $input) }",
+          {
+            input: {
+              projectId,
+              environmentId,
+              serviceId: externalId,
+              variables: vars,
+            },
+          },
+        );
+        return { ok: true, syncedCount: entries.length };
+      } catch (err) {
+        return {
+          ok: false,
+          syncedCount: 0,
+          message: err instanceof Error ? err.message : "Railway variable upsert failed.",
+        };
+      }
+    },
+
+    async deploy(creds, input) {
+      const projectId =
+        typeof input.metadata?.projectId === "string" ? input.metadata.projectId : "";
+      const environmentId =
+        typeof input.metadata?.environmentId === "string" ? input.metadata.environmentId : "";
+      if (!environmentId) {
+        return {
+          ok: false,
+          summary: "Railway deploy trigger requires environmentId on the service.",
+        };
+      }
+      if (input.envVars && Object.keys(input.envVars).length > 0 && projectId && this.syncEnvVars) {
+        const envRes = await this.syncEnvVars(creds, input.externalId, input.envVars, {
+          projectId,
+          environmentId,
+        });
+        if (!envRes.ok) {
+          return { ok: false, summary: envRes.message ?? "Railway env sync failed." };
+        }
+      }
+      try {
+        await gql(
+          creds.token,
+          "mutation ($serviceId: String!, $environmentId: String!) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId) }",
+          { serviceId: input.externalId, environmentId },
+        );
+        return {
+          ok: true,
+          externalDeploymentId: `rw-${input.externalId}-${Date.now()}`,
+          status: "building",
+          summary: `Triggered Railway deploy for ${input.name}.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          summary: err instanceof Error ? err.message : "Railway deploy trigger failed.",
+        };
+      }
+    },
+
+    async provision(creds, input) {
+      try {
+        const projRes = await gql<{
+          projectCreate?: {
+            id: string;
+            name: string;
+            environments?: { edges?: Array<{ node: { id: string; name: string } }> };
+          };
+        }>(
+          creds.token,
+          "mutation ($input: ProjectCreateInput!) { projectCreate(input: $input) { id name environments { edges { node { id name } } } } }",
+          { input: { name: input.name } },
+        );
+        const project = projRes.projectCreate;
+        if (!project?.id) {
+          return { ok: false, message: "Railway projectCreate did not return a project id." };
+        }
+        const envId = project.environments?.edges?.[0]?.node?.id ?? "";
+
+        const svcRes = await gql<{ serviceCreate?: { id: string; name: string } }>(
+          creds.token,
+          "mutation ($input: ServiceCreateInput!) { serviceCreate(input: $input) { id name } }",
+          {
+            input: {
+              projectId: project.id,
+              name: input.name,
+              ...(input.repoFullName
+                ? { source: { repo: input.repoFullName }, branch: input.branch || "main" }
+                : {}),
+            },
+          },
+        );
+        const svc = svcRes.serviceCreate;
+        if (!svc?.id) {
+          return { ok: false, message: "Railway serviceCreate did not return a service id." };
+        }
+
+        if (input.envVars && Object.keys(input.envVars).length > 0 && envId && this.syncEnvVars) {
+          await this.syncEnvVars(creds, svc.id, input.envVars, {
+            projectId: project.id,
+            environmentId: envId,
+          });
+        }
+
+        let domainUrl: string | null = null;
+        if (envId) {
+          try {
+            const domRes = await gql<{ serviceDomainCreate?: { domain?: string } }>(
+              creds.token,
+              "mutation ($input: ServiceDomainCreateInput!) { serviceDomainCreate(input: $input) { domain } }",
+              { input: { serviceId: svc.id, environmentId: envId } },
+            );
+            if (domRes.serviceDomainCreate?.domain) {
+              domainUrl = `https://${domRes.serviceDomainCreate.domain}`;
+            }
+          } catch {
+            // Non-fatal; domain may already exist or not be needed for workers
+          }
+          try {
+            await gql(
+              creds.token,
+              "mutation ($serviceId: String!, $environmentId: String!) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId) }",
+              { serviceId: svc.id, environmentId: envId },
+            );
+          } catch {
+            // Deploy may already auto-trigger on serviceCreate with source repo
+          }
+        }
+
+        const liveUrl = domainUrl ?? `https://railway.com/project/${project.id}`;
+        return {
+          ok: true,
+          externalId: svc.id,
+          name: `${project.name} / ${svc.name}`,
+          url: liveUrl,
+          region: input.region ?? "us-west1",
+          outputs: {
+            PUBLIC_URL: liveUrl,
+            API_URL: liveUrl,
+          },
+          deployment: {
+            externalDeploymentId: `rw-init-${svc.id}`,
+            serviceExternalId: svc.id,
+            commitSha: null,
+            commitMessage: `Provisioned & deployed ${svc.name} on Railway`,
+            branch: input.branch || "main",
+            environment: "production",
+            status: "building",
+            url: liveUrl,
+            preview: false,
+            startedAt: new Date(),
+            finishedAt: null,
+            metadata: { projectId: project.id, environmentId: envId },
+          },
+          metadata: {
+            projectId: project.id,
+            projectName: project.name,
+            environmentId: envId,
+            repo: input.repoFullName ?? null,
+          },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : "Railway provisioning failed.",
+        };
+      }
+    },
+
+    async execute(creds, action, payload) {
+      if (action === "deployment:rollback") {
+        const depId = String(payload.targetDeploymentId ?? "");
+        if (!depId) return { ok: false, summary: "Missing targetDeploymentId for Railway rollback." };
+        try {
+          await gql(
+            creds.token,
+            "mutation ($id: String!) { deploymentRollback(id: $id) }",
+            { id: depId },
+          );
+          return {
+            ok: true,
+            summary: `Rolled back Railway deployment to ${depId}.`,
+            externalActionId: depId,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            summary: err instanceof Error ? err.message : "Railway rollback failed.",
+          };
+        }
+      }
       return defaultExecute("Railway", action);
     },
 

@@ -1,5 +1,6 @@
 import { bearerHeaders, normalizeBaseUrl, providerFetch } from "../http";
 import type {
+  ConnectorAnalyticsSample,
   ConnectorCredentials,
   ConnectorDryRunResult,
   ConnectorExecuteResult,
@@ -40,6 +41,14 @@ export function createSentryConnector(
   return {
     provider: "sentry",
     fetchImpl,
+    capabilities: {
+      canProvision: false,
+      canDeploy: false,
+      canSyncEnv: false,
+      canRollback: false,
+      canFetchAnalytics: true,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const base = normalizeBaseUrl(creds.regionUrl, "https://sentry.io");
@@ -104,6 +113,65 @@ export function createSentryConnector(
     async dryRun(_creds, action, payload) {
       return dryRunStub("Sentry", action, payload);
     },
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const base = normalizeBaseUrl(creds.regionUrl, "https://sentry.io");
+      let orgSlug = creds.orgSlug?.trim();
+      if (!orgSlug) {
+        const orgRes = await providerFetch(fetchImpl, `${base}/api/0/organizations/`, {
+          headers: bearerHeaders(creds.token),
+        });
+        if (!orgRes.ok) return [];
+        const orgs = (await orgRes.json()) as Array<{ slug?: string }>;
+        orgSlug = orgs[0]?.slug;
+      }
+      if (!orgSlug) return [];
+
+      const params = new URLSearchParams({
+        field: "sum(quantity)",
+        category: "error",
+        interval: "1d",
+        start: options.since.toISOString(),
+        end: options.until.toISOString(),
+      });
+      for (const projId of options.resourceIds ?? []) {
+        params.append("project", projId);
+      }
+
+      const res = await providerFetch(
+        fetchImpl,
+        `${base}/api/0/organizations/${encodeURIComponent(orgSlug)}/stats_v2/?${params.toString()}`,
+        { headers: bearerHeaders(creds.token) },
+      );
+      if (!res.ok) return [];
+      const payload = (await res.json()) as {
+        intervals?: string[];
+        groups?: Array<{
+          by?: { project?: number };
+          series?: { "sum(quantity)"?: number[] };
+        }>;
+      };
+      const intervals = payload.intervals ?? [];
+      const out: ConnectorAnalyticsSample[] = [];
+      const groups = payload.groups ?? [];
+      for (let i = 0; i < intervals.length; i++) {
+        const start = new Date(intervals[i]!);
+        if (Number.isNaN(start.getTime())) continue;
+        const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+        const total = groups.reduce(
+          (sum, g) => sum + Number(g.series?.["sum(quantity)"]?.[i] ?? 0),
+          0,
+        );
+        out.push({
+          serviceExternalId: options.resourceIds?.[0] ?? null,
+          category: "errors",
+          bucketStart: start,
+          bucketEnd: end,
+          metrics: { errorCount: total },
+        });
+      }
+      return out;
+    },
+
     async execute(_creds, action) {
       return executeStub("Sentry", action);
     },
@@ -139,6 +207,14 @@ export function createBetterStackConnector(
   return {
     provider: "better_stack",
     fetchImpl,
+    capabilities: {
+      canProvision: false,
+      canDeploy: false,
+      canSyncEnv: false,
+      canRollback: false,
+      canFetchAnalytics: true,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const res = await fetchMonitors(creds, 1);
@@ -196,6 +272,51 @@ export function createBetterStackConnector(
     async dryRun(_creds, action, payload) {
       return dryRunStub("Better Stack", action, payload);
     },
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const ids = options.resourceIds ?? [];
+      const fromStr = options.since.toISOString().slice(0, 10);
+      const toStr = options.until.toISOString().slice(0, 10);
+      const out: ConnectorAnalyticsSample[] = [];
+      for (const monitorId of ids.slice(0, 15)) {
+        const res = await providerFetch(
+          fetchImpl,
+          withTeam(
+            `https://uptime.betterstack.com/api/v2/monitors/${encodeURIComponent(monitorId)}/sla?from=${fromStr}&to=${toStr}`,
+            creds.teamId,
+          ),
+          { headers: bearerHeaders(creds.token) },
+        );
+        if (!res.ok) continue;
+        const body = (await res.json()) as {
+          data?: {
+            attributes?: {
+              availability?: number;
+              number_of_incidents?: number;
+              total_downtime?: number;
+            };
+          };
+        };
+        const attr = body.data?.attributes;
+        if (typeof attr?.availability !== "number") continue;
+        const now = new Date();
+        const dayStart = new Date(
+          Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+        );
+        out.push({
+          serviceExternalId: monitorId,
+          category: "uptime",
+          bucketStart: dayStart,
+          bucketEnd: new Date(dayStart.getTime() + 24 * 60 * 60 * 1000),
+          metrics: {
+            uptimePct: Number(attr.availability.toFixed(3)),
+            incidents: attr.number_of_incidents ?? 0,
+            downtimeSeconds: attr.total_downtime ?? 0,
+          },
+        });
+      }
+      return out;
+    },
+
     async execute(_creds, action) {
       return executeStub("Better Stack", action);
     },
@@ -211,6 +332,14 @@ export function createPostHogConnector(
   return {
     provider: "posthog",
     fetchImpl,
+    capabilities: {
+      canProvision: false,
+      canDeploy: false,
+      canSyncEnv: false,
+      canRollback: false,
+      canFetchAnalytics: true,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const base = normalizeBaseUrl(creds.regionUrl, "https://us.posthog.com");
@@ -305,6 +434,52 @@ export function createPostHogConnector(
     async dryRun(_creds, action, payload) {
       return dryRunStub("PostHog", action, payload);
     },
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const base = normalizeBaseUrl(creds.regionUrl, "https://us.posthog.com");
+      const ids = options.resourceIds ?? [];
+      const days = Math.max(
+        1,
+        Math.min(30, Math.ceil((options.until.getTime() - options.since.getTime()) / 86_400_000)),
+      );
+      const out: ConnectorAnalyticsSample[] = [];
+      for (const projectId of ids.slice(0, 8)) {
+        const res = await providerFetch(
+          fetchImpl,
+          `${base}/api/projects/${encodeURIComponent(projectId)}/query/`,
+          {
+            method: "POST",
+            headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              query: {
+                kind: "HogQLQuery",
+                query: `SELECT toStartOfDay(timestamp) AS day, count() AS pageviews, count(DISTINCT person_id) AS visitors FROM events WHERE event = '$pageview' AND timestamp >= now() - INTERVAL ${days} DAY GROUP BY day ORDER BY day ASC`,
+              },
+            }),
+          },
+        );
+        if (!res.ok) continue;
+        const payload = (await res.json()) as {
+          results?: Array<[string, number, number]>;
+        };
+        for (const row of payload.results ?? []) {
+          const start = new Date(row[0]);
+          if (Number.isNaN(start.getTime())) continue;
+          out.push({
+            serviceExternalId: projectId,
+            category: "traffic",
+            bucketStart: start,
+            bucketEnd: new Date(start.getTime() + 24 * 60 * 60 * 1000),
+            metrics: {
+              pageviews: Number(row[1] ?? 0),
+              visitors: Number(row[2] ?? 0),
+              sessions: Number(row[2] ?? 0),
+            },
+          });
+        }
+      }
+      return out;
+    },
+
     async execute(_creds, action) {
       return executeStub("PostHog", action);
     },
@@ -320,6 +495,14 @@ export function createGoogleAnalyticsConnector(
   return {
     provider: "google_analytics",
     fetchImpl,
+    capabilities: {
+      canProvision: false,
+      canDeploy: false,
+      canSyncEnv: false,
+      canRollback: false,
+      canFetchAnalytics: true,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const res = await providerFetch(
@@ -407,6 +590,60 @@ export function createGoogleAnalyticsConnector(
     async dryRun(_creds, action, payload) {
       return dryRunStub("Google Analytics", action, payload);
     },
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const ids = options.resourceIds ?? [];
+      const startDate = options.since.toISOString().slice(0, 10);
+      const endDate = options.until.toISOString().slice(0, 10);
+      const out: ConnectorAnalyticsSample[] = [];
+      for (const propertyName of ids.slice(0, 8)) {
+        const cleanProp = propertyName.startsWith("properties/")
+          ? propertyName
+          : `properties/${propertyName}`;
+        const res = await providerFetch(
+          fetchImpl,
+          `https://analyticsdata.googleapis.com/v1beta/${cleanProp}:runReport`,
+          {
+            method: "POST",
+            headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              dateRanges: [{ startDate, endDate }],
+              dimensions: [{ name: "date" }],
+              metrics: [
+                { name: "screenPageViews" },
+                { name: "activeUsers" },
+                { name: "sessions" },
+              ],
+            }),
+          },
+        );
+        if (!res.ok) continue;
+        const report = (await res.json()) as {
+          rows?: Array<{
+            dimensionValues?: Array<{ value?: string }>;
+            metricValues?: Array<{ value?: string }>;
+          }>;
+        };
+        for (const r of report.rows ?? []) {
+          const ymd = r.dimensionValues?.[0]?.value ?? "";
+          if (ymd.length !== 8) continue;
+          const iso = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T00:00:00.000Z`;
+          const start = new Date(iso);
+          out.push({
+            serviceExternalId: propertyName,
+            category: "traffic",
+            bucketStart: start,
+            bucketEnd: new Date(start.getTime() + 24 * 60 * 60 * 1000),
+            metrics: {
+              pageviews: Number(r.metricValues?.[0]?.value ?? 0),
+              visitors: Number(r.metricValues?.[1]?.value ?? 0),
+              sessions: Number(r.metricValues?.[2]?.value ?? 0),
+            },
+          });
+        }
+      }
+      return out;
+    },
+
     async execute(_creds, action) {
       return executeStub("Google Analytics", action);
     },
@@ -422,6 +659,14 @@ export function createResendConnector(
   return {
     provider: "resend",
     fetchImpl,
+    capabilities: {
+      canProvision: false,
+      canDeploy: false,
+      canSyncEnv: false,
+      canRollback: false,
+      canFetchAnalytics: true,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       const res = await providerFetch(fetchImpl, `${RESEND_API}/domains?limit=5`, {
@@ -475,6 +720,46 @@ export function createResendConnector(
     async dryRun(_creds, action, payload) {
       return dryRunStub("Resend", action, payload);
     },
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const res = await providerFetch(fetchImpl, `${RESEND_API}/emails`, {
+        headers: bearerHeaders(creds.token),
+      });
+      if (!res.ok) return [];
+      const payload = (await res.json()) as {
+        data?: Array<{
+          created_at?: string;
+          last_event?: string;
+          from?: string;
+        }>;
+      };
+      const byDay = new Map<string, { delivered: number; bounced: number }>();
+      for (const email of payload.data ?? []) {
+        const dt = email.created_at ? new Date(email.created_at) : null;
+        if (!dt || Number.isNaN(dt.getTime()) || dt < options.since) continue;
+        const key = dt.toISOString().slice(0, 10);
+        const cur = byDay.get(key) ?? { delivered: 0, bounced: 0 };
+        const ev = (email.last_event ?? "").toLowerCase();
+        if (ev === "bounced" || ev === "complained") cur.bounced += 1;
+        else cur.delivered += 1;
+        byDay.set(key, cur);
+      }
+      const out: ConnectorAnalyticsSample[] = [];
+      for (const [day, counts] of byDay.entries()) {
+        const start = new Date(`${day}T00:00:00.000Z`);
+        out.push({
+          serviceExternalId: options.resourceIds?.[0] ?? null,
+          category: "email",
+          bucketStart: start,
+          bucketEnd: new Date(start.getTime() + 24 * 60 * 60 * 1000),
+          metrics: {
+            delivered: counts.delivered,
+            bounced: counts.bounced,
+          },
+        });
+      }
+      return out;
+    },
+
     async execute(_creds, action) {
       return executeStub("Resend", action);
     },

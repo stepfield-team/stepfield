@@ -4,8 +4,9 @@ import viteReact from "@vitejs/plugin-react";
 import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   envDir: "../..",
+  oxc: command === "build" ? { jsx: { development: false } } : undefined,
   server: {
     port: 3001,
     headers: {
@@ -30,4 +31,4 @@ export default defineConfig({
     }),
     viteReact(),
   ],
-});
+}));

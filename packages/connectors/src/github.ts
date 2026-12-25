@@ -25,12 +25,39 @@ function isInstallationToken(creds: ConnectorCredentials): boolean {
   return creds.authMethod === "github_app" || creds.token.startsWith("ghs_");
 }
 
+function mapGitHubDeploymentState(
+  state: string | undefined,
+): SyncedDeployment["status"] {
+  switch ((state ?? "").toLowerCase()) {
+    case "success":
+      return "ready";
+    case "failure":
+    case "error":
+      return "error";
+    case "in_progress":
+    case "pending":
+      return "building";
+    case "inactive":
+      return "canceled";
+    default:
+      return "queued";
+  }
+}
+
 export function createGitHubConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
   return {
     provider: "github",
     fetchImpl,
+    capabilities: {
+      canProvision: false,
+      canDeploy: false,
+      canSyncEnv: false,
+      canRollback: false,
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+    },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
       if (isInstallationToken(creds)) {
@@ -120,51 +147,85 @@ export function createGitHubConnector(
       options,
     ): Promise<SyncedDeployment[]> {
       const limit = Math.min(options?.limit ?? 15, 50);
-      const repoName = options?.resourceId;
-      if (!repoName) {
-        const repos = await this.listResources(creds);
-        const first = repos[0];
-        if (!first) return [];
-        return this.listDeployments(creds, { resourceId: first.externalId, limit });
+      const repoName = options?.resourceId?.trim();
+      // Strictly require an explicit project repo; never fall back to an arbitrary account repo.
+      if (!repoName || !repoName.includes("/")) {
+        return [];
       }
 
       const res = await fetchImpl(
-        `${GITHUB_API}/repos/${repoName}/commits?per_page=${limit}`,
+        `${GITHUB_API}/repos/${repoName}/deployments?per_page=${limit}`,
         { headers: ghHeaders(creds.token) },
       );
       if (!res.ok) {
+        if (res.status === 404 || res.status === 403) return [];
         throw new Error(`GitHub listDeployments failed (${res.status})`);
       }
 
-      const commits = (await res.json()) as Array<{
+      const rawDeploys = (await res.json()) as Array<{
+        id: number;
         sha: string;
-        html_url: string;
-        commit: {
-          message: string;
-          author?: { name?: string; date?: string };
-        };
+        ref: string;
+        environment?: string;
+        description?: string | null;
+        created_at?: string;
+        updated_at?: string;
+        creator?: { login?: string };
       }>;
 
-      return commits.map((c) => {
-        const ts = c.commit.author?.date ? new Date(c.commit.author.date) : new Date();
-        return {
-          externalDeploymentId: `${repoName}@${c.sha.slice(0, 12)}`,
+      const results: SyncedDeployment[] = [];
+      for (const dep of rawDeploys.slice(0, limit)) {
+        let status: SyncedDeployment["status"] = "queued";
+        let targetUrl: string | null = null;
+        let finishedAt: Date | null = null;
+        try {
+          const stRes = await fetchImpl(
+            `${GITHUB_API}/repos/${repoName}/deployments/${dep.id}/statuses?per_page=1`,
+            { headers: ghHeaders(creds.token) },
+          );
+          if (stRes.ok) {
+            const statuses = (await stRes.json()) as Array<{
+              state?: string;
+              environment_url?: string | null;
+              log_url?: string | null;
+              updated_at?: string;
+            }>;
+            const latest = statuses[0];
+            if (latest) {
+              status = mapGitHubDeploymentState(latest.state);
+              targetUrl = latest.environment_url ?? latest.log_url ?? null;
+              if (status === "ready" || status === "error" || status === "canceled") {
+                finishedAt = latest.updated_at ? new Date(latest.updated_at) : null;
+              }
+            }
+          }
+        } catch {
+          // Keep default queued status if status lookup fails
+        }
+
+        const startedAt = dep.created_at ? new Date(dep.created_at) : new Date();
+        const env = (dep.environment ?? "production").toLowerCase();
+        results.push({
+          externalDeploymentId: `gh-dep-${dep.id}`,
           serviceExternalId: repoName,
-          commitSha: c.sha,
-          commitMessage: c.commit.message.split("\n")[0] ?? null,
-          branch: "main",
-          environment: "production",
-          status: "ready",
-          url: c.html_url,
-          preview: false,
-          startedAt: ts,
-          finishedAt: ts,
+          commitSha: dep.sha ?? null,
+          commitMessage: dep.description || `Deploy ${dep.ref} to ${dep.environment ?? "production"}`,
+          branch: dep.ref ?? null,
+          environment: env,
+          status,
+          url: targetUrl,
+          preview: env !== "production" && env !== "prod",
+          startedAt,
+          finishedAt,
           metadata: {
-            author: c.commit.author?.name ?? null,
             repo: repoName,
+            creator: dep.creator?.login ?? null,
+            githubDeploymentId: dep.id,
           },
-        };
-      });
+        });
+      }
+
+      return results;
     },
 
     async tailLogs(
@@ -172,12 +233,11 @@ export function createGitHubConnector(
       options,
     ): Promise<ConnectorLogEntry[]> {
       const limit = Math.min(options?.limit ?? 10, 30);
-      const repos = await this.listResources(creds);
-      const repo = repos[0];
-      if (!repo) return [];
+      const repoId = options?.resourceId?.trim();
+      if (!repoId || !repoId.includes("/")) return [];
 
       const res = await fetchImpl(
-        `${GITHUB_API}/repos/${repo.externalId}/actions/runs?per_page=${limit}`,
+        `${GITHUB_API}/repos/${repoId}/actions/runs?per_page=${limit}`,
         { headers: ghHeaders(creds.token) },
       );
       if (!res.ok) return [];
@@ -202,7 +262,7 @@ export function createGitHubConnector(
             : run.conclusion === "cancelled"
               ? "warn"
               : "info",
-        serviceName: repo.externalId,
+        serviceName: repoId,
         deploymentId: run.head_sha.slice(0, 12),
         message: `Workflow "${run.name}" ${run.status}${run.conclusion ? ` (${run.conclusion})` : ""} @ ${run.head_sha.slice(0, 7)}`,
       }));

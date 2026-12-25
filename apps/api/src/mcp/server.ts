@@ -19,11 +19,12 @@ import {
   services,
   spendSnapshots,
 } from "@stepfield/db/schema";
-import { and, desc, eq, ne } from "@stepfield/db/operators";
+import { and, desc, eq, isNotNull, ne, or } from "@stepfield/db/operators";
 import { z } from "zod";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getFreshCredentials } from "../lib/credentials";
+import { computeAnalyticsSummary } from "../routes/analytics";
 
 interface AgentContext {
   organizationId: string;
@@ -123,10 +124,12 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
     "stepfield_topology_get",
     {
       description:
-        "Returns connected services, providers, health statuses, and deployment edges for the consented workspace.",
-      inputSchema: z.object({}),
+        "Returns connected services, providers, health statuses, and deployment state for the workspace or a specific project.",
+      inputSchema: z.object({
+        projectId: z.string().optional(),
+      }),
     },
-    async () => {
+    async ({ projectId }) => {
       const gate = await authorizeTool(
         api,
         ctx,
@@ -139,18 +142,28 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
       const svcRows = await api.db
         .select()
         .from(services)
-        .where(eq(services.organizationId, ctx.organizationId))
+        .where(
+          projectId
+            ? and(
+                eq(services.organizationId, ctx.organizationId),
+                eq(services.projectId, projectId),
+              )
+            : eq(services.organizationId, ctx.organizationId),
+        )
         .orderBy(desc(services.lastSeenAt));
 
       return jsonResult({
         organizationId: ctx.organizationId,
+        projectId: projectId ?? null,
         serviceCount: svcRows.length,
         services: svcRows.map((s) => ({
           id: s.id,
+          projectId: s.projectId,
           name: s.name,
           provider: s.provider,
           kind: s.kind,
           status: s.status,
+          provisionState: s.provisionState,
           url: s.url,
           region: s.region,
           lastSeenAt: s.lastSeenAt.toISOString(),
@@ -162,12 +175,14 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
   server.registerTool(
     "stepfield_deployments_list",
     {
-      description: "Lists recent deployments and commit SHAs across connected providers.",
+      description:
+        "Lists recent project-repo and Stepfield-triggered deployments across connected providers.",
       inputSchema: z.object({
+        projectId: z.string().optional(),
         limit: z.number().int().min(1).max(50).default(15),
       }),
     },
-    async ({ limit }) => {
+    async ({ projectId, limit }) => {
       const gate = await authorizeTool(
         api,
         ctx,
@@ -177,17 +192,26 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
       );
       if (!gate.ok) return errorResult(gate.message);
 
+      const conditions = [
+        eq(deployments.organizationId, ctx.organizationId),
+        ne(deployments.origin, "legacy_unscoped"),
+        or(isNotNull(deployments.projectId), eq(deployments.origin, "stepfield")),
+      ];
+      if (projectId) conditions.push(eq(deployments.projectId, projectId));
+
       const rows = await api.db
         .select()
         .from(deployments)
-        .where(eq(deployments.organizationId, ctx.organizationId))
+        .where(and(...conditions))
         .orderBy(desc(deployments.startedAt))
         .limit(limit);
 
       return jsonResult({
         deployments: rows.map((d) => ({
           id: d.id,
+          projectId: d.projectId,
           provider: d.provider,
+          origin: d.origin,
           externalDeploymentId: d.externalDeploymentId,
           environment: d.environment,
           status: d.status,
@@ -198,6 +222,36 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
           startedAt: d.startedAt.toISOString(),
         })),
       });
+    },
+  );
+
+  server.registerTool(
+    "stepfield_analytics_get",
+    {
+      description:
+        "Returns unified analytics (deployments, service health, traffic, errors, uptime, email, spend) combined across all projects or scoped to a single projectId.",
+      inputSchema: z.object({
+        range: z.enum(["24h", "7d", "30d"]).default("7d"),
+        projectId: z.string().optional(),
+      }),
+    },
+    async ({ range, projectId }) => {
+      const gate = await authorizeTool(
+        api,
+        ctx,
+        "analytics.get",
+        ["releases:read"],
+        false,
+      );
+      if (!gate.ok) return errorResult(gate.message);
+
+      const summary = await computeAnalyticsSummary(
+        api,
+        ctx.organizationId,
+        range,
+        projectId ?? null,
+      );
+      return jsonResult(summary);
     },
   );
 
@@ -558,6 +612,119 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
         status: "pending",
         message:
           "Environment change proposal queued for human sign-off in console.stepfield.dev/approvals.",
+      });
+    },
+  );
+
+  server.registerTool(
+    "stepfield_service_deploy_propose",
+    {
+      description:
+        "Queues a human-gated single-service deploy proposal for a project's Infra Board. Never mutates production directly.",
+      inputSchema: z.object({
+        projectId: z.string().min(1),
+        serviceId: z.string().min(1),
+        reason: z.string().min(3).max(240),
+      }),
+    },
+    async ({ projectId, serviceId, reason }) => {
+      const gate = await authorizeTool(
+        api,
+        ctx,
+        "service.deploy.propose",
+        ["deployments:propose"],
+        true,
+      );
+      if (!gate.ok) return errorResult(gate.message);
+
+      const id = randomUUID();
+      const expiresAt = new Date(Date.now() + 60 * 60_000);
+      const [created] = await api.db
+        .insert(approvalRequests)
+        .values({
+          id,
+          organizationId: ctx.organizationId,
+          projectId,
+          requestedByActorType: "agent",
+          requestedByActorId: ctx.clientId,
+          action: "service:deploy",
+          targetSummary: `Deploy service ${serviceId} in project ${projectId}: ${reason}`,
+          payload: { projectId, serviceId, reason },
+          status: "pending",
+          expiresAt,
+        })
+        .returning();
+
+      api.events.publish(
+        makeStreamEvent(ctx.organizationId, "approval.created", {
+          approvalId: id,
+          action: "service:deploy",
+          source: "mcp",
+        }),
+      );
+
+      return jsonResult({
+        queued: true,
+        approvalId: created?.id ?? id,
+        status: "pending",
+        message:
+          "Service deploy proposal queued for human sign-off in console.stepfield.dev/approvals.",
+      });
+    },
+  );
+
+  server.registerTool(
+    "stepfield_stack_deploy_propose",
+    {
+      description:
+        "Queues a human-gated whole-stack deploy proposal across a project's staged Infra Board services.",
+      inputSchema: z.object({
+        projectId: z.string().min(1),
+        reason: z.string().min(3).max(240),
+      }),
+    },
+    async ({ projectId, reason }) => {
+      const gate = await authorizeTool(
+        api,
+        ctx,
+        "stack.deploy.propose",
+        ["deployments:propose"],
+        true,
+      );
+      if (!gate.ok) return errorResult(gate.message);
+
+      const id = randomUUID();
+      const expiresAt = new Date(Date.now() + 60 * 60_000);
+      const [created] = await api.db
+        .insert(approvalRequests)
+        .values({
+          id,
+          organizationId: ctx.organizationId,
+          projectId,
+          requestedByActorType: "agent",
+          requestedByActorId: ctx.clientId,
+          action: "stack:deploy",
+          targetSummary: `Deploy full stack for project ${projectId}: ${reason}`,
+          payload: { projectId, reason },
+          status: "pending",
+          expiresAt,
+        })
+        .returning();
+
+      api.events.publish(
+        makeStreamEvent(ctx.organizationId, "approval.created", {
+          approvalId: id,
+          action: "stack:deploy",
+          source: "mcp",
+        }),
+      );
+
+      return jsonResult({
+        queued: true,
+        approvalId: created?.id ?? id,
+        status: "pending",
+        message:
+          "Whole-stack deploy proposal queued for human sign-off in console.stepfield.dev/approvals.",
       });
     },
   );
