@@ -216,7 +216,7 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-      - name: Sync repo bundle & rebuild changed services (including missed deploys)
+      - name: Trigger Coolify rolling deploys for changed services (including missed deploys)
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -253,88 +253,18 @@ jobs:
             fi
           fi
 
-          # Stream clean source archive directly from runner (zero GitHub token needed on the VM,
-          # so transferring this repo to any other GitHub org/account requires zero VM changes).
-          tar \
-            --exclude='./.git' \
-            --exclude='./.github' \
-            --exclude='./node_modules' \
-            --exclude='./.next' \
-            --exclude='./.turbo' \
-            --exclude='./.env' \
-            --exclude='./.env.local' \
-            --exclude='./backup.key' \
-            --exclude='./.agents' \
-            --exclude='./.codex' \
-            --exclude='./.impeccable' \
-            --exclude='./.taste-skill' \
-            -czf /tmp/stepfield-deploy.tar.gz .
+          SERVICES=()
+          if [ "$DEPLOY_WEB" = "true" ]; then SERVICES+=("stepfield-web"); fi
+          if [ "$DEPLOY_APP" = "true" ]; then SERVICES+=("stepfield-app"); fi
+          if [ "$DEPLOY_API" = "true" ]; then SERVICES+=("stepfield-api"); fi
 
-          "${SSH_CMD[@]}" "mkdir -p '${TARGET_DIR}' && rm -rf '${TARGET_DIR:?}'/* && tar -xzf - -C '${TARGET_DIR}'" < /tmp/stepfield-deploy.tar.gz
-          rm -f /tmp/stepfield-deploy.tar.gz
-
-          SERVICES=""
-          if [ "$DEPLOY_WEB" = "true" ]; then SERVICES="${SERVICES} stepfield-web"; fi
-          if [ "$DEPLOY_APP" = "true" ]; then SERVICES="${SERVICES} stepfield-app"; fi
-          if [ "$DEPLOY_API" = "true" ]; then SERVICES="${SERVICES} stepfield-api"; fi
-
-          echo "Rebuilding & restarting:${SERVICES}"
-          "${SSH_CMD[@]}" bash -s -- "$TARGET_DIR" "$STATE_FILE" "$GITHUB_SHA" "$DEPLOY_WEB" "$DEPLOY_APP" "$DEPLOY_API" <<'REMOTE'
-          set -euo pipefail
-          TARGET_DIR="$1"
-          STATE_FILE="$2"
-          NEW_SHA="$3"
-          DEPLOY_WEB="$4"
-          DEPLOY_APP="$5"
-          DEPLOY_API="$6"
-
-          SERVICES=""
-          if [ "$DEPLOY_WEB" = "true" ]; then SERVICES="${SERVICES} stepfield-web"; fi
-          if [ "$DEPLOY_APP" = "true" ]; then SERVICES="${SERVICES} stepfield-app"; fi
-          if [ "$DEPLOY_API" = "true" ]; then SERVICES="${SERVICES} stepfield-api"; fi
-
-          docker compose -f "${TARGET_DIR}/docker-compose.yml" up -d --build ${SERVICES}
-
-          # Verify health before finishing
-          if [ "$DEPLOY_WEB" = "true" ]; then
-            for i in $(seq 1 20); do
-              if wget -qO- http://127.0.0.1:3200/ >/dev/null 2>&1; then
-                echo "stepfield-web healthy."
-                break
-              fi
-              sleep 2
-              if [ "$i" -eq 20 ]; then echo "ERROR: stepfield-web healthcheck failed" >&2; exit 1; fi
-            done
+          if [ "${#SERVICES[@]}" -eq 0 ]; then
+            echo "No Stepfield services to deploy."
+            exit 0
           fi
 
-          if [ "$DEPLOY_APP" = "true" ]; then
-            for i in $(seq 1 20); do
-              if wget -qO- http://127.0.0.1:3210/ >/dev/null 2>&1; then
-                echo "stepfield-app healthy."
-                break
-              fi
-              sleep 2
-              if [ "$i" -eq 20 ]; then echo "ERROR: stepfield-app healthcheck failed" >&2; exit 1; fi
-            done
-          fi
-
-          if [ "$DEPLOY_API" = "true" ]; then
-            for i in $(seq 1 20); do
-              if wget -qO- http://127.0.0.1:4200/health >/dev/null 2>&1; then
-                echo "stepfield-api healthy."
-                break
-              fi
-              sleep 2
-              if [ "$i" -eq 20 ]; then echo "ERROR: stepfield-api healthcheck failed" >&2; exit 1; fi
-            done
-          fi
-
-          # Record successful deploy SHA only after all healthchecks pass
-          printf '%s\n' "$NEW_SHA" > "$STATE_FILE"
-
-          # Remove dangling build images older than 7 days (keeps recent layers for quick rollback)
-          docker image prune -f --filter "until=168h" >/dev/null || true
-          REMOTE
+          echo "Triggering Coolify rolling deploys: ${SERVICES[*]}"
+          "${SSH_CMD[@]}" "/srv/infra/scripts/coolify-deploy.sh ${SERVICES[*]} && mkdir -p '$(dirname "$STATE_FILE")' && printf '%s\n' '${GITHUB_SHA}' > '${STATE_FILE}'"
 
       - name: Cleanup SSH key
         if: always()
