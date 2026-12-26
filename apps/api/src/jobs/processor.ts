@@ -355,11 +355,14 @@ export async function syncConnection(
         projectId: string;
       }> = [];
 
+      const COMPUTE_KINDS = new Set(["frontend", "fullstack", "api", "worker"]);
       for (const svc of syncedServices) {
         const [existing] = await api.db
           .select({
             id: services.id,
             projectId: services.projectId,
+            kind: services.kind,
+            config: services.config,
           })
           .from(services)
           .where(
@@ -375,6 +378,15 @@ export async function syncConnection(
         const inferredProjectId =
           existing?.projectId ?? (repoHint ? (projectByRepo.get(repoHint)?.id ?? null) : null);
 
+        // Preserve GitHub repo-detected kind (e.g. Next.js fullstack) across periodic provider syncs.
+        const existingCfg = (existing?.config ?? {}) as Record<string, unknown>;
+        const detectedKind =
+          typeof existingCfg.detectedKind === "string" && COMPUTE_KINDS.has(existingCfg.detectedKind)
+            ? existingCfg.detectedKind
+            : null;
+        const resolvedKind =
+          detectedKind && COMPUTE_KINDS.has(svc.kind) ? detectedKind : svc.kind;
+
         const now = new Date();
         const [upsertedSvc] = await api.db
           .insert(services)
@@ -386,7 +398,7 @@ export async function syncConnection(
             provider,
             externalId: svc.externalId,
             name: svc.name,
-            kind: svc.kind,
+            kind: resolvedKind,
             url: svc.url,
             region: svc.region,
             status: svc.status,
@@ -399,7 +411,7 @@ export async function syncConnection(
               projectId: inferredProjectId,
               providerConnectionId: connectionId,
               name: svc.name,
-              kind: svc.kind,
+              kind: resolvedKind,
               url: svc.url,
               region: svc.region,
               status: svc.status,

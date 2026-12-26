@@ -14,7 +14,7 @@ import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import { Reveal } from "./reveal";
 
 const STATEMENT =
-  "A strictly read-only analytical control plane for every service across your production stack. Map deployed infrastructure from your own accounts, unify deployments, logs, traffic, errors, and spend in one workspace, and feed safe context to your coding agents via Remote MCP.";
+  "One read-only workspace for your live production stack—unifying infrastructure, deployments, logs, and analytics for your team and coding agents.";
 
 const WORDS = STATEMENT.split(" ");
 
@@ -22,17 +22,17 @@ const PILLARS = [
   {
     icon: Bell,
     title: "Unified production analytics",
-    body: "Combine deployment velocity, PostHog and GA4 traffic, Sentry errors, uptime, email delivery, and cloud spend across all projects or one app.",
+    body: "Combine deploys, traffic, errors, uptime, email delivery, and cloud spend across all projects or one app.",
   },
   {
     icon: Grid,
     title: "One live infra board",
-    body: "Map every Vercel, Render, Railway, or Fly.io service, Supabase or Neon database, Upstash cache, and Cloudflare DNS zone with zero migration.",
+    body: "Map Vercel, Render, Railway, Fly.io, Coolify, databases, caches, and Cloudflare DNS with zero migration.",
   },
   {
     icon: ShieldCheck,
     title: "Strictly read-only by design",
-    body: "Zero write scopes, zero environment variable reads, and zero production blast radius—with every sync and MCP read recorded in audit.audit_events.",
+    body: "Zero write scopes, zero environment variable reads, and every sync or MCP query recorded in an append-only audit log.",
   },
 ];
 

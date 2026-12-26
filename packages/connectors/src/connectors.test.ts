@@ -16,8 +16,8 @@ import {
 import { createVercelConnector } from "./vercel";
 
 describe("provider catalog", () => {
-  it("lists all 17 Stepfield read-only providers with Cloudflare strictly DNS-only", () => {
-    assert.equal(PROVIDER_CATALOG.length, 17);
+  it("lists all 18 Stepfield read-only providers with Cloudflare strictly DNS-only", () => {
+    assert.equal(PROVIDER_CATALOG.length, 18);
     const cf = getProviderCatalogEntry("cloudflare_dns");
     assert.equal(cf.category, "dns");
     assert.ok(cf.leastPrivilegeScopes.every((s) => !/worker|r2|billing|write/i.test(s)));
@@ -739,6 +739,140 @@ describe("canonical externalAccountId uniqueness hygiene", () => {
     assert.ok(
       seenHeaders.some((h) => h.url.includes("/v2/runs") && h.envHeader === "production"),
     );
+  });
+
+  it("verifies Coolify read-only API, discovers apps/services/databases, lists deployments, and tails logs", async () => {
+    const coolify = getConnector("coolify", async (url) => {
+      const target = String(url);
+      if (target.endsWith("/api/v1/teams/current")) {
+        return new Response(JSON.stringify({ id: 0, name: "Root Team" }), { status: 200 });
+      }
+      if (target.endsWith("/api/v1/applications")) {
+        return new Response(
+          JSON.stringify([
+            {
+              uuid: "app_api",
+              name: "stepfield-api",
+              fqdn: "https://api.stepfield.dev,https://auth.stepfield.dev",
+              status: "running:healthy",
+              git_repository: "stepfield-team/stepfield.git",
+              git_branch: "main",
+              build_pack: "dockerfile",
+              dockerfile_location: "/dockerfiles/Dockerfile.api",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/api/v1/services")) {
+        return new Response(
+          JSON.stringify([
+            {
+              uuid: "svc_infra",
+              name: "Shared-Infra",
+              status: "running:healthy",
+              applications: [
+                {
+                  uuid: "sub_umami",
+                  name: "umami",
+                  fqdn: "https://analytics.anilight.live",
+                  status: "running:unknown",
+                  image: "ghcr.io/umami-software/umami:postgresql-latest",
+                },
+              ],
+              databases: [
+                {
+                  uuid: "db_pg",
+                  name: "postgres",
+                  status: "running:healthy",
+                  image: "postgres:17-bookworm",
+                },
+                {
+                  uuid: "db_redis",
+                  name: "redis",
+                  status: "running:healthy",
+                  image: "redis:7-alpine",
+                },
+              ],
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/api/v1/databases")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (target.includes("/api/v1/deployments/applications/app_api")) {
+        return new Response(
+          JSON.stringify({
+            count: 1,
+            deployments: [
+              {
+                deployment_uuid: "dep_1",
+                status: "finished",
+                commit: "80bac03727",
+                commit_message: "feat: coolify connector",
+                created_at: "2026-12-26T06:56:39Z",
+                updated_at: "2026-12-26T06:58:23Z",
+                is_api: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/api/v1/applications/app_api/logs")) {
+        return new Response(
+          JSON.stringify({
+            logs: "\u001B[32mServer listening on :4200\u001B[0m\nWARN slow query detected\nERROR upstream timeout\n",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const missingUrl = await coolify.verify({ token: "1|coolify_token" });
+    assert.equal(missingUrl.ok, false);
+
+    const ok = await coolify.verify({
+      token: "1|coolify_token",
+      regionUrl: "https://ops.anilight.live/",
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.externalAccountId, "coolify:ops.anilight.live:team:0");
+    assert.equal(ok.accountLabel, "ops.anilight.live · Root Team");
+
+    const resources = await coolify.listResources({
+      token: "1|coolify_token",
+      regionUrl: "https://ops.anilight.live",
+    });
+    assert.equal(resources.length, 4);
+    assert.equal(resources[0]?.externalId, "app_api");
+    assert.equal(resources[0]?.kind, "api");
+    assert.equal(resources[0]?.url, "https://api.stepfield.dev");
+    assert.equal(resources[0]?.metadata.repo, "stepfield-team/stepfield");
+    assert.equal(resources.find((r) => r.externalId === "db_pg")?.kind, "database");
+    assert.equal(resources.find((r) => r.externalId === "db_redis")?.kind, "cache");
+    assert.equal(resources.find((r) => r.externalId === "sub_umami")?.kind, "observability");
+
+    const deps = await coolify.listDeployments(
+      { token: "1|coolify_token", regionUrl: "https://ops.anilight.live" },
+      { resourceId: "app_api" },
+    );
+    assert.equal(deps.length, 1);
+    assert.equal(deps[0]?.externalDeploymentId, "dep_1");
+    assert.equal(deps[0]?.status, "ready");
+    assert.equal(deps[0]?.commitSha, "80bac03727");
+
+    const logs = await coolify.tailLogs(
+      { token: "1|coolify_token", regionUrl: "https://ops.anilight.live" },
+      { resourceId: "app_api", limit: 10 },
+    );
+    assert.equal(logs.length, 3);
+    assert.equal(logs[0]?.message, "Server listening on :4200");
+    assert.equal(logs[1]?.level, "warn");
+    assert.equal(logs[2]?.level, "error");
   });
 
   it("never emits generic placeholder IDs when providers return empty resource lists", async () => {

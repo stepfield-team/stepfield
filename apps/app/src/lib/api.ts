@@ -18,6 +18,7 @@ import type {
   OverviewSummary,
   Project,
   ProjectBoardResponse,
+  ProjectDetectedAppsResponse,
   SaveBoardLayoutInput,
   Service,
   SpendSnapshot,
@@ -296,6 +297,12 @@ export const api = {
   getProjectBoard: (projectIdOrSlug: string, orgId?: string) =>
     apiRequest<ProjectBoardResponse>(
       `/api/v1/projects/${encodeURIComponent(projectIdOrSlug)}/board`,
+      {},
+      orgId,
+    ),
+  getProjectDetectedApps: (projectIdOrSlug: string, orgId?: string, refresh = false) =>
+    apiRequest<ProjectDetectedAppsResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectIdOrSlug)}/board/detected-apps${refresh ? "?refresh=1" : ""}`,
       {},
       orgId,
     ),

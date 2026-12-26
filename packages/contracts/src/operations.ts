@@ -92,6 +92,7 @@ export type UpdateServiceInput = z.infer<typeof UpdateServiceSchema>;
 
 export const ServiceKindSchema = z.enum([
   "frontend",
+  "fullstack",
   "api",
   "worker",
   "database",

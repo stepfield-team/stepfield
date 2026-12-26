@@ -6,6 +6,7 @@ export const PROVIDER_IDS = [
   "railway",
   "fly",
   "netlify",
+  "coolify",
   "cloudflare_dns",
   "github",
   "supabase",

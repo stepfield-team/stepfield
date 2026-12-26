@@ -4,6 +4,7 @@ export type ProviderId =
   | "railway"
   | "fly"
   | "netlify"
+  | "coolify"
   | "cloudflare"
   | "github"
   | "supabase"
@@ -33,7 +34,7 @@ export interface Provider {
   signals: string;
 }
 
-/** 17 read-only, zero-migration connectors across hosting, DNS, GitHub, data, jobs, observability, and analytics. */
+/** 18 read-only, zero-migration connectors across hosting, self-hosted PaaS, DNS, GitHub, data, jobs, observability, and analytics. */
 export const PROVIDERS: Provider[] = [
   // Deployment
   {
@@ -75,6 +76,14 @@ export const PROVIDERS: Provider[] = [
     category: "deployment",
     method: "OAuth + Webhook",
     signals: "Site deploys, branch previews, build hooks, and function logs.",
+  },
+  {
+    id: "coolify",
+    name: "Coolify",
+    role: "Self-hosted PaaS",
+    category: "deployment",
+    method: "Read-only API Token",
+    signals: "Self-hosted apps, Compose stacks, databases, rolling deploys, and live container logs.",
   },
 
   // DNS & Source (Cloudflare strictly DNS read-only; GitHub metadata/deployments/Actions read-only)

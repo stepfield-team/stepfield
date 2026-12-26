@@ -7,7 +7,12 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { Activity, GitBranch, Globe, HardDrive, Loader2, Server } from "lucide-react";
+import { Activity, GitBranch, Globe, HardDrive, Layers, Loader2, Server } from "lucide-react";
+import {
+  FrameworkMark,
+  formatServiceKindLabel,
+  resolveFrameworkIconKey,
+} from "~/components/framework-marks";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 
 export type InfraFlowNodeData = {
@@ -66,6 +71,8 @@ function FooterIcon({ kind }: { kind: BoardNode["kind"] }) {
   switch (kind) {
     case "repo":
       return <GitBranch className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
+    case "fullstack":
+      return <Layers className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
     case "dns":
     case "frontend":
       return <Globe className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
@@ -92,6 +99,8 @@ export const InfraServiceNode = memo(function InfraServiceNode({
   const isConnecting = useConnection((c) => c.inProgress);
 
   const footerText = node.attachedLabel ?? node.accountLabel ?? node.provider;
+  const hasFrameworkIcon = Boolean(resolveFrameworkIconKey(node.framework));
+  const kindLabel = formatServiceKindLabel(node.kind);
 
   const slotVisibility = isConnecting
     ? "opacity-100 scale-100"
@@ -162,8 +171,21 @@ export const InfraServiceNode = memo(function InfraServiceNode({
               )}
               <span>{visual.label}</span>
             </span>
-            <span className="truncate font-mono text-xs text-muted-foreground/80">
-              {node.kind}
+            <span
+              title={
+                node.frameworkLabel
+                  ? `${node.frameworkLabel} · ${kindLabel}`
+                  : kindLabel
+              }
+              className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-xs text-muted-foreground/90"
+            >
+              {hasFrameworkIcon ? (
+                <FrameworkMark
+                  framework={node.framework}
+                  className="size-3.5 shrink-0 text-foreground/80"
+                />
+              ) : null}
+              <span className="truncate">{kindLabel}</span>
             </span>
           </div>
         </div>

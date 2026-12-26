@@ -9,6 +9,7 @@ import {
   createUpstashConnector,
 } from "./providers/data-jobs";
 import {
+  createCoolifyConnector,
   createFlyConnector,
   createNetlifyConnector,
   createRailwayConnector,
@@ -30,6 +31,7 @@ export * from "./types";
 export * from "./http";
 export * from "./oauth";
 export * from "./github";
+export * from "./repo-detector";
 export * from "./vercel";
 export * from "./cloudflare-dns";
 export * from "./providers/hosting";
@@ -55,6 +57,8 @@ export function getConnector(
       return createFlyConnector(fetchImpl);
     case "netlify":
       return createNetlifyConnector(fetchImpl);
+    case "coolify":
+      return createCoolifyConnector(fetchImpl);
     case "supabase":
       return createSupabaseConnector(fetchImpl);
     case "neon":

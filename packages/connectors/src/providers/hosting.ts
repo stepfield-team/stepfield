@@ -1107,3 +1107,516 @@ export function createNetlifyConnector(
     },
   };
 }
+
+function normalizeCoolifyBaseUrl(raw: string | undefined): {
+  apiBase: string;
+  origin: string;
+  host: string;
+} {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    throw new Error(
+      "Coolify requires your instance URL (e.g. https://coolify.yourdomain.com).",
+    );
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error("Invalid Coolify instance URL.");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Coolify instance URL must use http:// or https://.");
+  }
+  const hostLower = parsed.hostname.toLowerCase();
+  if (
+    hostLower === "169.254.169.254" ||
+    hostLower.startsWith("169.254.") ||
+    hostLower === "metadata.google.internal"
+  ) {
+    throw new Error("Coolify instance URL cannot target cloud metadata endpoints.");
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, "").replace(/\/api\/v1$/i, "");
+  const origin = `${parsed.origin}${cleanPath}`;
+  return {
+    apiBase: `${origin}/api/v1`,
+    origin,
+    host: parsed.host,
+  };
+}
+
+function normalizeCoolifyRepo(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^git@github\.com:/i, "")
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+  return cleaned.includes("/") ? cleaned : null;
+}
+
+function firstCoolifyUrl(fqdn: string | null | undefined): string | null {
+  if (!fqdn) return null;
+  const first = fqdn
+    .split(",")
+    .map((s) => s.trim())
+    .find(Boolean);
+  if (!first) return null;
+  return /^https?:\/\//i.test(first) ? first : `https://${first}`;
+}
+
+function mapCoolifyServiceStatus(raw: string | null | undefined): SyncedService["status"] {
+  const s = (raw ?? "").toLowerCase();
+  if (s.startsWith("running:unhealthy") || s.includes("degraded") || s.includes("restarting")) {
+    return "degraded";
+  }
+  if (s.startsWith("running")) return "healthy";
+  if (s.startsWith("exited") || s.startsWith("stopped") || s.startsWith("dead")) {
+    return "down";
+  }
+  return "unknown";
+}
+
+function mapCoolifyDeployStatus(
+  raw: string | null | undefined,
+): SyncedDeployment["status"] {
+  switch ((raw ?? "").toLowerCase()) {
+    case "finished":
+    case "finished_successfully":
+    case "success":
+      return "ready";
+    case "failed":
+    case "error":
+      return "error";
+    case "in_progress":
+    case "running":
+      return "building";
+    case "cancelled-by-user":
+    case "cancelled":
+    case "canceled":
+      return "canceled";
+    default:
+      return "queued";
+  }
+}
+
+function inferCoolifyKind(
+  name: string,
+  imageOrType?: string | null,
+  fallback: SyncedService["kind"] = "api",
+): SyncedService["kind"] {
+  const combined = `${name} ${imageOrType ?? ""}`.toLowerCase();
+  if (/umami|plausible|posthog|grafana|prometheus/.test(combined)) return "observability";
+  if (/redis|valkey|dragonfly|memcached/.test(combined)) return "cache";
+  if (
+    fallback === "database" ||
+    /postgres|pgbouncer|mysql|mariadb|mongo|clickhouse|cockroach/.test(combined)
+  ) {
+    return "database";
+  }
+  if (/inngest|bull|queue|rabbitmq|kafka/.test(combined)) return "queue";
+  if (/pipeline|worker|cron|job|transmission/.test(combined)) return "worker";
+  if (/api|proxy|backend|server|gateway|auth/.test(combined)) return "api";
+  if (/web|app|site|frontend|docs|ui|static-nginx/.test(combined)) return "frontend";
+  return fallback;
+}
+
+const ANSI_ESCAPE_RE = /\u001B\[[0-9;]*[A-Za-z]/g;
+
+export function createCoolifyConnector(
+  fetchImpl: typeof fetch = fetch,
+): ProviderConnector {
+  return {
+    provider: "coolify",
+    fetchImpl,
+    capabilities: {
+      canFetchAnalytics: false,
+      canFetchSpend: false,
+      canTailLogs: true,
+    },
+
+    async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
+      let base: ReturnType<typeof normalizeCoolifyBaseUrl>;
+      try {
+        base = normalizeCoolifyBaseUrl(creds.regionUrl);
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : "Invalid Coolify instance URL.",
+        };
+      }
+
+      const res = await providerFetch(fetchImpl, `${base.apiBase}/applications`, {
+        headers: bearerHeaders(creds.token),
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          message:
+            res.status === 401 || res.status === 403
+              ? `Coolify API rejected the token (${res.status}). Ensure API access is enabled and the token has read permission.`
+              : `Coolify API returned ${res.status}`,
+        };
+      }
+
+      let externalAccountId = `coolify:${base.host.toLowerCase()}`;
+      let accountLabel = base.host;
+
+      try {
+        const teamRes = await providerFetch(fetchImpl, `${base.apiBase}/teams/current`, {
+          headers: bearerHeaders(creds.token),
+        });
+        if (teamRes.ok) {
+          const team = (await teamRes.json()) as { id?: number | string; name?: string };
+          if (team.id !== undefined && team.id !== null) {
+            externalAccountId = `coolify:${base.host.toLowerCase()}:team:${team.id}`;
+          }
+          if (team.name?.trim()) {
+            accountLabel = `${base.host} · ${team.name.trim()}`;
+          }
+        }
+      } catch {
+        // Non-fatal: scoped tokens may not have /teams/current permission.
+      }
+
+      return {
+        ok: true,
+        externalAccountId,
+        accountLabel,
+      };
+    },
+
+    async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {
+      const base = normalizeCoolifyBaseUrl(creds.regionUrl);
+      const headers = bearerHeaders(creds.token);
+
+      const [appsRes, servicesRes, dbsRes] = await Promise.allSettled([
+        providerFetch(fetchImpl, `${base.apiBase}/applications`, { headers }),
+        providerFetch(fetchImpl, `${base.apiBase}/services`, { headers }),
+        providerFetch(fetchImpl, `${base.apiBase}/databases`, { headers }),
+      ]);
+
+      if (appsRes.status === "fulfilled" && !appsRes.value.ok) {
+        if (appsRes.value.status === 401 || appsRes.value.status === 403) {
+          throw new Error(`Coolify listResources failed (${appsRes.value.status})`);
+        }
+      }
+
+      const out: SyncedService[] = [];
+      const seen = new Set<string>();
+
+      if (appsRes.status === "fulfilled" && appsRes.value.ok) {
+        const apps = (await appsRes.value.json()) as Array<{
+          uuid: string;
+          name: string;
+          fqdn?: string | null;
+          status?: string | null;
+          git_repository?: string | null;
+          git_branch?: string | null;
+          build_pack?: string | null;
+          base_directory?: string | null;
+          dockerfile_location?: string | null;
+        }>;
+        for (const app of Array.isArray(apps) ? apps : []) {
+          if (!app.uuid || seen.has(app.uuid)) continue;
+          seen.add(app.uuid);
+          const repo = normalizeCoolifyRepo(app.git_repository);
+          const normalizedBaseDir = app.base_directory
+            ? app.base_directory.replace(/^\/+/, "").replace(/\/+$/, "") || "."
+            : null;
+          out.push({
+            externalId: app.uuid,
+            name: app.name,
+            kind: inferCoolifyKind(app.name, app.dockerfile_location, "api"),
+            url: firstCoolifyUrl(app.fqdn),
+            region: base.host,
+            status: mapCoolifyServiceStatus(app.status),
+            metadata: {
+              coolifyType: "application",
+              repo,
+              repoFullName: repo,
+              branch: app.git_branch ?? null,
+              buildPack: app.build_pack ?? null,
+              rootDirectory: normalizedBaseDir,
+              dockerfile: app.dockerfile_location ?? null,
+              rawStatus: app.status ?? null,
+            },
+          });
+        }
+      }
+
+      if (servicesRes.status === "fulfilled" && servicesRes.value.ok) {
+        const stacks = (await servicesRes.value.json()) as Array<{
+          uuid: string;
+          name: string;
+          status?: string | null;
+          applications?: Array<{
+            uuid: string;
+            name: string;
+            fqdn?: string | null;
+            status?: string | null;
+            image?: string | null;
+          }>;
+          databases?: Array<{
+            uuid: string;
+            name: string;
+            status?: string | null;
+            image?: string | null;
+          }>;
+        }>;
+        for (const stack of Array.isArray(stacks) ? stacks : []) {
+          for (const sub of stack.applications ?? []) {
+            if (!sub.uuid || seen.has(sub.uuid)) continue;
+            seen.add(sub.uuid);
+            out.push({
+              externalId: sub.uuid,
+              name: sub.name,
+              kind: inferCoolifyKind(sub.name, sub.image, "worker"),
+              url: firstCoolifyUrl(sub.fqdn),
+              region: base.host,
+              status: mapCoolifyServiceStatus(sub.status ?? stack.status),
+              metadata: {
+                coolifyType: "service_app",
+                serviceStack: stack.name,
+                serviceStackUuid: stack.uuid,
+                image: sub.image ?? null,
+                rawStatus: sub.status ?? null,
+              },
+            });
+          }
+          for (const db of stack.databases ?? []) {
+            if (!db.uuid || seen.has(db.uuid)) continue;
+            seen.add(db.uuid);
+            out.push({
+              externalId: db.uuid,
+              name: db.name,
+              kind: inferCoolifyKind(db.name, db.image, "database"),
+              url: null,
+              region: base.host,
+              status: mapCoolifyServiceStatus(db.status ?? stack.status),
+              metadata: {
+                coolifyType: "service_db",
+                serviceStack: stack.name,
+                serviceStackUuid: stack.uuid,
+                image: db.image ?? null,
+                rawStatus: db.status ?? null,
+              },
+            });
+          }
+        }
+      }
+
+      if (dbsRes.status === "fulfilled" && dbsRes.value.ok) {
+        const dbs = (await dbsRes.value.json()) as Array<{
+          uuid: string;
+          name: string;
+          type?: string | null;
+          status?: string | null;
+          image?: string | null;
+        }>;
+        for (const db of Array.isArray(dbs) ? dbs : []) {
+          if (!db.uuid || seen.has(db.uuid)) continue;
+          seen.add(db.uuid);
+          out.push({
+            externalId: db.uuid,
+            name: db.name,
+            kind: inferCoolifyKind(db.name, db.type ?? db.image, "database"),
+            url: null,
+            region: base.host,
+            status: mapCoolifyServiceStatus(db.status),
+            metadata: {
+              coolifyType: "database",
+              dbType: db.type ?? null,
+              image: db.image ?? null,
+              rawStatus: db.status ?? null,
+            },
+          });
+        }
+      }
+
+      return out;
+    },
+
+    async listDeployments(
+      creds: ConnectorCredentials,
+      options,
+    ): Promise<SyncedDeployment[]> {
+      const base = normalizeCoolifyBaseUrl(creds.regionUrl);
+      const limit = Math.min(options?.limit ?? 15, 50);
+      const headers = bearerHeaders(creds.token);
+
+      const fetchForApp = async (appUuid: string): Promise<SyncedDeployment[]> => {
+        const res = await providerFetch(
+          fetchImpl,
+          `${base.apiBase}/deployments/applications/${encodeURIComponent(appUuid)}?take=${limit}`,
+          { headers },
+        );
+        if (!res.ok) return [];
+        const payload = (await res.json()) as
+          | {
+              deployments?: Array<{
+                deployment_uuid: string;
+                status?: string;
+                commit?: string | null;
+                commit_message?: string | null;
+                created_at?: string;
+                updated_at?: string;
+                is_webhook?: boolean;
+                is_api?: boolean;
+              }>;
+            }
+          | Array<{
+              deployment_uuid: string;
+              status?: string;
+              commit?: string | null;
+              commit_message?: string | null;
+              created_at?: string;
+              updated_at?: string;
+              is_webhook?: boolean;
+              is_api?: boolean;
+            }>;
+        const rows = Array.isArray(payload) ? payload : (payload.deployments ?? []);
+        return rows.map((dep) => {
+          const status = mapCoolifyDeployStatus(dep.status);
+          const finished =
+            status === "ready" || status === "error" || status === "canceled"
+              ? dep.updated_at
+                ? safeIsoDate(dep.updated_at)
+                : null
+              : null;
+          return {
+            externalDeploymentId: dep.deployment_uuid,
+            serviceExternalId: appUuid,
+            commitSha: dep.commit ?? null,
+            commitMessage: dep.commit_message?.trim() || null,
+            branch: null,
+            environment: "production",
+            status,
+            url: null,
+            preview: false,
+            startedAt: safeIsoDate(dep.created_at),
+            finishedAt: finished,
+            metadata: {
+              rawStatus: dep.status ?? null,
+              trigger: dep.is_webhook ? "webhook" : dep.is_api ? "api" : "manual",
+            },
+          };
+        });
+      };
+
+      if (options?.resourceId) {
+        return fetchForApp(options.resourceId);
+      }
+
+      const appsRes = await providerFetch(fetchImpl, `${base.apiBase}/applications`, {
+        headers,
+      });
+      if (!appsRes.ok) return [];
+      const apps = (await appsRes.json()) as Array<{ uuid: string }>;
+      const all: SyncedDeployment[] = [];
+      for (const app of (Array.isArray(apps) ? apps : []).slice(0, 5)) {
+        const batch = await fetchForApp(app.uuid);
+        all.push(...batch);
+      }
+      return all.slice(0, limit);
+    },
+
+    async tailLogs(
+      creds: ConnectorCredentials,
+      options,
+    ): Promise<ConnectorLogEntry[]> {
+      const base = normalizeCoolifyBaseUrl(creds.regionUrl);
+      const limit = Math.min(options?.limit ?? 60, 200);
+      const appUuid = options?.resourceId;
+      if (!appUuid) return [];
+
+      const res = await providerFetch(
+        fetchImpl,
+        `${base.apiBase}/applications/${encodeURIComponent(appUuid)}/logs?lines=${limit}`,
+        { headers: bearerHeaders(creds.token) },
+      );
+      if (!res.ok) return [];
+      const payload = (await res.json()) as { logs?: string };
+      const rawLogs = typeof payload.logs === "string" ? payload.logs : "";
+      if (!rawLogs.trim()) return [];
+
+      const lines = rawLogs
+        .replace(ANSI_ESCAPE_RE, "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(-limit);
+
+      const nowIso = new Date().toISOString();
+      return lines.map((line, idx) => {
+        const lower = line.toLowerCase();
+        const level: ConnectorLogEntry["level"] =
+          /\b(error|fatal|exception|panic|err)\b/.test(lower)
+            ? "error"
+            : /\b(warn|warning)\b/.test(lower)
+              ? "warn"
+              : "info";
+        return {
+          id: `coolify-log-${appUuid}-${idx}`,
+          timestamp: nowIso,
+          level,
+          serviceName: appUuid,
+          deploymentId: options?.deploymentId ?? null,
+          message: line,
+        };
+      });
+    },
+
+    async getDeploymentStatus(creds, options) {
+      const base = normalizeCoolifyBaseUrl(creds.regionUrl);
+      const headers = bearerHeaders(creds.token);
+      try {
+        if (options.deploymentId) {
+          const res = await providerFetch(
+            fetchImpl,
+            `${base.apiBase}/deployments/${encodeURIComponent(options.deploymentId)}`,
+            { headers },
+          );
+          if (res.ok) {
+            const dep = (await res.json()) as {
+              deployment_uuid?: string;
+              status?: string;
+            };
+            if (dep.deployment_uuid) {
+              return {
+                deploymentId: dep.deployment_uuid,
+                status: mapCoolifyDeployStatus(dep.status),
+                url: null,
+                rawStatus: dep.status ?? null,
+              };
+            }
+          }
+        }
+        if (options.resourceId) {
+          const list = await this.listDeployments(creds, {
+            resourceId: options.resourceId,
+            limit: 1,
+          });
+          const latest = list[0];
+          if (latest) {
+            return {
+              deploymentId: latest.externalDeploymentId,
+              status: latest.status,
+              url: latest.url,
+              rawStatus: String(latest.metadata.rawStatus ?? ""),
+            };
+          }
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+
+    verifyWebhook() {
+      return false;
+    },
+  };
+}

@@ -25,6 +25,7 @@ export function tierForServiceKind(kind: BoardNode["kind"]): number {
     case "dns":
     case "repo":
       return 0;
+    case "fullstack":
     case "frontend":
       return 1;
     case "api":
@@ -47,8 +48,10 @@ function subOrderForKind(kind: BoardNode["kind"]): number {
       return 0;
     case "repo":
       return 1;
-    case "frontend":
+    case "fullstack":
       return 0;
+    case "frontend":
+      return 1;
     case "api":
       return 0;
     case "worker":

@@ -209,17 +209,35 @@ export function createVercelConnector(
           id: string;
           name: string;
           framework?: string | null;
+          rootDirectory?: string | null;
           targets?: { production?: { url?: string; readyState?: string } };
-          link?: { org?: string; repo?: string };
+          link?: { org?: string; repo?: string; productionBranch?: string };
         }>;
       };
 
+      const API_FRAMEWORKS = new Set([
+        "hono",
+        "express",
+        "fastify",
+        "nestjs",
+        "elysia",
+        "fastapi",
+        "flask",
+        "django",
+        "python",
+        "nitro",
+      ]);
+
       return (data.projects ?? []).map((p) => {
         const prodState = p.targets?.production?.readyState;
+        const fw = (p.framework ?? "").toLowerCase();
+        const inferredKind: SyncedService["kind"] = API_FRAMEWORKS.has(fw)
+          ? "api"
+          : "frontend";
         return {
           externalId: p.id,
           name: p.name,
-          kind: "frontend",
+          kind: inferredKind,
           url: p.targets?.production?.url
             ? `https://${p.targets.production.url}`
             : null,
@@ -232,6 +250,8 @@ export function createVercelConnector(
                 : "unknown",
           metadata: {
             framework: p.framework ?? null,
+            rootDirectory: p.rootDirectory ?? null,
+            branch: p.link?.productionBranch ?? null,
             repo:
               p.link?.org && p.link?.repo
                 ? `${p.link.org}/${p.link.repo}`

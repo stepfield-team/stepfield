@@ -18,6 +18,7 @@ import { api } from "~/lib/api";
 
 const POPULAR_CONNECT_ORDER: readonly ProviderId[] = [
   "vercel",
+  "coolify",
   "railway",
   "render",
   "fly",
@@ -135,6 +136,7 @@ export function AddServiceDialog({
 
   function invalidateAll() {
     void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+    void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] });
     void queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] });
     void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
     void queryClient.invalidateQueries({ queryKey: ["deployments", orgId] });

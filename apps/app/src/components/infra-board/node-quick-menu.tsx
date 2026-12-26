@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Unlink,
 } from "lucide-react";
+import { formatServiceKindLabel } from "~/components/framework-marks";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 
 export type InspectorInitialTab = "deployments" | "logs" | "details";
@@ -31,6 +32,7 @@ const PROVIDER_NAMES: Partial<Record<ProviderId, string>> = {
   railway: "Railway",
   fly: "Fly.io",
   netlify: "Netlify",
+  coolify: "Coolify",
   neon: "Neon",
   supabase: "Supabase",
   upstash: "Upstash",
@@ -47,6 +49,7 @@ const PROVIDER_NAMES: Partial<Record<ProviderId, string>> = {
 function isComputeKind(kind: BoardNode["kind"]): boolean {
   return (
     kind === "frontend" ||
+    kind === "fullstack" ||
     kind === "api" ||
     kind === "worker" ||
     kind === "queue"
@@ -136,7 +139,10 @@ export function NodeQuickMenu({
                 {node.label}
               </p>
               <p className="mt-0.5 truncate font-mono text-xs/tight text-muted-foreground">
-                {providerLabel} · {node.kind}
+                {providerLabel} ·{" "}
+                {node.frameworkLabel
+                  ? `${node.frameworkLabel} (${formatServiceKindLabel(node.kind)})`
+                  : formatServiceKindLabel(node.kind)}
               </p>
             </div>
           </div>

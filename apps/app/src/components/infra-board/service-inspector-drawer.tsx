@@ -10,6 +10,11 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  FrameworkMark,
+  formatServiceKindLabel,
+  resolveFrameworkIconKey,
+} from "~/components/framework-marks";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { StatusPill, formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
@@ -24,6 +29,7 @@ const PROVIDER_LABELS: Partial<Record<ProviderId, string>> = {
   railway: "Railway",
   fly: "Fly.io",
   netlify: "Netlify",
+  coolify: "Coolify",
   neon: "Neon",
   supabase: "Supabase",
   upstash: "Upstash",
@@ -99,7 +105,8 @@ export function ServiceInspectorDrawer({
   const isHostingProvider =
     node.provider === "railway" ||
     node.provider === "vercel" ||
-    node.provider === "render";
+    node.provider === "render" ||
+    node.provider === "coolify";
 
   const shouldStreamLogs = Boolean(
     isOpen &&
@@ -199,6 +206,7 @@ export function ServiceInspectorDrawer({
     mutationFn: () => api.removeBoardService(projectId, node.id, orgId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] });
       void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] });
       onNotice({
@@ -248,7 +256,8 @@ export function ServiceInspectorDrawer({
             </h2>
           </div>
           <p className="mt-1 truncate text-xs text-muted-foreground">
-            {node.accountLabel ? `${node.accountLabel}` : providerLabel} · {node.kind}
+            {node.accountLabel ? `${node.accountLabel}` : providerLabel} ·{" "}
+            {formatServiceKindLabel(node.kind)}
           </p>
         </div>
 
@@ -489,8 +498,27 @@ export function ServiceInspectorDrawer({
               </div>
               <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                 <dt className="text-muted-foreground">Type</dt>
-                <dd className="font-mono text-foreground">{node.kind}</dd>
+                <dd className="font-mono text-foreground">
+                  {formatServiceKindLabel(node.kind)}
+                </dd>
               </div>
+              {node.frameworkLabel ? (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <dt className="text-muted-foreground">Framework</dt>
+                  <dd className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    {resolveFrameworkIconKey(node.framework) ? (
+                      <FrameworkMark framework={node.framework} className="size-3.5" />
+                    ) : null}
+                    <span>{node.frameworkLabel}</span>
+                  </dd>
+                </div>
+              ) : null}
+              {node.rootDirectory ? (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <dt className="text-muted-foreground">Root directory</dt>
+                  <dd className="truncate font-mono text-foreground">{node.rootDirectory}</dd>
+                </div>
+              ) : null}
               {node.region ? (
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <dt className="text-muted-foreground">Region</dt>

@@ -14,7 +14,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@stepfield/ui/tooltip";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Background,
   BackgroundVariant,
@@ -66,6 +66,7 @@ import { EdgeQuickMenu } from "./edge-quick-menu";
 import { InfraDotConnectorEdge, type InfraDotEdge } from "./infra-dot-edge";
 import { InfraServiceNode, type InfraFlowNode } from "./infra-service-node";
 import { NodeQuickMenu, type InspectorInitialTab } from "./node-quick-menu";
+import { RepoTreePanel } from "./repo-tree-panel";
 import {
   ServiceInspectorDrawer,
   type DrawerTab,
@@ -160,15 +161,76 @@ function InfraCanvasInner({
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [layersMenuOpen, setLayersMenuOpen] = useState(false);
   const [syncingBoard, setSyncingBoard] = useState(false);
+  const [refreshingTree, setRefreshingTree] = useState(false);
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [layoutRevision, setLayoutRevision] = useState(0);
   const [isInteracting, setIsInteracting] = useState(false);
   const saveTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
+  const lastEnrichedScanRef = useRef<string | null>(null);
   const localPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedNodeIdRef = useRef<string | null>(null);
   selectedNodeIdRef.current = selectedNodeId;
+
+  const detectedAppsQuery = useQuery({
+    queryKey: ["project-detected-apps", orgId, projectId],
+    queryFn: () => api.getProjectDetectedApps(projectId, orgId),
+    enabled: Boolean(orgId && projectId),
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  useEffect(() => {
+    const res = detectedAppsQuery.data;
+    if (!res || !res.enrichedCount || res.enrichedCount <= 0) return;
+    if (lastEnrichedScanRef.current === res.scannedAt) return;
+    lastEnrichedScanRef.current = res.scannedAt;
+    void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+    void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
+  }, [detectedAppsQuery.data, orgId, projectId, queryClient]);
+
+  const handleRefreshDetectedApps = useCallback(async () => {
+    if (refreshingTree || !orgId || !projectId) return;
+    setRefreshingTree(true);
+    try {
+      const fresh = await api.getProjectDetectedApps(projectId, orgId, true);
+      queryClient.setQueryData(["project-detected-apps", orgId, projectId], fresh);
+      if (fresh.enrichedCount && fresh.enrichedCount > 0) {
+        lastEnrichedScanRef.current = fresh.scannedAt;
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] }),
+          queryClient.invalidateQueries({ queryKey: ["services", orgId] }),
+        ]);
+      }
+      onNotice({
+        kind: "ok",
+        text: `Scanned repository tree (${fresh.apps.length} deployable ${fresh.apps.length === 1 ? "app" : "apps"} detected).`,
+      });
+    } catch (err) {
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not rescan repository tree.",
+      });
+    } finally {
+      setRefreshingTree(false);
+    }
+  }, [refreshingTree, orgId, projectId, queryClient, onNotice]);
+
+  const handleSelectMappedNode = useCallback(
+    (serviceId: string) => {
+      setQuickMenu(null);
+      setEdgeMenu(null);
+      setSelectedNodeId(serviceId);
+      void rf.fitView({
+        nodes: [{ id: serviceId }],
+        duration: 280,
+        maxZoom: 1.05,
+        padding: 0.45,
+      });
+    },
+    [rf],
+  );
 
   useEffect(() => {
     return () => {
@@ -405,6 +467,7 @@ function InfraCanvasInner({
     mutationFn: (node: BoardNode) => api.removeBoardService(projectId, node.id, orgId),
     onSuccess: (_res, node) => {
       void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] });
       void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] });
       if (selectedNodeId === node.id) setSelectedNodeId(null);
@@ -438,6 +501,7 @@ function InfraCanvasInner({
       );
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] }),
         queryClient.invalidateQueries({ queryKey: ["deployments", orgId] }),
         queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] }),
       ]);
@@ -754,6 +818,17 @@ function InfraCanvasInner({
             color={BG_DOT_COLOR}
           />
         </ReactFlow>
+
+        {/* Top-Left Collapsible Project Tree (GitHub deployables & board mapping) */}
+        <RepoTreePanel
+          data={detectedAppsQuery.data}
+          isLoading={detectedAppsQuery.isLoading}
+          isRefreshing={refreshingTree || detectedAppsQuery.isFetching}
+          selectedNodeId={selectedNodeId}
+          onRefresh={() => void handleRefreshDetectedApps()}
+          onSelectMappedNode={handleSelectMappedNode}
+          onOpenMapServices={() => onAddDialogOpenChange(true)}
+        />
 
         {/* Top-Right Action Cluster — glides smoothly beside the Inspector Drawer */}
         <div

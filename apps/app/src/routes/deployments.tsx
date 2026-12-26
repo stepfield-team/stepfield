@@ -197,7 +197,7 @@ export function DeploymentsPage() {
             projectId
               ? "Map live hosting services on this project's Infra Board or sync a connected provider to view releases."
               : allItems.length === 0
-                ? "Create a project and map your deployed services from Vercel, Railway, Render, Fly.io, Netlify, or GitHub to start tracking releases."
+                ? "Create a project and map your deployed services from Vercel, Railway, Render, Fly.io, Netlify, Coolify, or GitHub to start tracking releases."
                 : "Try clearing your search, source, or status filter."
           }
         />

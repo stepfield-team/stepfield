@@ -24,10 +24,66 @@ export const BoardNodeSchema = z.object({
   positionX: z.number().nullable(),
   positionY: z.number().nullable(),
   attachedLabel: z.string().nullable(),
+  framework: z.string().nullable().optional(),
+  frameworkLabel: z.string().nullable().optional(),
+  rootDirectory: z.string().nullable().optional(),
   config: z.record(z.string(), z.unknown()),
   accountLabel: z.string().nullable(),
 });
 export type BoardNode = z.infer<typeof BoardNodeSchema>;
+
+export const DetectedAppKindSchema = z.enum([
+  "frontend",
+  "fullstack",
+  "api",
+  "worker",
+]);
+export type DetectedAppKind = z.infer<typeof DetectedAppKindSchema>;
+
+export const DetectedRepoAppSchema = z.object({
+  id: z.string(),
+  repoFullName: z.string(),
+  branch: z.string(),
+  name: z.string(),
+  packageName: z.string().nullable(),
+  rootDirectory: z.string(),
+  framework: z.string(),
+  frameworkLabel: z.string(),
+  frameworkVersion: z.string().nullable(),
+  kind: DetectedAppKindSchema,
+  isInternal: z.boolean(),
+  packageManager: z.enum(["pnpm", "yarn", "bun", "npm", "python", "go", "rust", "docker"]),
+  dockerfile: z.string().nullable(),
+  signals: z.array(z.string()),
+  mappedServiceId: z.string().nullable().optional(),
+  mappedServiceName: z.string().nullable().optional(),
+  mappedProvider: ProviderIdSchema.nullable().optional(),
+});
+export type DetectedRepoAppItem = z.infer<typeof DetectedRepoAppSchema>;
+
+export const DetectedRepoSummarySchema = z.object({
+  repoFullName: z.string(),
+  defaultBranch: z.string(),
+  isMonorepo: z.boolean(),
+  workspaceTool: z
+    .enum(["turborepo", "pnpm-workspaces", "npm-workspaces", "yarn-workspaces", "nx"])
+    .nullable(),
+  packageManager: z.enum(["pnpm", "yarn", "bun", "npm", "python", "go", "rust", "docker"]),
+});
+export type DetectedRepoSummary = z.infer<typeof DetectedRepoSummarySchema>;
+
+export const ProjectDetectedAppsResponseSchema = z.object({
+  projectId: z.string(),
+  repositories: z.array(DetectedRepoSummarySchema),
+  apps: z.array(DetectedRepoAppSchema),
+  internalPackages: z.array(DetectedRepoAppSchema),
+  warnings: z.array(z.string()),
+  enrichedCount: z.number().optional(),
+  scannedAt: z.string(),
+});
+export type ProjectDetectedAppsResponse = z.infer<
+  typeof ProjectDetectedAppsResponseSchema
+>;
 
 export const BoardEdgeSchema = z.object({
   id: z.string(),

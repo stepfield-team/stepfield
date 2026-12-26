@@ -480,6 +480,10 @@ export function ConnectProviderDialog({
       setError("Enter your Upstash account email.");
       return;
     }
+    if (manifest.id === "coolify" && !/^https?:\/\/.+/i.test(regionUrl.trim())) {
+      setError("Enter your Coolify instance URL (e.g. https://coolify.yourdomain.com).");
+      return;
+    }
     if (token.trim().length < 8) {
       setError("Enter a valid token of at least 8 characters.");
       return;
@@ -994,19 +998,31 @@ export function ConnectProviderDialog({
                     {manifest.tokenForm.supportsRegionUrl ? (
                       <div>
                         <Label htmlFor="cp-region" className="mb-1.5">
-                          Region host{" "}
-                          <span className="font-normal text-muted-foreground">(optional)</span>
+                          {manifest.id === "coolify" ? (
+                            "Coolify instance URL"
+                          ) : (
+                            <>
+                              Region host{" "}
+                              <span className="font-normal text-muted-foreground">(optional)</span>
+                            </>
+                          )}
                         </Label>
                         <Input
                           id="cp-region"
                           type="url"
                           size="md"
+                          required={manifest.id === "coolify"}
                           value={regionUrl}
-                          onChange={(e) => setRegionUrl(e.target.value)}
+                          onChange={(e) => {
+                            setRegionUrl(e.target.value);
+                            if (error) setError(null);
+                          }}
                           placeholder={
-                            manifest.id === "posthog"
-                              ? "https://us.posthog.com or https://eu.posthog.com"
-                              : "https://sentry.io or https://de.sentry.io"
+                            manifest.id === "coolify"
+                              ? "https://coolify.yourdomain.com"
+                              : manifest.id === "posthog"
+                                ? "https://us.posthog.com or https://eu.posthog.com"
+                                : "https://sentry.io or https://de.sentry.io"
                           }
                           className="font-mono text-xs"
                         />

@@ -96,6 +96,17 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     note: "Tracks frontend site builds, deploy previews, and production URLs.",
   },
   {
+    id: "coolify",
+    name: "Coolify",
+    category: "hosting",
+    status: "live",
+    authKind: "token",
+    leastPrivilegeScopes: ["read", "read:sensitive"],
+    tokenLabel: "Coolify read-only API token",
+    tokenHint: "Instance URL + Coolify v4 API token with `read` (and `read:sensitive` for runtime logs).",
+    note: "Tracks self-hosted Coolify apps, Compose stacks, databases, deployments, and live container logs.",
+  },
+  {
     id: "supabase",
     name: "Supabase",
     category: "data",
