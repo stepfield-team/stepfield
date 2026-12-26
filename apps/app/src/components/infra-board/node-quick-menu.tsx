@@ -1,4 +1,9 @@
-import type { BoardEdge, BoardNode, ProviderId } from "@stepfield/contracts";
+import type {
+  BoardEdge,
+  BoardNode,
+  DetectedRepoAppItem,
+  ProviderId,
+} from "@stepfield/contracts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,15 +17,20 @@ import {
 } from "@stepfield/ui";
 import {
   Cable,
+  Check,
   Copy,
   ExternalLink,
+  FolderTree,
   Plus,
   ScrollText,
   Settings2,
   SlidersHorizontal,
   Unlink,
 } from "lucide-react";
-import { formatServiceKindLabel } from "~/components/framework-marks";
+import {
+  FrameworkMark,
+  formatServiceKindLabel,
+} from "~/components/framework-marks";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 
 export type InspectorInitialTab = "deployments" | "logs" | "details";
@@ -92,10 +102,12 @@ export function NodeQuickMenu({
   position,
   allNodes,
   edges,
+  detectedApps = [],
   onOpenChange,
   onInspect,
   onCopyUrl,
   onConnect,
+  onChangeMapping,
   onOpenMapServices,
   onUnlink,
 }: {
@@ -103,10 +115,12 @@ export function NodeQuickMenu({
   position: { x: number; y: number } | null;
   allNodes: BoardNode[];
   edges: BoardEdge[];
+  detectedApps?: DetectedRepoAppItem[];
   onOpenChange: (open: boolean) => void;
   onInspect: (node: BoardNode, tab: InspectorInitialTab) => void;
   onCopyUrl: (url: string, label: string) => void;
   onConnect: (sourceId: string, targetId: string) => void;
+  onChangeMapping?: (node: BoardNode, appId: string | null) => void;
   onOpenMapServices: () => void;
   onUnlink: (node: BoardNode) => void;
 }) {
@@ -116,6 +130,10 @@ export function NodeQuickMenu({
   const providerLabel = PROVIDER_NAMES[node.provider] ?? node.provider;
   const compute = isComputeKind(node.kind);
   const linkCandidates = getLinkableNeighbors(node, allNodes, edges);
+  const currentMappedApp =
+    detectedApps.find(
+      (a) => a.mappedServiceId === node.id || (node.mappedAppId && a.id === node.mappedAppId),
+    ) ?? null;
 
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
@@ -200,6 +218,58 @@ export function NodeQuickMenu({
           <Settings2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <span>Service details</span>
         </DropdownMenuItem>
+
+        {compute && detectedApps.length > 0 && onChangeMapping ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <FolderTree className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="truncate">Project tree</span>
+                <span className="ml-auto max-w-22 truncate font-mono text-xs text-muted-foreground">
+                  {currentMappedApp
+                    ? currentMappedApp.rootDirectory === "."
+                      ? "root"
+                      : currentMappedApp.rootDirectory
+                    : "Unmapped"}
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-64">
+                {detectedApps.map((app) => {
+                  const isCurrent = currentMappedApp?.id === app.id;
+                  const pathLabel =
+                    app.rootDirectory === "." ? `${app.name} (root)` : app.rootDirectory;
+                  return (
+                    <DropdownMenuItem
+                      key={app.id}
+                      onSelect={() => onChangeMapping(node, app.id)}
+                    >
+                      <FrameworkMark framework={app.framework} className="size-3.5 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs">
+                        {pathLabel}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {formatServiceKindLabel(app.kind)}
+                      </span>
+                      {isCurrent ? (
+                        <Check className="size-3.5 shrink-0 text-accent" aria-hidden />
+                      ) : null}
+                    </DropdownMenuItem>
+                  );
+                })}
+                {currentMappedApp ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => onChangeMapping(node, null)}>
+                      <Unlink className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                      <span>Clear tree mapping</span>
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </>
+        ) : null}
 
         {linkCandidates.length > 0 ? (
           <>

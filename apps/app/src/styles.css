@@ -47,6 +47,15 @@
   --sf-line-strong: rgba(255, 255, 255, 0.14);
   --sf-hover: rgba(255, 255, 255, 0.055);
   --sf-chip: rgba(255, 255, 255, 0.07);
+
+  /* Sleek restrained service-kind badge tints (dark) */
+  --sf-kind-fullstack: #f29b6e;
+  --sf-kind-frontend: #7cb2e8;
+  --sf-kind-api: #5ec4b6;
+  --sf-kind-worker: #e2b866;
+  --sf-kind-database: #5cc498;
+  --sf-kind-cache: #b4b9c4;
+  --sf-kind-telemetry: #cfb08c;
 }
 
 html[data-theme="light"] {
@@ -80,6 +89,15 @@ html[data-theme="light"] {
   --sf-line-strong: rgba(20, 20, 19, 0.15);
   --sf-hover: rgba(20, 20, 19, 0.045);
   --sf-chip: rgba(20, 20, 19, 0.06);
+
+  /* Sleek restrained service-kind badge tints (light) */
+  --sf-kind-fullstack: #b84210;
+  --sf-kind-frontend: #1c5fa3;
+  --sf-kind-api: #0e7468;
+  --sf-kind-worker: #966000;
+  --sf-kind-database: #0d7a53;
+  --sf-kind-cache: #484f5e;
+  --sf-kind-telemetry: #7a562c;
 }
 
 html,
@@ -119,6 +137,10 @@ html[data-reduce-motion="true"] *::after {
   font-family: var(--font-sans);
 }
 
+.react-flow__viewport {
+  will-change: transform;
+}
+
 /* Masked secret input without type="password" so browsers never autofill saved logins into non-auth tokens/env vars */
 .sf-secret-input {
   -webkit-text-security: disc;
@@ -147,9 +169,28 @@ html[data-reduce-motion="true"] *::after {
   animation: sf-dot-edge-march 1.6s linear infinite;
 }
 
-/* Pause continuous SVG dash-offset repaints while dragging nodes or panning the canvas */
+/* Pause continuous SVG dash-offset repaints & disable heavy shadows while dragging or panning */
 .sf-board-interacting .sf-dot-edge-flow {
   animation-play-state: paused;
+}
+
+.sf-board-interacting .sf-node-card {
+  transition: none !important;
+  box-shadow: none !important;
+}
+
+@keyframes sf-skeleton-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.78;
+  }
+}
+
+.sf-skeleton-soft {
+  animation: sf-skeleton-breathe 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

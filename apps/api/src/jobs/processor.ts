@@ -13,7 +13,7 @@ import {
   providerConnections,
   services,
 } from "@stepfield/db/schema";
-import { and, eq } from "@stepfield/db/operators";
+import { and, eq, ne } from "@stepfield/db/operators";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
@@ -145,6 +145,158 @@ async function upsertScopedDeployment(
       metadata: { provider, externalDeploymentId: dep.externalDeploymentId },
     });
   }
+}
+
+function healthIncidentTitle(
+  serviceName: string,
+  provider: ProviderId,
+  status: string,
+  healthCode: string | null,
+): string {
+  const providerName = getProviderCatalogEntry(provider)?.name ?? provider;
+  switch (healthCode) {
+    case "quota_exceeded":
+      return `${serviceName} (${providerName}) exceeded quota limit`;
+    case "budget_exceeded":
+      return `${serviceName} (${providerName}) hit monthly budget cap`;
+    case "paused":
+    case "soft_blocked":
+      return `${serviceName} (${providerName}) is paused`;
+    case "suspended":
+      return `${serviceName} (${providerName}) is suspended`;
+    case "disabled":
+      return `${serviceName} (${providerName}) is disabled`;
+    case "crashed":
+      return `${serviceName} (${providerName}) crashed`;
+    case "stopped":
+      return `${serviceName} (${providerName}) is stopped`;
+    case "near_limit":
+      return `${serviceName} (${providerName}) approaching usage limit`;
+    case "verification_failed":
+      return `${serviceName} (${providerName}) verification failed`;
+    default:
+      return status === "down"
+        ? `${serviceName} (${providerName}) is offline`
+        : `${serviceName} (${providerName}) is degraded`;
+  }
+}
+
+async function reconcileServiceHealthIncident(
+  api: ApiServices,
+  args: {
+    organizationId: string;
+    projectId: string | null;
+    serviceId: string;
+    provider: ProviderId;
+    serviceName: string;
+    status: "healthy" | "degraded" | "down" | "unknown";
+    metadata: Record<string, unknown>;
+  },
+) {
+  const { organizationId, projectId, serviceId, provider, serviceName, status, metadata } = args;
+  const healthCode =
+    typeof metadata.healthCode === "string" && metadata.healthCode.trim()
+      ? metadata.healthCode.trim()
+      : null;
+  const healthReason =
+    typeof metadata.healthReason === "string" && metadata.healthReason.trim()
+      ? metadata.healthReason.trim()
+      : null;
+
+  const openHealthIncidents = await api.db
+    .select()
+    .from(incidents)
+    .where(
+      and(
+        eq(incidents.organizationId, organizationId),
+        eq(incidents.serviceId, serviceId),
+        eq(incidents.source, "service_health"),
+        ne(incidents.status, "resolved"),
+      ),
+    );
+
+  const now = new Date();
+
+  if (status === "healthy") {
+    if (openHealthIncidents.length > 0) {
+      await api.db
+        .update(incidents)
+        .set({ status: "resolved", resolvedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(incidents.organizationId, organizationId),
+            eq(incidents.serviceId, serviceId),
+            eq(incidents.source, "service_health"),
+            ne(incidents.status, "resolved"),
+          ),
+        );
+      api.events.publish(makeStreamEvent(organizationId, "incident.updated", { serviceId }));
+    }
+    return;
+  }
+
+  const shouldAlert =
+    status === "down" ||
+    (status === "degraded" &&
+      Boolean(
+        healthCode === "near_limit" ||
+          healthCode === "quota_exceeded" ||
+          healthCode === "paused" ||
+          healthCode === "disabled" ||
+          healthCode === "verification_failed",
+      ));
+
+  if (!shouldAlert) return;
+
+  const severity = status === "down" ? "critical" : "warning";
+  const title = healthIncidentTitle(serviceName, provider, status, healthCode);
+  const summary =
+    healthReason ??
+    (status === "down"
+      ? `${serviceName} reported an offline or stopped state on ${provider}.`
+      : `${serviceName} reported a degraded state on ${provider}.`);
+
+  const existing = openHealthIncidents[0];
+  if (existing) {
+    if (
+      existing.title !== title ||
+      existing.summary !== summary ||
+      existing.severity !== severity ||
+      existing.projectId !== projectId
+    ) {
+      await api.db
+        .update(incidents)
+        .set({
+          projectId,
+          severity,
+          title,
+          summary,
+          metadata: { provider, healthCode, serviceStatus: status },
+          updatedAt: now,
+        })
+        .where(eq(incidents.id, existing.id));
+      api.events.publish(makeStreamEvent(organizationId, "incident.updated", { serviceId }));
+    }
+    return;
+  }
+
+  await api.db.insert(incidents).values({
+    id: randomUUID(),
+    organizationId,
+    projectId,
+    serviceId,
+    deploymentId: null,
+    severity,
+    status: "open",
+    title,
+    summary,
+    rootCauseCommitSha: null,
+    source: "service_health",
+    metadata: { provider, healthCode, serviceStatus: status },
+    detectedAt: now,
+    updatedAt: now,
+  });
+  api.events.publish(makeStreamEvent(organizationId, "incident.updated", { serviceId }));
 }
 
 const RAW_ID_DISPLAY_NAME_RE =
@@ -424,6 +576,16 @@ export async function syncConnection(
 
         const id = upsertedSvc?.id ?? existing?.id ?? randomUUID();
         servicesSynced++;
+
+        await reconcileServiceHealthIncident(api, {
+          organizationId,
+          projectId: inferredProjectId,
+          serviceId: id,
+          provider,
+          serviceName: svc.name,
+          status: svc.status,
+          metadata: svc.metadata,
+        });
 
         if (inferredProjectId) {
           linkedServices.push({

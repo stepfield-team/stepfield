@@ -3,8 +3,14 @@ import {
   DetectorFilesystem,
   detectFrameworkRecord,
 } from "@vercel/fs-detectors";
-import type { DetectedAppKind } from "@stepfield/contracts";
+import type {
+  DetectedAppKind,
+  DetectedInfraNeedKind,
+  ProviderId,
+} from "@stepfield/contracts";
 import type { ConnectorCredentials } from "./types";
+
+const GITHUB_FETCH_TIMEOUT_MS = 8_000;
 
 interface TreeFsStat {
   name: string;
@@ -53,6 +59,15 @@ export interface DetectedRepoApp {
   signals: string[];
 }
 
+export interface DetectedRepoInfraNeed {
+  id: string;
+  kind: DetectedInfraNeedKind;
+  label: string;
+  suggestedProviders: ProviderId[];
+  evidence: string[];
+  detectedIn: string[];
+}
+
 export interface RepoAppsDetectionResult {
   repoFullName: string;
   branch: string;
@@ -61,6 +76,7 @@ export interface RepoAppsDetectionResult {
   packageManager: DetectedPackageManager;
   apps: DetectedRepoApp[];
   internalPackages: DetectedRepoApp[];
+  infraNeeds: DetectedRepoInfraNeed[];
 }
 
 const IGNORED_PATH_SEGMENTS = new Set([
@@ -263,7 +279,10 @@ async function fetchGitHubFileText(
   try {
     const res = await fetchImpl(
       `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`,
-      { headers: ghHeaders(creds.token) },
+      {
+        headers: ghHeaders(creds.token),
+        signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
+      },
     );
     if (!res.ok) return null;
     const payload = (await res.json()) as {
@@ -893,7 +912,10 @@ export async function detectGitHubRepoApps(
 
   const treeRes = await fetchImpl(
     `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-    { headers: ghHeaders(creds.token) },
+    {
+      headers: ghHeaders(creds.token),
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
+    },
   );
 
   if (!treeRes.ok && (treeRes.status === 401 || treeRes.status === 403 || treeRes.status === 404)) {
@@ -1107,6 +1129,21 @@ export async function detectGitHubRepoApps(
   );
   internalPackages.sort((a, b) => a.rootDirectory.localeCompare(b.rootDirectory));
 
+  // Optional compose file check at repo root (1 bounded read if present)
+  const composeFile = [
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yml",
+    "compose.yaml",
+  ].find((f) => rootFiles.has(f));
+  const composeText = composeFile ? await reader(composeFile) : null;
+
+  const infraNeeds = detectRepoInfraNeeds({
+    fetchedEntries,
+    allBlobPaths,
+    composeText,
+  });
+
   return {
     repoFullName,
     branch,
@@ -1115,5 +1152,221 @@ export async function detectGitHubRepoApps(
     packageManager,
     apps,
     internalPackages,
+    infraNeeds,
   };
+}
+
+function detectRepoInfraNeeds(args: {
+  fetchedEntries: ReadonlyArray<{
+    dir: string;
+    files: Set<string>;
+    pkg: PackageJsonShape | null;
+    pyProjText: string | null;
+    reqText: string | null;
+  }>;
+  allBlobPaths: readonly string[];
+  composeText: string | null;
+}): DetectedRepoInfraNeed[] {
+  const { fetchedEntries, allBlobPaths, composeText } = args;
+
+  type NeedAcc = {
+    id: string;
+    kind: DetectedInfraNeedKind;
+    label: string;
+    suggestedProviders: Set<ProviderId>;
+    evidence: Set<string>;
+    detectedIn: Set<string>;
+  };
+
+  const acc = new Map<string, NeedAcc>();
+  const record = (
+    id: string,
+    kind: DetectedInfraNeedKind,
+    label: string,
+    providers: readonly ProviderId[],
+    evidenceItem: string,
+    location: string,
+  ) => {
+    let cur = acc.get(id);
+    if (!cur) {
+      cur = {
+        id,
+        kind,
+        label,
+        suggestedProviders: new Set(),
+        evidence: new Set(),
+        detectedIn: new Set(),
+      };
+      acc.set(id, cur);
+    }
+    for (const p of providers) cur.suggestedProviders.add(p);
+    cur.evidence.add(evidenceItem);
+    cur.detectedIn.add(location);
+  };
+
+  for (const entry of fetchedEntries) {
+    const loc = entry.dir === "." ? "root" : entry.dir;
+    const depNames = [
+      ...Object.keys(entry.pkg?.dependencies ?? {}),
+      ...Object.keys(entry.pkg?.devDependencies ?? {}),
+    ];
+
+    for (const dep of depNames) {
+      // PostgreSQL / Neon / Supabase
+      if (dep === "@neondatabase/serverless") {
+        record("postgres", "database", "PostgreSQL (Neon)", ["neon", "supabase", "coolify"], dep, loc);
+      } else if (dep === "@supabase/supabase-js" || dep === "@supabase/ssr") {
+        record("postgres", "database", "PostgreSQL (Supabase)", ["supabase", "neon", "coolify"], dep, loc);
+      } else if (
+        dep === "pg" ||
+        dep === "postgres" ||
+        dep === "@vercel/postgres" ||
+        dep === "drizzle-orm" ||
+        dep === "prisma" ||
+        dep === "@prisma/client" ||
+        dep === "kysely" ||
+        dep === "typeorm" ||
+        dep === "sequelize"
+      ) {
+        record(
+          "postgres",
+          "database",
+          "PostgreSQL database",
+          ["neon", "supabase", "coolify", "render", "railway"],
+          dep,
+          loc,
+        );
+      } else if (dep === "mysql2" || dep === "@planetscale/database") {
+        record("mysql", "database", "MySQL database", ["coolify", "railway"], dep, loc);
+      } else if (dep === "mongoose" || dep === "mongodb") {
+        record("mongodb", "database", "MongoDB database", ["coolify", "railway"], dep, loc);
+      } else if (dep === "@libsql/client" || dep === "better-sqlite3") {
+        record("sqlite", "database", "SQLite / LibSQL database", ["coolify", "fly"], dep, loc);
+      } else if (dep === "@upstash/redis" || dep === "@upstash/ratelimit") {
+        record("redis", "cache", "Redis (Upstash)", ["upstash", "coolify", "render", "railway"], dep, loc);
+      } else if (dep === "ioredis" || dep === "redis" || dep === "@vercel/kv" || dep === "bullmq") {
+        record("redis", "cache", "Redis cache", ["upstash", "coolify", "render", "railway"], dep, loc);
+      } else if (dep === "inngest") {
+        record("inngest", "queue", "Inngest background jobs", ["inngest"], dep, loc);
+      } else if (dep === "@trigger.dev/sdk") {
+        record("trigger_dev", "worker", "Trigger.dev jobs", ["trigger_dev"], dep, loc);
+      } else if (
+        dep === "@sentry/nextjs" ||
+        dep === "@sentry/node" ||
+        dep === "@sentry/react" ||
+        dep === "@sentry/browser" ||
+        dep === "@sentry/sveltekit" ||
+        dep === "@sentry/astro"
+      ) {
+        record("sentry", "observability", "Sentry error tracking", ["sentry"], dep, loc);
+      } else if (dep === "posthog-js" || dep === "posthog-node") {
+        record("posthog", "observability", "PostHog analytics", ["posthog"], dep, loc);
+      } else if (dep === "@next/third-parties" || dep === "react-ga4") {
+        record("google_analytics", "observability", "Google Analytics", ["google_analytics"], dep, loc);
+      } else if (dep === "@logtail/node" || dep === "@logtail/js" || dep.startsWith("@betterstack/")) {
+        record("better_stack", "observability", "Better Stack monitoring", ["better_stack"], dep, loc);
+      } else if (dep === "resend") {
+        record("resend", "observability", "Resend email", ["resend"], dep, loc);
+      }
+    }
+
+    const pyBlob = `${entry.pyProjText ?? ""}\n${entry.reqText ?? ""}`.toLowerCase();
+    if (pyBlob.trim()) {
+      if (/\b(psycopg2|psycopg|asyncpg|sqlalchemy|alembic)\b/.test(pyBlob)) {
+        record("postgres", "database", "PostgreSQL database", ["neon", "supabase", "coolify", "render"], "python db driver", loc);
+      }
+      if (/\b(redis|celery|rq)\b/.test(pyBlob)) {
+        record("redis", "cache", "Redis cache", ["upstash", "coolify", "render"], "redis", loc);
+      }
+      if (/\bsentry-sdk\b/.test(pyBlob)) {
+        record("sentry", "observability", "Sentry error tracking", ["sentry"], "sentry-sdk", loc);
+      }
+      if (/\bposthog\b/.test(pyBlob)) {
+        record("posthog", "observability", "PostHog analytics", ["posthog"], "posthog", loc);
+      }
+      if (/\bresend\b/.test(pyBlob)) {
+        record("resend", "observability", "Resend email", ["resend"], "resend", loc);
+      }
+    }
+  }
+
+  // File-tree signals (Prisma, Drizzle, Sentry configs, Cloudflare Wrangler)
+  for (const blob of allBlobPaths) {
+    const lower = blob.toLowerCase();
+    const base = baseNameOf(lower);
+    const parent = parentDirOf(blob);
+    const loc = parent === "." ? "root" : parent;
+    if (base === "schema.prisma" || base.startsWith("drizzle.config.")) {
+      record(
+        "postgres",
+        "database",
+        "PostgreSQL database",
+        ["neon", "supabase", "coolify", "render", "railway"],
+        base,
+        loc,
+      );
+    } else if (/^sentry\.(client|server|edge)\.config\./.test(base)) {
+      record("sentry", "observability", "Sentry error tracking", ["sentry"], base, loc);
+    } else if (base === "wrangler.toml" || base === "wrangler.jsonc") {
+      record("cloudflare_dns", "dns", "Cloudflare DNS / Edge", ["cloudflare_dns"], base, loc);
+    }
+  }
+
+  // Optional docker-compose signals (postgres, redis, mysql, mongo)
+  if (composeText) {
+    const lower = composeText.toLowerCase();
+    if (/\bimage:\s*['"]?(postgres|pgvector|postgis)/.test(lower)) {
+      record(
+        "postgres",
+        "database",
+        "PostgreSQL database",
+        ["neon", "supabase", "coolify", "render", "railway"],
+        "docker-compose",
+        "root",
+      );
+    }
+    if (/\bimage:\s*['"]?(redis|valkey|dragonfly)/.test(lower)) {
+      record("redis", "cache", "Redis cache", ["upstash", "coolify", "render", "railway"], "docker-compose", "root");
+    }
+    if (/\bimage:\s*['"]?(mysql|mariadb)/.test(lower)) {
+      record("mysql", "database", "MySQL database", ["coolify", "railway"], "docker-compose", "root");
+    }
+    if (/\bimage:\s*['"]?mongo/.test(lower)) {
+      record("mongodb", "database", "MongoDB database", ["coolify", "railway"], "docker-compose", "root");
+    }
+  }
+
+  // Upgrade PostgreSQL label if specific managed provider SDK was found
+  const pgAcc = acc.get("postgres");
+  if (pgAcc) {
+    if (pgAcc.evidence.has("@neondatabase/serverless")) {
+      pgAcc.label = "PostgreSQL (Neon)";
+    } else if (pgAcc.evidence.has("@supabase/supabase-js") || pgAcc.evidence.has("@supabase/ssr")) {
+      pgAcc.label = "PostgreSQL (Supabase)";
+    }
+  }
+  const redisAcc = acc.get("redis");
+  if (redisAcc && (redisAcc.evidence.has("@upstash/redis") || redisAcc.evidence.has("@upstash/ratelimit"))) {
+    redisAcc.label = "Redis (Upstash)";
+  }
+
+  const order: Record<DetectedInfraNeedKind, number> = {
+    database: 0,
+    cache: 1,
+    queue: 2,
+    worker: 3,
+    dns: 4,
+    observability: 5,
+  };
+
+  return Array.from(acc.values())
+    .map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      label: item.label,
+      suggestedProviders: Array.from(item.suggestedProviders),
+      evidence: Array.from(item.evidence).slice(0, 4),
+      detectedIn: Array.from(item.detectedIn).slice(0, 4),
+    }))
+    .sort((a, b) => order[a.kind] - order[b.kind] || a.label.localeCompare(b.label));
 }

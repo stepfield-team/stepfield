@@ -397,18 +397,20 @@ export function AppShell({ children }: { children: ReactNode }) {
   const activeOrg =
     orgList.find((org) => org.id === activeOrgId) ?? orgList[0] ?? null;
   const urlOrg = urlSlug ? orgList.find((org) => org.slug === urlSlug) : null;
-  const resolvedOrgId = urlOrg?.id === activeOrgId ? activeOrgId : undefined;
+  const effectiveOrgId =
+    (urlOrg ? (urlOrg.id === activeOrgId ? activeOrgId : undefined) : activeOrgId || activeOrg?.id) ||
+    undefined;
 
   const projectsQuery = useQuery({
-    queryKey: ["projects", resolvedOrgId],
-    queryFn: () => api.listProjects(resolvedOrgId),
-    enabled: Boolean(session?.user && resolvedOrgId),
+    queryKey: ["projects", effectiveOrgId],
+    queryFn: () => api.listProjects(effectiveOrgId),
+    enabled: Boolean(session?.user && effectiveOrgId),
   });
 
   const billingQuery = useQuery({
-    queryKey: ["billing", resolvedOrgId],
-    queryFn: () => api.getBilling(resolvedOrgId),
-    enabled: Boolean(session?.user && resolvedOrgId),
+    queryKey: ["billing", effectiveOrgId],
+    queryFn: () => api.getBilling(effectiveOrgId),
+    enabled: Boolean(session?.user && effectiveOrgId),
   });
 
   useEffect(() => {
@@ -434,7 +436,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       activatingRef.current = true;
       void authClient.organization
         .setActive({ organizationId: urlOrg.id })
-        .then(() => queryClient.invalidateQueries())
+        .then(async () => {
+          await authClient.getSession().catch(() => undefined);
+          await queryClient.invalidateQueries({
+            predicate: (q) => q.queryKey[0] !== "project-detected-apps",
+          });
+        })
+        .catch(() => undefined)
         .finally(() => {
           activatingRef.current = false;
         });
@@ -445,7 +453,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       activatingRef.current = true;
       void authClient.organization
         .setActive({ organizationId: activeOrg.id })
-        .then(() => queryClient.invalidateQueries())
+        .then(async () => {
+          await authClient.getSession().catch(() => undefined);
+          await queryClient.invalidateQueries({
+            predicate: (q) => q.queryKey[0] !== "project-detected-apps",
+          });
+        })
+        .catch(() => undefined)
         .finally(() => {
           activatingRef.current = false;
         });
@@ -453,8 +467,23 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
 
     if (activeOrg && (!urlSlug || !urlOrg)) {
+      // If the user opened `console.stepfield.dev/<project-slug>` directly, wait briefly for
+      // projectsQuery so we can route them straight to `/<orgSlug>/projects/<projectSlug>`.
+      if (urlSlug && !urlOrg && projectsQuery.isLoading) {
+        return;
+      }
       const search = typeof window !== "undefined" ? window.location.search : "";
-      const targetSection = projectSlug ? `projects/${projectSlug}` : currentSection;
+      const matchedProject =
+        urlSlug && !urlOrg
+          ? (projectsQuery.data?.items ?? []).find(
+              (p) => p.slug.toLowerCase() === urlSlug.toLowerCase() || p.id === urlSlug,
+            )
+          : null;
+      const targetSection = matchedProject
+        ? `projects/${matchedProject.slug}`
+        : projectSlug
+          ? `projects/${projectSlug}`
+          : currentSection;
       const targetPath = buildWorkspacePath(activeOrg.slug, targetSection);
       void navigate({ href: `${targetPath}${search}`, replace: true });
     }
@@ -469,6 +498,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     activeOrg,
     currentSection,
     projectSlug,
+    projectsQuery.isLoading,
+    projectsQuery.data?.items,
     queryClient,
     navigate,
   ]);
@@ -479,20 +510,45 @@ export function AppShell({ children }: { children: ReactNode }) {
       withCredentials: true,
     });
 
+    const pendingKeys = new Set<string>();
+    let flushTimer: number | null = null;
+    const scheduleInvalidate = (keys: readonly string[]) => {
+      for (const k of keys) pendingKeys.add(k);
+      if (flushTimer !== null) return;
+      flushTimer = window.setTimeout(() => {
+        flushTimer = null;
+        const batch = Array.from(pendingKeys);
+        pendingKeys.clear();
+        for (const rootKey of batch) {
+          void queryClient.invalidateQueries({ queryKey: [rootKey] });
+        }
+      }, 400);
+    };
+
     source.addEventListener("connected", () => setLiveStatus("live"));
     source.addEventListener("heartbeat", () => setLiveStatus("live"));
-    const refresh = () => {
-      void queryClient.invalidateQueries();
-    };
-    source.addEventListener("deployment.updated", refresh);
-    source.addEventListener("incident.updated", refresh);
-    source.addEventListener("connection.synced", refresh);
-    source.addEventListener("connection.updated", refresh);
-    source.addEventListener("topology.updated", refresh);
-    source.addEventListener("analytics.synced", refresh);
+    source.addEventListener("deployment.updated", () =>
+      scheduleInvalidate(["deployments", "project-board", "overview", "projects"]),
+    );
+    source.addEventListener("incident.updated", () =>
+      scheduleInvalidate(["incidents", "overview", "projects"]),
+    );
+    source.addEventListener("connection.synced", () =>
+      scheduleInvalidate(["connections", "services", "linkable-resources", "project-board"]),
+    );
+    source.addEventListener("connection.updated", () =>
+      scheduleInvalidate(["connections", "project-board"]),
+    );
+    source.addEventListener("topology.updated", () =>
+      scheduleInvalidate(["project-board", "services"]),
+    );
+    source.addEventListener("analytics.synced", () => scheduleInvalidate(["analytics"]));
     source.onerror = () => setLiveStatus("offline");
 
-    return () => source.close();
+    return () => {
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      source.close();
+    };
   }, [session?.user, activeOrgId, queryClient]);
 
   async function switchOrg(nextOrgId: string) {

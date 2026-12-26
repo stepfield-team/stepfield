@@ -51,7 +51,7 @@ import {
 } from "~/components/section-skeletons";
 import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
 import { WorkspaceLink } from "~/components/workspace-link";
-import { api } from "~/lib/api";
+import { api, ApiClientError } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 
@@ -89,7 +89,7 @@ export function ProjectDetailPage({
   const navigate = useNavigate();
   const searchStr = useRouterState({ select: (s) => s.location.searchStr });
   const queryClient = useQueryClient();
-  const { data: session } = authClient.useSession();
+  const { data: session, isPending: sessionPending } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
 
   const tab = parseInitialTab(searchStr);
@@ -101,6 +101,7 @@ export function ProjectDetailPage({
     if (openAdd) setAddServiceOpen(true);
   };
 
+  // Fetch project metadata and Infra Board IN PARALLEL using projectSlug (no serial waterfall)
   const projectQuery = useQuery({
     queryKey: ["project", orgId, projectSlug],
     queryFn: () => api.getProject(projectSlug, orgId),
@@ -108,41 +109,42 @@ export function ProjectDetailPage({
   });
 
   const project = projectQuery.data;
+  const resolvedProjectId = project?.id ?? undefined;
 
   const boardQuery = useQuery({
-    queryKey: ["project-board", orgId, project?.id],
-    queryFn: () => api.getProjectBoard(project!.id, orgId),
-    enabled: Boolean(orgId && project?.id),
+    queryKey: ["project-board", orgId, projectSlug],
+    queryFn: () => api.getProjectBoard(projectSlug, orgId),
+    enabled: Boolean(session?.user && orgId && tab === "board"),
   });
 
   const deploymentsQuery = useQuery({
-    queryKey: ["deployments", orgId, project?.id],
-    queryFn: () => api.listDeployments(orgId, project!.id),
-    enabled: Boolean(orgId && project?.id),
+    queryKey: ["deployments", orgId, resolvedProjectId],
+    queryFn: () => api.listDeployments(orgId, resolvedProjectId!),
+    enabled: Boolean(orgId && resolvedProjectId),
   });
 
   const servicesQuery = useQuery({
-    queryKey: ["services", orgId, project?.id],
-    queryFn: () => api.listServices(orgId, project!.id),
-    enabled: Boolean(orgId && project?.id && tab !== "board"),
+    queryKey: ["services", orgId, resolvedProjectId],
+    queryFn: () => api.listServices(orgId, resolvedProjectId!),
+    enabled: Boolean(orgId && resolvedProjectId && tab !== "board"),
   });
 
   const incidentsQuery = useQuery({
-    queryKey: ["incidents", orgId, project?.id],
-    queryFn: () => api.listIncidents(orgId, project!.id),
-    enabled: Boolean(orgId && project?.id && (tab === "incidents" || tab === "analytics")),
+    queryKey: ["incidents", orgId, resolvedProjectId],
+    queryFn: () => api.listIncidents(orgId, resolvedProjectId!),
+    enabled: Boolean(orgId && resolvedProjectId && (tab === "incidents" || tab === "analytics")),
   });
 
   const logsQuery = useQuery({
-    queryKey: ["logs", orgId, project?.id],
-    queryFn: () => api.listLogs(orgId, project!.id),
-    enabled: Boolean(orgId && project?.id && tab === "incidents"),
+    queryKey: ["logs", orgId, resolvedProjectId],
+    queryFn: () => api.listLogs(orgId, resolvedProjectId!),
+    enabled: Boolean(orgId && resolvedProjectId && tab === "incidents"),
   });
 
   const spendQuery = useQuery({
-    queryKey: ["spend", orgId, project?.id],
-    queryFn: () => api.listSpend(orgId, project!.id),
-    enabled: Boolean(orgId && project?.id && tab === "spend"),
+    queryKey: ["spend", orgId, resolvedProjectId],
+    queryFn: () => api.listSpend(orgId, resolvedProjectId!),
+    enabled: Boolean(orgId && resolvedProjectId && tab === "spend"),
   });
 
   // Editable settings form synced to loaded project
@@ -190,7 +192,8 @@ export function ProjectDetailPage({
       toast.success("Project settings saved");
       void queryClient.invalidateQueries({ queryKey: ["project", orgId, projectSlug] });
       void queryClient.invalidateQueries({ queryKey: ["projects", orgId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, project?.id] });
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId] });
     },
     onError: (err) => {
       toast.error("Could not update project", {
@@ -233,8 +236,100 @@ export function ProjectDetailPage({
     },
   });
 
-  if (projectQuery.isLoading) {
-    return tab === "board" ? <TopologySkeleton fullBleed /> : <ProjectDetailSkeleton />;
+  const waitingForAuth = sessionPending || !session?.user || !orgId;
+  const projectErrStatus =
+    projectQuery.error instanceof ApiClientError ? projectQuery.error.status : null;
+  const boardErrStatus =
+    boardQuery.error instanceof ApiClientError ? boardQuery.error.status : null;
+
+  // Full-bleed Infra Board renders as soon as boardQuery resolves (doesn't block on projectQuery!)
+  if (tab === "board") {
+    if (waitingForAuth || (boardQuery.isPending && !boardQuery.isError)) {
+      return <TopologySkeleton fullBleed />;
+    }
+    if (boardQuery.isError || !boardQuery.data) {
+      if (boardErrStatus === 404 || projectErrStatus === 404) {
+        return (
+          <div className="flex h-full items-center justify-center p-8">
+            <EmptyState
+              title="Project not found"
+              description={`No project named "${projectSlug}" exists in this organization.`}
+              action={
+                <Button asChild variant="primary" size="md">
+                  <WorkspaceLink href={buildWorkspacePath(orgSlug, "projects")}>
+                    Back to projects
+                  </WorkspaceLink>
+                </Button>
+              }
+            />
+          </div>
+        );
+      }
+      return (
+        <div className="flex h-full items-center justify-center p-8">
+          <EmptyState
+            title="Could not load Infra Board"
+            description={
+              boardQuery.error instanceof Error
+                ? boardQuery.error.message
+                : "The board took too long to respond. Retry to reload live infrastructure."
+            }
+            action={
+              <Button
+                variant="primary"
+                size="md"
+                onClick={() => {
+                  void projectQuery.refetch();
+                  void boardQuery.refetch();
+                }}
+              >
+                Retry
+              </Button>
+            }
+          />
+        </div>
+      );
+    }
+
+    const projectDeps = deploymentsQuery.data?.items ?? [];
+    return (
+      <InfraCanvas
+        fullBleed
+        orgId={orgId}
+        orgSlug={orgSlug}
+        projectId={boardQuery.data.projectId}
+        boardQueryKeyId={projectSlug}
+        board={boardQuery.data}
+        projectDeployments={projectDeps}
+        addDialogOpen={addServiceOpen}
+        onAddDialogOpenChange={setAddServiceOpen}
+        onNotice={notifyBoardAction}
+      />
+    );
+  }
+
+  if (waitingForAuth || (projectQuery.isPending && !projectQuery.isError)) {
+    return <ProjectDetailSkeleton />;
+  }
+
+  if (projectQuery.isError && projectErrStatus !== 404) {
+    return (
+      <div className="flex h-full items-center justify-center p-8">
+        <EmptyState
+          title="Could not load project"
+          description={
+            projectQuery.error instanceof Error
+              ? projectQuery.error.message
+              : "The request timed out or failed."
+          }
+          action={
+            <Button variant="primary" size="md" onClick={() => void projectQuery.refetch()}>
+              Retry
+            </Button>
+          }
+        />
+      </div>
+    );
   }
 
   if (!project) {
@@ -263,25 +358,6 @@ export function ProjectDetailPage({
   function onSaveSettings(e: FormEvent) {
     e.preventDefault();
     updateProject.mutate();
-  }
-
-  // Full-bleed Infra Board fills the entire fixed parent workspace frame edge-to-edge
-  if (tab === "board") {
-    return boardQuery.isLoading || !boardQuery.data || !orgId ? (
-      <TopologySkeleton fullBleed />
-    ) : (
-      <InfraCanvas
-        fullBleed
-        orgId={orgId}
-        orgSlug={orgSlug}
-        projectId={project.id}
-        board={boardQuery.data}
-        projectDeployments={projectDeps}
-        addDialogOpen={addServiceOpen}
-        onAddDialogOpenChange={setAddServiceOpen}
-        onNotice={notifyBoardAction}
-      />
-    );
   }
 
   return (

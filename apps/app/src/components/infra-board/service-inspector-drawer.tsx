@@ -1,7 +1,22 @@
-import type { BoardNode, Deployment, LogEntry, ProviderId } from "@stepfield/contracts";
-import { Badge, Button } from "@stepfield/ui";
+import type {
+  BoardNode,
+  Deployment,
+  DetectedRepoAppItem,
+  LogEntry,
+  ProviderId,
+} from "@stepfield/contracts";
+import {
+  Badge,
+  Button,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@stepfield/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ExternalLink,
   Plus,
   RefreshCw,
@@ -12,6 +27,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FrameworkMark,
+  ServiceKindBadge,
   formatServiceKindLabel,
   resolveFrameworkIconKey,
 } from "~/components/framework-marks";
@@ -57,6 +73,9 @@ export function ServiceInspectorDrawer({
   initialTab,
   initialTabNonce = 0,
   projectDeployments,
+  detectedApps = [],
+  mappingPending = false,
+  onChangeMapping,
   onOpenMapServices,
   onClose,
   onNotice,
@@ -68,6 +87,9 @@ export function ServiceInspectorDrawer({
   initialTab?: DrawerTab;
   initialTabNonce?: number;
   projectDeployments: Deployment[];
+  detectedApps?: DetectedRepoAppItem[];
+  mappingPending?: boolean;
+  onChangeMapping?: (node: BoardNode, appId: string | null) => void;
   onOpenMapServices?: () => void;
   onClose: () => void;
   onNotice: (notice: { kind: "ok" | "error"; text: string }) => void;
@@ -205,7 +227,7 @@ export function ServiceInspectorDrawer({
   const unlinkMutation = useMutation({
     mutationFn: () => api.removeBoardService(projectId, node.id, orgId),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] });
       void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] });
@@ -227,16 +249,60 @@ export function ServiceInspectorDrawer({
   const effectiveSvcStatus = liveStatus?.serviceStatus ?? node.status;
 
   const pillProps = (() => {
-    if (effectiveDepStatus === "error" || effectiveSvcStatus === "down") {
-      return { status: "error", label: effectiveDepStatus === "error" ? "Failed" : "Offline" };
+    const code = node.statusCode ?? null;
+    if (effectiveSvcStatus === "down") {
+      const label =
+        code === "quota_exceeded"
+          ? "Quota limit"
+          : code === "budget_exceeded"
+            ? "Budget cap"
+            : code === "paused" || code === "soft_blocked"
+              ? "Paused"
+              : code === "suspended"
+                ? "Suspended"
+                : code === "disabled"
+                  ? "Disabled"
+                  : code === "crashed"
+                    ? "Crashed"
+                    : code === "stopped"
+                      ? "Stopped"
+                      : code === "verification_failed"
+                        ? "Unverified"
+                        : effectiveDepStatus === "error"
+                          ? "Failed"
+                          : "Offline";
+      return { status: "error", label };
+    }
+    if (effectiveDepStatus === "error") {
+      return { status: "error", label: "Failed" };
     }
     if (effectiveDepStatus === "building" || effectiveDepStatus === "queued") {
       return { status: "building", label: "Building" };
+    }
+    if (effectiveSvcStatus === "degraded") {
+      const label =
+        code === "near_limit"
+          ? "Near limit"
+          : code === "paused"
+            ? "Paused"
+            : "Degraded";
+      return { status: "degraded", label };
     }
     return { status: effectiveSvcStatus, label: undefined };
   })();
 
   const isFailedState = effectiveDepStatus === "error" || effectiveSvcStatus === "down";
+
+  const isCompute =
+    node.kind === "frontend" ||
+    node.kind === "fullstack" ||
+    node.kind === "api" ||
+    node.kind === "worker";
+
+  const currentMappedApp =
+    detectedApps.find(
+      (a) => a.mappedServiceId === node.id || (node.mappedAppId && a.id === node.mappedAppId),
+    ) ?? null;
 
   return (
     <aside
@@ -259,6 +325,15 @@ export function ServiceInspectorDrawer({
             {node.accountLabel ? `${node.accountLabel}` : providerLabel} ·{" "}
             {formatServiceKindLabel(node.kind)}
           </p>
+          {node.repoFullName ? (
+            <p className="mt-1 flex items-center gap-1.5 truncate font-mono text-xs text-muted-foreground">
+              <BrandMark id="github" className="size-3 shrink-0 text-foreground/75" />
+              <span className="truncate">{node.repoFullName}</span>
+              {node.rootDirectory && node.rootDirectory !== "." ? (
+                <span className="shrink-0 text-foreground/80">/{node.rootDirectory}</span>
+              ) : null}
+            </p>
+          ) : null}
         </div>
 
         <button
@@ -305,6 +380,20 @@ export function ServiceInspectorDrawer({
           ) : null}
         </div>
       </div>
+
+      {/* Live Service Health / Quota Alert Banner */}
+      {node.statusReason && (effectiveSvcStatus === "down" || effectiveSvcStatus === "degraded") ? (
+        <div
+          className={`flex items-start gap-2 border-b px-4 py-2.5 text-xs/relaxed ${
+            effectiveSvcStatus === "down"
+              ? "border-status-alert/25 bg-status-alert/10 text-status-alert"
+              : "border-status-warn/25 bg-status-warn/10 text-status-warn"
+          }`}
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <p className="min-w-0 font-medium">{node.statusReason}</p>
+        </div>
+      ) : null}
 
       {/* Tabs */}
       <div
@@ -491,11 +580,62 @@ export function ServiceInspectorDrawer({
           </div>
         ) : (
           <div className="space-y-4">
+            {isCompute && detectedApps.length > 0 && onChangeMapping ? (
+              <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-foreground">Project tree mapping</p>
+                  {currentMappedApp ? (
+                    <ServiceKindBadge kind={currentMappedApp.kind} />
+                  ) : null}
+                </div>
+                <p className="mt-1 text-xs/relaxed text-muted-foreground">
+                  Links this deployed service to its source directory for framework and fullstack
+                  detection.
+                </p>
+                <div className="mt-2.5">
+                  <Select
+                    value={currentMappedApp?.id ?? "__none__"}
+                    disabled={mappingPending}
+                    onValueChange={(val) =>
+                      onChangeMapping(node, val === "__none__" ? null : val)
+                    }
+                  >
+                    <SelectTrigger size="xs" aria-label="Mapped project tree app">
+                      <SelectValue placeholder="Select project tree app" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">Not mapped to project tree</SelectItem>
+                      {detectedApps.map((app) => (
+                        <SelectItem
+                          key={app.id}
+                          value={app.id}
+                          description={`${app.frameworkLabel} · ${formatServiceKindLabel(app.kind)}`}
+                        >
+                          {app.rootDirectory === "."
+                            ? `${app.repoFullName} (root)`
+                            : app.rootDirectory}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            ) : null}
+
             <dl className="divide-y divide-sf-line rounded-xl border border-sf-line bg-sf-inset/50 text-xs">
               <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                 <dt className="text-muted-foreground">Provider</dt>
                 <dd className="font-medium text-foreground">{providerLabel}</dd>
               </div>
+              {node.repoFullName ? (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <dt className="text-muted-foreground">Repository</dt>
+                  <dd className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-foreground">
+                    <BrandMark id="github" className="size-3 shrink-0" />
+                    <span className="truncate">{node.repoFullName}</span>
+                  </dd>
+                </div>
+              ) : null}
               <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                 <dt className="text-muted-foreground">Type</dt>
                 <dd className="font-mono text-foreground">

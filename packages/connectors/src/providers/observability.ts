@@ -66,15 +66,25 @@ export function createSentryConnector(
         platform?: string | null;
         status?: string;
       }>;
-      return projects.map((proj) => ({
-        externalId: proj.id,
-        name: proj.name,
-        kind: "observability",
-        url: `${base}/organizations/${orgSlug}/projects/${proj.slug}/`,
-        region: null,
-        status: proj.status === "disabled" ? "unknown" : "healthy",
-        metadata: { orgSlug, slug: proj.slug, platform: proj.platform ?? null },
-      }));
+      return projects.map((proj) => {
+        const st = (proj.status ?? "active").toLowerCase();
+        const isDisabled = st === "disabled" || st === "pending_deletion" || st === "deletion_in_progress";
+        return {
+          externalId: proj.id,
+          name: proj.name,
+          kind: "observability",
+          url: `${base}/organizations/${orgSlug}/projects/${proj.slug}/`,
+          region: null,
+          status: isDisabled ? "down" : "healthy",
+          metadata: {
+            orgSlug,
+            slug: proj.slug,
+            platform: proj.platform ?? null,
+            healthCode: isDisabled ? "disabled" : null,
+            healthReason: isDisabled ? `Sentry project ${st.replaceAll("_", " ")}` : null,
+          },
+        };
+      });
     },
 
     async listDeployments() {
@@ -209,21 +219,38 @@ export function createBetterStackConnector(
       };
       return (payload.data ?? []).map((item) => {
         const attr = item.attributes;
+        const st = (attr?.status ?? "").toLowerCase();
+        const status: SyncedService["status"] =
+          st === "up"
+            ? "healthy"
+            : st === "down"
+              ? "down"
+              : attr?.paused || st === "paused"
+                ? "degraded"
+                : "degraded";
+        const healthCode =
+          st === "down" ? "stopped" : attr?.paused || st === "paused" ? "paused" : status === "degraded" ? "degraded" : null;
+        const healthReason =
+          st === "down"
+            ? "Better Stack uptime monitor is down"
+            : attr?.paused || st === "paused"
+              ? "Better Stack uptime monitor is paused"
+              : status === "degraded" && st
+                ? `Better Stack monitor status: ${st}`
+                : null;
         return {
           externalId: item.id,
           name: attr?.pronounceable_name ?? attr?.url ?? item.id,
           kind: "observability",
           url: attr?.url ?? null,
           region: null,
-          status:
-            attr?.status === "up"
-              ? "healthy"
-              : attr?.status === "down"
-                ? "down"
-                : attr?.paused
-                  ? "unknown"
-                  : "degraded",
-          metadata: { status: attr?.status ?? null, paused: Boolean(attr?.paused) },
+          status,
+          metadata: {
+            status: attr?.status ?? null,
+            paused: Boolean(attr?.paused),
+            healthCode,
+            healthReason,
+          },
         };
       });
     },
@@ -635,15 +662,38 @@ export function createResendConnector(
           region?: string;
         }>;
       };
-      return (data.data ?? []).map((dom) => ({
-        externalId: dom.id,
-        name: dom.name,
-        kind: "observability",
-        url: `https://resend.com/domains/${dom.id}`,
-        region: dom.region ?? null,
-        status: dom.status === "verified" ? "healthy" : "degraded",
-        metadata: { domainStatus: dom.status ?? null },
-      }));
+      return (data.data ?? []).map((dom) => {
+        const st = (dom.status ?? "").toLowerCase();
+        const status: SyncedService["status"] =
+          st === "verified"
+            ? "healthy"
+            : st === "failed" || st === "temporary_failure"
+              ? "down"
+              : "degraded";
+        return {
+          externalId: dom.id,
+          name: dom.name,
+          kind: "observability",
+          url: `https://resend.com/domains/${dom.id}`,
+          region: dom.region ?? null,
+          status,
+          metadata: {
+            domainStatus: dom.status ?? null,
+            healthCode:
+              status === "down"
+                ? "verification_failed"
+                : status === "degraded"
+                  ? "degraded"
+                  : null,
+            healthReason:
+              status === "down"
+                ? `Resend domain verification failed (${dom.status})`
+                : status === "degraded"
+                  ? `Resend domain not verified (${dom.status ?? "pending"})`
+                  : null,
+          },
+        };
+      });
     },
 
     async listDeployments() {

@@ -109,7 +109,13 @@ describe("repo-detector (@vercel/fs-detectors + smart fullstack analysis)", () =
       "apps/app/src/routes/index.tsx": "export default () => null;",
       "apps/api/package.json": JSON.stringify({
         name: "@stepfield/api",
-        dependencies: { hono: "5.0.0", "drizzle-orm": "0.40.0" },
+        dependencies: {
+          hono: "5.0.0",
+          "drizzle-orm": "0.40.0",
+          ioredis: "5.4.0",
+          inngest: "4.0.0",
+          resend: "4.0.0",
+        },
       }),
       "apps/api/src/index.ts": "export default {};",
       "packages/ui/package.json": JSON.stringify({
@@ -146,5 +152,12 @@ describe("repo-detector (@vercel/fs-detectors + smart fullstack analysis)", () =
     assert.equal(api?.framework, "hono");
     assert.equal(api?.kind, "api");
     assert.equal(api?.dockerfile, "dockerfiles/Dockerfile.api");
+
+    // Verifies codebase infrastructure dependency analysis
+    const needIds = new Set(res.infraNeeds.map((n) => n.id));
+    assert.ok(needIds.has("postgres"));
+    assert.ok(needIds.has("redis"));
+    assert.ok(needIds.has("inngest"));
+    assert.ok(needIds.has("resend"));
   });
 });

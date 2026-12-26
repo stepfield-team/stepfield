@@ -27,10 +27,39 @@ export const BoardNodeSchema = z.object({
   framework: z.string().nullable().optional(),
   frameworkLabel: z.string().nullable().optional(),
   rootDirectory: z.string().nullable().optional(),
+  repoFullName: z.string().nullable().optional(),
+  branch: z.string().nullable().optional(),
+  mappedAppId: z.string().nullable().optional(),
+  statusReason: z.string().nullable().optional(),
+  statusCode: z.string().nullable().optional(),
   config: z.record(z.string(), z.unknown()),
   accountLabel: z.string().nullable(),
 });
 export type BoardNode = z.infer<typeof BoardNodeSchema>;
+
+export const DetectedInfraNeedKindSchema = z.enum([
+  "database",
+  "cache",
+  "queue",
+  "worker",
+  "observability",
+  "dns",
+]);
+export type DetectedInfraNeedKind = z.infer<typeof DetectedInfraNeedKindSchema>;
+
+export const DetectedInfraNeedSchema = z.object({
+  id: z.string(),
+  kind: DetectedInfraNeedKindSchema,
+  label: z.string(),
+  suggestedProviders: z.array(ProviderIdSchema),
+  evidence: z.array(z.string()),
+  detectedIn: z.array(z.string()),
+  satisfied: z.boolean(),
+  matchedServiceIds: z.array(z.string()),
+  matchedServiceName: z.string().nullable().optional(),
+  matchedProvider: ProviderIdSchema.nullable().optional(),
+});
+export type DetectedInfraNeed = z.infer<typeof DetectedInfraNeedSchema>;
 
 export const DetectedAppKindSchema = z.enum([
   "frontend",
@@ -77,6 +106,7 @@ export const ProjectDetectedAppsResponseSchema = z.object({
   repositories: z.array(DetectedRepoSummarySchema),
   apps: z.array(DetectedRepoAppSchema),
   internalPackages: z.array(DetectedRepoAppSchema),
+  infraNeeds: z.array(DetectedInfraNeedSchema).default([]),
   warnings: z.array(z.string()),
   enrichedCount: z.number().optional(),
   scannedAt: z.string(),
@@ -136,3 +166,8 @@ export const LinkBoardServicesSchema = z.object({
   serviceIds: z.array(z.string().min(1)).min(1).max(50),
 });
 export type LinkBoardServicesInput = z.infer<typeof LinkBoardServicesSchema>;
+
+export const UpdateServiceMappingSchema = z.object({
+  appId: z.string().min(1).nullable(),
+});
+export type UpdateServiceMappingInput = z.infer<typeof UpdateServiceMappingSchema>;

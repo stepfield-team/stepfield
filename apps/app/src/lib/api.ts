@@ -55,8 +55,18 @@ async function apiRequest<T>(
     headers.set("x-organization-id", organizationId);
   }
 
+  let signal = init.signal;
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    const timeoutSignal = AbortSignal.timeout(20_000);
+    signal =
+      signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([signal, timeoutSignal])
+        : signal ?? timeoutSignal;
+  }
+
   const res = await fetch(`${CONSOLE_CONFIG.apiUrl}${path}`, {
     ...init,
+    signal,
     headers,
     credentials: "include",
   });
@@ -322,6 +332,26 @@ export const api = {
     apiRequest<{ ok: boolean; id: string }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/board/services/${encodeURIComponent(serviceId)}`,
       { method: "DELETE" },
+      orgId,
+    ),
+  updateBoardServiceMapping: (
+    projectId: string,
+    serviceId: string,
+    appId: string | null,
+    orgId?: string,
+  ) =>
+    apiRequest<{
+      ok: boolean;
+      serviceId: string;
+      appId: string | null;
+      kind?: string;
+      framework?: string;
+      frameworkLabel?: string;
+      rootDirectory?: string;
+      repoFullName?: string;
+    }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/services/${encodeURIComponent(serviceId)}/mapping`,
+      { method: "PATCH", body: JSON.stringify({ appId }) },
       orgId,
     ),
   createBoardEdge: (projectId: string, input: CreateServiceEdgeInput, orgId?: string) =>

@@ -142,36 +142,62 @@ export function createRenderConnector(
           name: string;
           type?: string;
           suspended?: string;
+          suspenders?: string[];
           ownerId?: string;
           environmentId?: string;
           repo?: string;
-          serviceDetails?: { url?: string; region?: string };
+          branch?: string;
+          rootDir?: string;
+          serviceDetails?: {
+            url?: string;
+            region?: string;
+            envSpecificDetails?: { dockerfilePath?: string };
+          };
         };
       }>;
 
       const out: SyncedService[] = rows
         .map((r) => r.service)
         .filter((s): s is NonNullable<typeof s> => Boolean(s?.id))
-        .map((svc) => ({
-          externalId: svc.id,
-          name: svc.name,
-          kind:
-            svc.type === "static_site"
-              ? "frontend"
-              : svc.type === "background_worker" || svc.type === "cron_job"
-                ? "worker"
-                : "api",
-          url: svc.serviceDetails?.url ?? null,
-          region: svc.serviceDetails?.region ?? null,
-          status: svc.suspended === "suspended" ? "down" : "healthy",
-          metadata: {
-            type: svc.type ?? null,
-            resourceType: "service",
-            ownerId: svc.ownerId ?? null,
-            renderEnvironmentId: svc.environmentId ?? null,
-            repo: svc.repo ?? null,
-          },
-        }));
+        .map((svc) => {
+          const isSuspended = svc.suspended === "suspended";
+          const suspenders = Array.isArray(svc.suspenders) ? svc.suspenders : [];
+          const billingSuspended = suspenders.some((s) => /billing|quota|limit/i.test(s));
+          return {
+            externalId: svc.id,
+            name: svc.name,
+            kind:
+              svc.type === "static_site"
+                ? "frontend"
+                : svc.type === "background_worker" || svc.type === "cron_job"
+                  ? "worker"
+                  : "api",
+            url: svc.serviceDetails?.url ?? null,
+            region: svc.serviceDetails?.region ?? null,
+            status: isSuspended ? "down" : "healthy",
+            metadata: {
+              type: svc.type ?? null,
+              resourceType: "service",
+              ownerId: svc.ownerId ?? null,
+              renderEnvironmentId: svc.environmentId ?? null,
+              repo: svc.repo ?? null,
+              branch: svc.branch ?? null,
+              rootDirectory: svc.rootDir ?? null,
+              dockerfile: svc.serviceDetails?.envSpecificDetails?.dockerfilePath ?? null,
+              suspenders,
+              healthCode: isSuspended
+                ? billingSuspended
+                  ? "quota_exceeded"
+                  : "suspended"
+                : null,
+              healthReason: isSuspended
+                ? suspenders.length > 0
+                  ? `Render service suspended (${suspenders.join(", ")})`
+                  : "Render service suspended"
+                : null,
+            },
+          };
+        });
 
       // Best-effort read-only discovery of Render Managed Postgres and Render Key Value (Redis)
       const [pgRes, kvRes] = await Promise.allSettled([
@@ -205,23 +231,32 @@ export function createRenderConnector(
         for (const r of pgRows) {
           const pg = r.postgres ?? r;
           if (!pg?.id) continue;
+          const pgSt = (pg.status ?? "").toLowerCase();
+          const status: SyncedService["status"] =
+            pgSt === "available"
+              ? "healthy"
+              : pgSt === "suspended" || pgSt === "unavailable" || pgSt === "failed"
+                ? "down"
+                : pgSt
+                  ? "degraded"
+                  : "unknown";
           out.push({
             externalId: pg.id,
             name: pg.name ?? pg.id,
             kind: "database",
             url: `https://dashboard.render.com/d/${pg.id}`,
             region: pg.region ?? null,
-            status:
-              pg.status === "available"
-                ? "healthy"
-                : pg.status === "suspended"
-                  ? "down"
-                  : "unknown",
+            status,
             metadata: {
               resourceType: "postgres",
               ownerId: pg.ownerId ?? null,
               renderEnvironmentId: pg.environmentId ?? null,
               pgVersion: pg.version ?? null,
+              healthCode: status === "down" ? "suspended" : status === "degraded" ? "degraded" : null,
+              healthReason:
+                status !== "healthy" && pg.status
+                  ? `Render Postgres status: ${pg.status}`
+                  : null,
             },
           });
         }
@@ -247,22 +282,31 @@ export function createRenderConnector(
         for (const r of kvRows) {
           const kv = r.keyValue ?? r;
           if (!kv?.id) continue;
+          const kvSt = (kv.status ?? "").toLowerCase();
+          const status: SyncedService["status"] =
+            kvSt === "available"
+              ? "healthy"
+              : kvSt === "suspended" || kvSt === "unavailable" || kvSt === "failed"
+                ? "down"
+                : kvSt
+                  ? "degraded"
+                  : "unknown";
           out.push({
             externalId: kv.id,
             name: kv.name ?? kv.id,
             kind: "cache",
             url: `https://dashboard.render.com/r/${kv.id}`,
             region: kv.region ?? null,
-            status:
-              kv.status === "available"
-                ? "healthy"
-                : kv.status === "suspended"
-                  ? "down"
-                  : "unknown",
+            status,
             metadata: {
               resourceType: "key_value",
               ownerId: kv.ownerId ?? null,
               renderEnvironmentId: kv.environmentId ?? null,
+              healthCode: status === "down" ? "suspended" : status === "degraded" ? "degraded" : null,
+              healthReason:
+                status !== "healthy" && kv.status
+                  ? `Render Key Value status: ${kv.status}`
+                  : null,
             },
           });
         }
@@ -424,9 +468,73 @@ export function createRailwayConnector(
     id: string;
     name: string;
     services?: { edges?: Array<{ node: { id: string; name: string } }> };
+    environments?: {
+      edges?: Array<{
+        node?: {
+          name?: string;
+          serviceInstances?: {
+            edges?: Array<{
+              node?: {
+                serviceId?: string;
+                latestDeployment?: { status?: string | null } | null;
+              };
+            }>;
+          };
+        };
+      }>;
+    };
+  }
+
+  function mapRailwayInstanceHealth(rawStatus: string | null | undefined): {
+    status: SyncedService["status"];
+    healthCode: string | null;
+    healthReason: string | null;
+  } {
+    const up = (rawStatus ?? "").toUpperCase();
+    if (!up || up === "SUCCESS") {
+      return { status: "healthy", healthCode: null, healthReason: null };
+    }
+    if (up === "FAILED" || up === "CRASHED" || up === "OOM_KILLED") {
+      return {
+        status: "down",
+        healthCode: "crashed",
+        healthReason: `Railway deployment ${up.toLowerCase().replaceAll("_", " ")}`,
+      };
+    }
+    if (up === "SLEEPING" || up === "REMOVED") {
+      return {
+        status: "down",
+        healthCode: "stopped",
+        healthReason: `Railway service ${up.toLowerCase()}`,
+      };
+    }
+    if (
+      up === "BUILDING" ||
+      up === "DEPLOYING" ||
+      up === "INITIALIZING" ||
+      up === "RESTARTING"
+    ) {
+      return {
+        status: "degraded",
+        healthCode: "degraded",
+        healthReason: `Railway deployment ${up.toLowerCase()}`,
+      };
+    }
+    return { status: "healthy", healthCode: null, healthReason: null };
   }
 
   function pushProjectServices(out: Map<string, SyncedService>, project: RailwayProjectNode) {
+    const statusByServiceId = new Map<string, string>();
+    for (const envEdge of project.environments?.edges ?? []) {
+      for (const instEdge of envEdge.node?.serviceInstances?.edges ?? []) {
+        const sid = instEdge.node?.serviceId;
+        const st = instEdge.node?.latestDeployment?.status;
+        if (sid && st && !statusByServiceId.has(sid)) {
+          statusByServiceId.set(sid, st);
+        }
+      }
+    }
+
     const inner = project.services?.edges ?? [];
     if (inner.length === 0) {
       if (!out.has(project.id)) {
@@ -443,17 +551,22 @@ export function createRailwayConnector(
       return;
     }
     for (const sEdge of inner) {
+      const rawDeployStatus = statusByServiceId.get(sEdge.node.id) ?? null;
+      const health = mapRailwayInstanceHealth(rawDeployStatus);
       out.set(sEdge.node.id, {
         externalId: sEdge.node.id,
         name: `${project.name} / ${sEdge.node.name}`,
         kind: inferRailwayKind(sEdge.node.name),
         url: `https://railway.com/project/${project.id}`,
         region: null,
-        status: "healthy",
+        status: health.status,
         metadata: {
           projectId: project.id,
           projectName: project.name,
           serviceName: sEdge.node.name,
+          latestDeploymentStatus: rawDeployStatus,
+          healthCode: health.healthCode,
+          healthReason: health.healthReason,
         },
       });
     }
@@ -477,6 +590,11 @@ export function createRailwayConnector(
       }
     };
 
+    const PROJECT_FIELDS_WITH_STATUS =
+      "id name services(first: 30) { edges { node { id name } } } environments(first: 3) { edges { node { name serviceInstances(first: 30) { edges { node { serviceId latestDeployment { status } } } } } } }";
+    const PROJECT_FIELDS_BASIC =
+      "id name services(first: 30) { edges { node { id name } } }";
+
     // 1. Workspace-scoped OAuth (`workspace:viewer`)
     try {
       const meData = await gql<{
@@ -486,13 +604,22 @@ export function createRailwayConnector(
       if (workspaces.length > 0) {
         for (const ws of workspaces.slice(0, 10)) {
           try {
-            const wsData = await gql<{
+            let wsData: {
               workspace?: { projects?: { edges?: Array<{ node: RailwayProjectNode }> } };
-            }>(
-              token,
-              "query ($workspaceId: String!) { workspace(workspaceId: $workspaceId) { projects(first: 30) { edges { node { id name services(first: 30) { edges { node { id name } } } } } } } }",
-              { workspaceId: ws.id },
-            );
+            };
+            try {
+              wsData = await gql(
+                token,
+                `query ($workspaceId: String!) { workspace(workspaceId: $workspaceId) { projects(first: 30) { edges { node { ${PROJECT_FIELDS_WITH_STATUS} } } } } }`,
+                { workspaceId: ws.id },
+              );
+            } catch {
+              wsData = await gql(
+                token,
+                `query ($workspaceId: String!) { workspace(workspaceId: $workspaceId) { projects(first: 30) { edges { node { ${PROJECT_FIELDS_BASIC} } } } } }`,
+                { workspaceId: ws.id },
+              );
+            }
             anySucceeded = true;
             for (const pEdge of wsData.workspace?.projects?.edges ?? []) {
               if (pEdge.node?.id) byId.set(pEdge.node.id, pEdge.node);
@@ -519,11 +646,20 @@ export function createRailwayConnector(
         for (const proj of ws.projects ?? []) {
           if (byId.has(proj.id)) continue;
           try {
-            const detail = await gql<{ project?: RailwayProjectNode }>(
-              token,
-              "query ($id: String!) { project(id: $id) { id name services(first: 30) { edges { node { id name } } } } }",
-              { id: proj.id },
-            );
+            let detail: { project?: RailwayProjectNode };
+            try {
+              detail = await gql(
+                token,
+                `query ($id: String!) { project(id: $id) { ${PROJECT_FIELDS_WITH_STATUS} } }`,
+                { id: proj.id },
+              );
+            } catch {
+              detail = await gql(
+                token,
+                `query ($id: String!) { project(id: $id) { ${PROJECT_FIELDS_BASIC} } }`,
+                { id: proj.id },
+              );
+            }
             byId.set(proj.id, detail.project ?? { id: proj.id, name: proj.name });
           } catch {
             byId.set(proj.id, { id: proj.id, name: proj.name });
@@ -537,12 +673,20 @@ export function createRailwayConnector(
     // 3. Account/personal API token fallback (`projects(first: 30)`)
     if (byId.size === 0) {
       try {
-        const data = await gql<{
+        let data: {
           projects?: { edges?: Array<{ node: RailwayProjectNode }> };
-        }>(
-          token,
-          "query { projects(first: 30) { edges { node { id name services(first: 30) { edges { node { id name } } } } } } }",
-        );
+        };
+        try {
+          data = await gql(
+            token,
+            `query { projects(first: 30) { edges { node { ${PROJECT_FIELDS_WITH_STATUS} } } } }`,
+          );
+        } catch {
+          data = await gql(
+            token,
+            `query { projects(first: 30) { edges { node { ${PROJECT_FIELDS_BASIC} } } } }`,
+          );
+        }
         anySucceeded = true;
         for (const pEdge of data.projects?.edges ?? []) {
           if (pEdge.node?.id) byId.set(pEdge.node.id, pEdge.node);
@@ -962,23 +1106,48 @@ export function createFlyConnector(
         apps?: Array<{
           id?: string;
           name: string;
+          status?: string | null;
           machine_count?: number;
           network?: string;
         }>;
       };
-      return (data.apps ?? []).map((app) => ({
-        externalId: app.id ?? app.name,
-        name: app.name,
-        kind: "api",
-        url: `https://${app.name}.fly.dev`,
-        region: null,
-        status: (app.machine_count ?? 1) > 0 ? "healthy" : "unknown",
-        metadata: {
-          orgSlug,
-          machineCount: app.machine_count ?? null,
-          network: app.network ?? null,
-        },
-      }));
+      return (data.apps ?? []).map((app) => {
+        const rawSt = (app.status ?? "").toLowerCase();
+        let status: SyncedService["status"] = "healthy";
+        let healthCode: string | null = null;
+        let healthReason: string | null = null;
+
+        if (rawSt === "suspended" || rawSt === "dead" || rawSt === "stopped") {
+          status = "down";
+          healthCode = "suspended";
+          healthReason = `Fly.io app ${rawSt}`;
+        } else if (typeof app.machine_count === "number" && app.machine_count === 0) {
+          status = "down";
+          healthCode = "stopped";
+          healthReason = "0 running Fly.io machines";
+        } else if (rawSt === "pending") {
+          status = "degraded";
+          healthCode = "degraded";
+          healthReason = "Fly.io app pending";
+        }
+
+        return {
+          externalId: app.id ?? app.name,
+          name: app.name,
+          kind: "api",
+          url: `https://${app.name}.fly.dev`,
+          region: null,
+          status,
+          metadata: {
+            orgSlug,
+            appStatus: app.status ?? null,
+            machineCount: app.machine_count ?? null,
+            network: app.network ?? null,
+            healthCode,
+            healthReason,
+          },
+        };
+      });
     },
 
     async listDeployments() {
@@ -1037,19 +1206,54 @@ export function createNetlifyConnector(
         ssl_url?: string;
         url?: string;
         state?: string;
-        build_settings?: { repo_path?: string };
+        disabled?: boolean;
+        account_blocked?: boolean;
+        published_deploy?: { state?: string; error_message?: string | null } | null;
+        build_settings?: { repo_path?: string; base?: string; repo_branch?: string };
       }>;
-      return sites.map((site) => ({
-        externalId: site.id,
-        name: site.name,
-        kind: "frontend",
-        url: site.ssl_url ?? site.url ?? null,
-        region: "global-edge",
-        status: site.state === "current" ? "healthy" : "unknown",
-        metadata: {
-          repo: site.build_settings?.repo_path ?? null,
-        },
-      }));
+      return sites.map((site) => {
+        const st = (site.state ?? "").toLowerCase();
+        const pubSt = (site.published_deploy?.state ?? "").toLowerCase();
+        let status: SyncedService["status"] = "unknown";
+        let healthCode: string | null = null;
+        let healthReason: string | null = null;
+
+        if (site.disabled || site.account_blocked || st === "disabled" || st === "suspended") {
+          status = "down";
+          healthCode = "suspended";
+          healthReason = site.account_blocked
+            ? "Netlify account blocked (billing or usage limit)"
+            : "Netlify site disabled or suspended";
+        } else if (st === "error" || pubSt === "error") {
+          status = "down";
+          healthCode = "deploy_failed";
+          healthReason =
+            site.published_deploy?.error_message?.trim() || "Netlify production deploy failed";
+        } else if (st === "processing" || st === "building" || pubSt === "building") {
+          status = "degraded";
+          healthCode = "degraded";
+          healthReason = "Netlify deployment building";
+        } else if (st === "current") {
+          status = "healthy";
+        }
+
+        return {
+          externalId: site.id,
+          name: site.name,
+          kind: "frontend",
+          url: site.ssl_url ?? site.url ?? null,
+          region: "global-edge",
+          status,
+          metadata: {
+            repo: site.build_settings?.repo_path ?? null,
+            rootDirectory: site.build_settings?.base ?? null,
+            branch: site.build_settings?.repo_branch ?? null,
+            siteState: site.state ?? null,
+            healthCode,
+            healthReason,
+          },
+        };
+      });
     },
 
     async listDeployments(
@@ -1304,6 +1508,30 @@ export function createCoolifyConnector(
         }
       }
 
+      const coolifyHealthMeta = (raw: string | null | undefined) => {
+        const status = mapCoolifyServiceStatus(raw);
+        const lower = (raw ?? "").toLowerCase();
+        if (status === "healthy" || status === "unknown") {
+          return { status, healthCode: null as string | null, healthReason: null as string | null };
+        }
+        if (status === "down") {
+          return {
+            status,
+            healthCode: lower.includes("unhealthy") ? "crashed" : "stopped",
+            healthReason: raw
+              ? `Coolify container ${raw.replaceAll(":", " ")}`
+              : "Coolify container stopped",
+          };
+        }
+        return {
+          status,
+          healthCode: "degraded",
+          healthReason: raw
+            ? `Coolify container ${raw.replaceAll(":", " ")}`
+            : "Coolify container degraded",
+        };
+      };
+
       const out: SyncedService[] = [];
       const seen = new Set<string>();
 
@@ -1326,13 +1554,14 @@ export function createCoolifyConnector(
           const normalizedBaseDir = app.base_directory
             ? app.base_directory.replace(/^\/+/, "").replace(/\/+$/, "") || "."
             : null;
+          const h = coolifyHealthMeta(app.status);
           out.push({
             externalId: app.uuid,
             name: app.name,
             kind: inferCoolifyKind(app.name, app.dockerfile_location, "api"),
             url: firstCoolifyUrl(app.fqdn),
             region: base.host,
-            status: mapCoolifyServiceStatus(app.status),
+            status: h.status,
             metadata: {
               coolifyType: "application",
               repo,
@@ -1342,6 +1571,8 @@ export function createCoolifyConnector(
               rootDirectory: normalizedBaseDir,
               dockerfile: app.dockerfile_location ?? null,
               rawStatus: app.status ?? null,
+              healthCode: h.healthCode,
+              healthReason: h.healthReason,
             },
           });
         }
@@ -1370,38 +1601,44 @@ export function createCoolifyConnector(
           for (const sub of stack.applications ?? []) {
             if (!sub.uuid || seen.has(sub.uuid)) continue;
             seen.add(sub.uuid);
+            const h = coolifyHealthMeta(sub.status ?? stack.status);
             out.push({
               externalId: sub.uuid,
               name: sub.name,
               kind: inferCoolifyKind(sub.name, sub.image, "worker"),
               url: firstCoolifyUrl(sub.fqdn),
               region: base.host,
-              status: mapCoolifyServiceStatus(sub.status ?? stack.status),
+              status: h.status,
               metadata: {
                 coolifyType: "service_app",
                 serviceStack: stack.name,
                 serviceStackUuid: stack.uuid,
                 image: sub.image ?? null,
                 rawStatus: sub.status ?? null,
+                healthCode: h.healthCode,
+                healthReason: h.healthReason,
               },
             });
           }
           for (const db of stack.databases ?? []) {
             if (!db.uuid || seen.has(db.uuid)) continue;
             seen.add(db.uuid);
+            const h = coolifyHealthMeta(db.status ?? stack.status);
             out.push({
               externalId: db.uuid,
               name: db.name,
               kind: inferCoolifyKind(db.name, db.image, "database"),
               url: null,
               region: base.host,
-              status: mapCoolifyServiceStatus(db.status ?? stack.status),
+              status: h.status,
               metadata: {
                 coolifyType: "service_db",
                 serviceStack: stack.name,
                 serviceStackUuid: stack.uuid,
                 image: db.image ?? null,
                 rawStatus: db.status ?? null,
+                healthCode: h.healthCode,
+                healthReason: h.healthReason,
               },
             });
           }
@@ -1419,18 +1656,21 @@ export function createCoolifyConnector(
         for (const db of Array.isArray(dbs) ? dbs : []) {
           if (!db.uuid || seen.has(db.uuid)) continue;
           seen.add(db.uuid);
+          const h = coolifyHealthMeta(db.status);
           out.push({
             externalId: db.uuid,
             name: db.name,
             kind: inferCoolifyKind(db.name, db.type ?? db.image, "database"),
             url: null,
             region: base.host,
-            status: mapCoolifyServiceStatus(db.status),
+            status: h.status,
             metadata: {
               coolifyType: "database",
               dbType: db.type ?? null,
               image: db.image ?? null,
               rawStatus: db.status ?? null,
+              healthCode: h.healthCode,
+              healthReason: h.healthReason,
             },
           });
         }

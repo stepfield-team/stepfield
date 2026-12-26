@@ -99,6 +99,8 @@ export function createGitHubConnector(
         html_url: string;
         default_branch: string;
         private: boolean;
+        archived?: boolean;
+        disabled?: boolean;
         pushed_at: string | null;
       };
       let repos: GhRepoRow[];
@@ -127,11 +129,19 @@ export function createGitHubConnector(
         kind: "repo",
         url: repo.html_url,
         region: null,
-        status: "healthy",
+        status: repo.disabled ? "down" : repo.archived ? "degraded" : "healthy",
         metadata: {
           repoId: repo.id,
           defaultBranch: repo.default_branch,
           private: repo.private,
+          archived: Boolean(repo.archived),
+          disabled: Boolean(repo.disabled),
+          healthCode: repo.disabled ? "disabled" : repo.archived ? "paused" : null,
+          healthReason: repo.disabled
+            ? "GitHub repository disabled"
+            : repo.archived
+              ? "GitHub repository archived"
+              : null,
           pushedAt: repo.pushed_at,
         },
       }));

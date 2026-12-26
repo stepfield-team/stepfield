@@ -201,3 +201,130 @@ export function repairNodeOverlaps(
     repairedCount,
   };
 }
+
+/**
+ * Computes snug, non-overlapping spawn positions for newly added nodes directly
+ * adjacent to the existing cluster of placed cards on the canvas (never far away
+ * at hardcoded origin coordinates).
+ */
+export function computeClusterSpawnPositions(
+  newNodes: readonly BoardNode[],
+  existingPlaced: ReadonlyArray<{
+    id: string;
+    kind: BoardNode["kind"];
+    x: number;
+    y: number;
+  }>,
+  edges: readonly BoardEdge[],
+): NodePositionItem[] {
+  if (newNodes.length === 0) return [];
+  if (existingPlaced.length === 0) {
+    return computeSmartAutoLayout(newNodes, edges);
+  }
+
+  const occupied = existingPlaced.map((p) => ({ x: p.x, y: p.y }));
+
+  // Compute bounding box & tier anchors of the current live cluster
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const tierStats = new Map<
+    number,
+    { sumX: number; count: number; minY: number; maxY: number }
+  >();
+
+  for (const p of existingPlaced) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    const t = tierForServiceKind(p.kind);
+    const cur = tierStats.get(t);
+    if (!cur) {
+      tierStats.set(t, { sumX: p.x, count: 1, minY: p.y, maxY: p.y });
+    } else {
+      cur.sumX += p.x;
+      cur.count += 1;
+      if (p.y < cur.minY) cur.minY = p.y;
+      if (p.y > cur.maxY) cur.maxY = p.y;
+    }
+  }
+
+  const centerY = snapToGrid20((minY + maxY) / 2);
+  const compactColGap = CARD_WIDTH + 96; // snug 352px column stride next to cluster
+  const minClearX = CARD_WIDTH + 40;
+  const minClearY = CARD_HEIGHT + 36;
+
+  const overlapsAny = (x: number, y: number): boolean =>
+    occupied.some(
+      (o) => Math.abs(o.x - x) < minClearX && Math.abs(o.y - y) < minClearY,
+    );
+
+  const sortedNew = [...newNodes].sort(
+    (a, b) =>
+      tierForServiceKind(a.kind) - tierForServiceKind(b.kind) ||
+      a.label.localeCompare(b.label),
+  );
+
+  const placed: NodePositionItem[] = [];
+
+  for (const node of sortedNew) {
+    const tier = tierForServiceKind(node.kind);
+    const sameTier = tierStats.get(tier);
+
+    let candidateX: number;
+    let candidateY: number;
+
+    if (sameTier) {
+      // Drop directly beneath the existing cards in the same tier column
+      candidateX = snapToGrid20(sameTier.sumX / sameTier.count);
+      candidateY = snapToGrid20(sameTier.maxY + ROW_STRIDE);
+    } else {
+      // Place immediately adjacent to the nearest populated tier inside the cluster
+      const populatedTiers = Array.from(tierStats.keys()).sort((a, b) => a - b);
+      const lowerTier = [...populatedTiers].reverse().find((t) => t < tier);
+      const higherTier = populatedTiers.find((t) => t > tier);
+
+      if (lowerTier !== undefined) {
+        const ref = tierStats.get(lowerTier)!;
+        candidateX = snapToGrid20(ref.sumX / ref.count + compactColGap);
+        candidateY = centerY;
+      } else if (higherTier !== undefined) {
+        const ref = tierStats.get(higherTier)!;
+        candidateX = snapToGrid20(ref.sumX / ref.count - compactColGap);
+        candidateY = centerY;
+      } else {
+        candidateX = snapToGrid20(maxX + compactColGap);
+        candidateY = centerY;
+      }
+    }
+
+    // Step cleanly downward (never wildly away) until clear of existing cards
+    let attempts = 0;
+    while (overlapsAny(candidateX, candidateY) && attempts < 24) {
+      candidateY = snapToGrid20(candidateY + ROW_STRIDE);
+      attempts++;
+    }
+
+    occupied.push({ x: candidateX, y: candidateY });
+    const cur = tierStats.get(tier);
+    if (!cur) {
+      tierStats.set(tier, {
+        sumX: candidateX,
+        count: 1,
+        minY: candidateY,
+        maxY: candidateY,
+      });
+    } else {
+      cur.sumX += candidateX;
+      cur.count += 1;
+      if (candidateY < cur.minY) cur.minY = candidateY;
+      if (candidateY > cur.maxY) cur.maxY = candidateY;
+    }
+
+    placed.push({ id: node.id, x: candidateX, y: candidateY });
+  }
+
+  return placed;
+}

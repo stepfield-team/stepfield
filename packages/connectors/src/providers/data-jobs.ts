@@ -81,24 +81,61 @@ export function createSupabaseConnector(
         organization_id?: string;
         database?: { version?: string };
       }>;
-      return projects.map((proj) => ({
-        externalId: proj.id,
-        name: proj.name,
-        kind: "database",
-        url: `https://supabase.com/dashboard/project/${proj.id}`,
-        region: proj.region ?? null,
-        status:
-          proj.status === "ACTIVE_HEALTHY"
-            ? "healthy"
-            : proj.status === "INACTIVE" || proj.status === "PAUSED"
-              ? "degraded"
-              : "unknown",
-        metadata: {
-          status: proj.status ?? null,
-          organizationId: proj.organization_id ?? null,
-          pgVersion: proj.database?.version ?? null,
-        },
-      }));
+      return projects.map((proj) => {
+        const raw = (proj.status ?? "").toUpperCase();
+        let status: SyncedService["status"] = "unknown";
+        let healthCode: string | null = null;
+        let healthReason: string | null = null;
+
+        if (raw === "ACTIVE_HEALTHY") {
+          status = "healthy";
+        } else if (
+          raw === "INACTIVE" ||
+          raw === "PAUSED" ||
+          raw === "PAUSED_HEALTHY" ||
+          raw === "PAUSING"
+        ) {
+          status = "down";
+          healthCode = "paused";
+          healthReason = "Supabase project paused (inactivity or plan limit)";
+        } else if (
+          raw === "RESTORE_FAILED" ||
+          raw === "PAUSE_FAILED" ||
+          raw === "INIT_FAILED" ||
+          raw === "GOING_DOWN" ||
+          raw === "REMOVED"
+        ) {
+          status = "down";
+          healthCode = "stopped";
+          healthReason = `Supabase project ${raw.toLowerCase().replaceAll("_", " ")}`;
+        } else if (
+          raw === "ACTIVE_UNHEALTHY" ||
+          raw === "COMING_UP" ||
+          raw === "RESTORING" ||
+          raw === "UPGRADING" ||
+          raw === "RESIZING"
+        ) {
+          status = "degraded";
+          healthCode = "degraded";
+          healthReason = `Supabase project ${raw.toLowerCase().replaceAll("_", " ")}`;
+        }
+
+        return {
+          externalId: proj.id,
+          name: proj.name,
+          kind: "database",
+          url: `https://supabase.com/dashboard/project/${proj.id}`,
+          region: proj.region ?? null,
+          status,
+          metadata: {
+            status: proj.status ?? null,
+            healthCode,
+            healthReason,
+            organizationId: proj.organization_id ?? null,
+            pgVersion: proj.database?.version ?? null,
+          },
+        };
+      });
     },
 
     async listDeployments() {
@@ -176,27 +213,184 @@ export function createNeonConnector(
         headers: bearerHeaders(creds.token),
       });
       if (!res.ok) throw new Error(`Neon listResources failed (${res.status})`);
-      const data = (await res.json()) as {
-        projects?: Array<{
-          id: string;
-          name: string;
-          region_id?: string;
-          pg_version?: number;
-          platform_id?: string;
-        }>;
+      type NeonProjectQuota = {
+        active_time_seconds?: number;
+        compute_time_seconds?: number;
+        written_data_bytes?: number;
+        data_transfer_bytes?: number;
+        logical_size_bytes?: number;
       };
-      return (data.projects ?? []).map((proj) => ({
-        externalId: proj.id,
-        name: proj.name,
-        kind: "database",
-        url: `https://console.neon.tech/app/projects/${proj.id}`,
-        region: proj.region_id ?? null,
-        status: "healthy",
-        metadata: {
-          pgVersion: proj.pg_version ?? null,
-          platform: proj.platform_id ?? null,
-        },
-      }));
+      type NeonProjectPayload = {
+        id: string;
+        name: string;
+        region_id?: string;
+        pg_version?: number;
+        platform_id?: string;
+        state?: string;
+        suspended?: boolean;
+        quota_exceeded?: boolean;
+        quota_reset_at?: string | null;
+        consumption_period_end?: string | null;
+        active_time_seconds?: number;
+        compute_time_seconds?: number;
+        written_data_bytes?: number;
+        data_transfer_bytes?: number;
+        synthetic_storage_size?: number;
+        settings?: { quota?: NeonProjectQuota };
+      };
+      const data = (await res.json()) as { projects?: NeonProjectPayload[] };
+      const projects = data.projects ?? [];
+
+      // Inspect project endpoints & full project details in bounded parallel batches to catch
+      // disabled/suspended endpoints and exhausted Free/Pro compute, storage, or transfer quotas.
+      const inspectProject = async (proj: NeonProjectPayload): Promise<SyncedService> => {
+        let fullProj: NeonProjectPayload = proj;
+        let endpoints: Array<{
+          id?: string;
+          type?: string;
+          current_state?: string;
+          disabled?: boolean;
+          suspended?: boolean;
+        }> = [];
+
+        const [detailRes, epRes] = await Promise.allSettled([
+          providerFetch(fetchImpl, neonUrl(`/projects/${encodeURIComponent(proj.id)}`, creds), {
+            headers: bearerHeaders(creds.token),
+          }),
+          providerFetch(
+            fetchImpl,
+            neonUrl(`/projects/${encodeURIComponent(proj.id)}/endpoints`, creds),
+            { headers: bearerHeaders(creds.token) },
+          ),
+        ]);
+
+        if (detailRes.status === "fulfilled" && detailRes.value.ok) {
+          const detailBody = (await detailRes.value.json().catch(() => null)) as {
+            project?: NeonProjectPayload;
+          } | null;
+          if (detailBody?.project) {
+            fullProj = { ...proj, ...detailBody.project };
+          }
+        }
+
+        if (epRes.status === "fulfilled" && epRes.value.ok) {
+          const epBody = (await epRes.value.json().catch(() => null)) as {
+            endpoints?: typeof endpoints;
+          } | null;
+          if (Array.isArray(epBody?.endpoints)) {
+            endpoints = epBody.endpoints;
+          }
+        }
+
+        const quota = fullProj.settings?.quota ?? {};
+        const checks: Array<{ label: string; used: number; limit: number }> = [
+          {
+            label: "compute time",
+            used: fullProj.compute_time_seconds ?? 0,
+            limit: quota.compute_time_seconds ?? 0,
+          },
+          {
+            label: "active compute hours",
+            used: fullProj.active_time_seconds ?? 0,
+            limit: quota.active_time_seconds ?? 0,
+          },
+          {
+            label: "written data",
+            used: fullProj.written_data_bytes ?? 0,
+            limit: quota.written_data_bytes ?? 0,
+          },
+          {
+            label: "data transfer",
+            used: fullProj.data_transfer_bytes ?? 0,
+            limit: quota.data_transfer_bytes ?? 0,
+          },
+          {
+            label: "storage",
+            used: fullProj.synthetic_storage_size ?? 0,
+            limit: quota.logical_size_bytes ?? 0,
+          },
+        ];
+
+        const exceeded = checks.find((c) => c.limit > 0 && c.used >= c.limit);
+        const nearLimit = checks.find((c) => c.limit > 0 && c.used / c.limit >= 0.85);
+        const rwEndpoints = endpoints.filter((e) => (e.type ?? "read_write") === "read_write");
+        const primaryDisabled =
+          rwEndpoints.length > 0 && rwEndpoints.every((e) => Boolean(e.disabled));
+        const anyDisabled = endpoints.some((e) => Boolean(e.disabled));
+        const allSuspendedExplicit =
+          endpoints.length > 0 &&
+          endpoints.every(
+            (e) =>
+              Boolean(e.suspended) ||
+              (e.current_state ?? "").toLowerCase() === "suspended",
+          );
+        const rawState = (fullProj.state ?? "").toLowerCase();
+
+        let status: SyncedService["status"] = "healthy";
+        let healthCode: string | null = null;
+        let healthReason: string | null = null;
+
+        if (exceeded) {
+          status = "down";
+          healthCode = "quota_exceeded";
+          healthReason = `Neon ${exceeded.label} quota exceeded — computes suspended`;
+        } else if (fullProj.quota_exceeded) {
+          status = "down";
+          healthCode = "quota_exceeded";
+          healthReason = "Neon project quota exceeded — database stopped";
+        } else if (primaryDisabled) {
+          status = "down";
+          healthCode = "disabled";
+          healthReason = "Neon compute endpoint disabled (quota limit or manual stop)";
+        } else if (
+          fullProj.suspended ||
+          rawState === "suspended" ||
+          rawState === "quota_exceeded" ||
+          allSuspendedExplicit
+        ) {
+          status = "down";
+          healthCode = "suspended";
+          healthReason = "Neon database suspended (free limit or quota reached)";
+        } else if (anyDisabled) {
+          status = "degraded";
+          healthCode = "disabled";
+          healthReason = "One or more Neon compute endpoints are disabled";
+        } else if (nearLimit) {
+          const pct = Math.round((nearLimit.used / nearLimit.limit) * 100);
+          status = "degraded";
+          healthCode = "near_limit";
+          healthReason = `Approaching Neon ${nearLimit.label} limit (${pct}%)`;
+        }
+
+        return {
+          externalId: fullProj.id,
+          name: fullProj.name,
+          kind: "database",
+          url: `https://console.neon.tech/app/projects/${fullProj.id}`,
+          region: fullProj.region_id ?? null,
+          status,
+          metadata: {
+            pgVersion: fullProj.pg_version ?? null,
+            platform: fullProj.platform_id ?? null,
+            state: fullProj.state ?? null,
+            endpointsDisabled: primaryDisabled || anyDisabled,
+            quotaResetAt: fullProj.consumption_period_end ?? fullProj.quota_reset_at ?? null,
+            computeTimeSeconds: fullProj.compute_time_seconds ?? null,
+            activeTimeSeconds: fullProj.active_time_seconds ?? null,
+            storageBytes: fullProj.synthetic_storage_size ?? null,
+            dataTransferBytes: fullProj.data_transfer_bytes ?? null,
+            healthCode,
+            healthReason,
+          },
+        };
+      };
+
+      const inspected: SyncedService[] = [];
+      for (let i = 0; i < projects.length; i += 6) {
+        const batch = projects.slice(i, i + 6);
+        inspected.push(...(await Promise.all(batch.map(inspectProject))));
+      }
+      return inspected;
     },
 
     async listDeployments() {
@@ -331,16 +525,73 @@ export function createUpstashConnector(
         region?: string;
         endpoint?: string;
         state?: string;
+        budget?: number;
+        monthly_billing?: number;
+        current_storage?: number;
+        db_max_data_size?: number;
+        eviction?: boolean;
       }>;
-      return dbs.map((db) => ({
-        externalId: db.database_id,
-        name: db.database_name,
-        kind: "cache",
-        url: db.endpoint ? `https://${db.endpoint}` : null,
-        region: db.region ?? null,
-        status: db.state === "active" || !db.state ? "healthy" : "degraded",
-        metadata: { state: db.state ?? "active" },
-      }));
+      return dbs.map((db) => {
+        const state = (db.state ?? "active").toLowerCase();
+        let status: SyncedService["status"] = "healthy";
+        let healthCode: string | null = null;
+        let healthReason: string | null = null;
+
+        if (state === "suspended" || state === "disabled" || state === "deleted") {
+          status = "down";
+          healthCode = "suspended";
+          healthReason = `Upstash Redis ${state} (limit or billing cap reached)`;
+        } else if (
+          typeof db.budget === "number" &&
+          db.budget > 0 &&
+          typeof db.monthly_billing === "number" &&
+          db.monthly_billing >= db.budget
+        ) {
+          status = "down";
+          healthCode = "budget_exceeded";
+          healthReason = `Upstash monthly budget limit reached ($${db.monthly_billing}/$${db.budget})`;
+        } else if (
+          typeof db.db_max_data_size === "number" &&
+          db.db_max_data_size > 0 &&
+          typeof db.current_storage === "number" &&
+          db.current_storage >= db.db_max_data_size &&
+          !db.eviction
+        ) {
+          status = "down";
+          healthCode = "quota_exceeded";
+          healthReason = "Upstash Redis max storage limit reached";
+        } else if (state !== "active") {
+          status = "degraded";
+          healthCode = "degraded";
+          healthReason = `Upstash Redis state: ${state}`;
+        } else if (
+          typeof db.db_max_data_size === "number" &&
+          db.db_max_data_size > 0 &&
+          typeof db.current_storage === "number" &&
+          db.current_storage / db.db_max_data_size >= 0.85
+        ) {
+          const pct = Math.round((db.current_storage / db.db_max_data_size) * 100);
+          status = "degraded";
+          healthCode = "near_limit";
+          healthReason = `Upstash Redis storage at ${pct}% of limit`;
+        }
+
+        return {
+          externalId: db.database_id,
+          name: db.database_name,
+          kind: "cache",
+          url: db.endpoint ? `https://${db.endpoint}` : null,
+          region: db.region ?? null,
+          status,
+          metadata: {
+            state,
+            budget: db.budget ?? null,
+            monthlyBilling: db.monthly_billing ?? null,
+            healthCode,
+            healthReason,
+          },
+        };
+      });
     },
 
     async listDeployments() {
@@ -584,6 +835,7 @@ export function createInngestConnector(
             sdkVersion?: string;
             framework?: string;
             status?: string;
+            error?: string | null;
             syncedAt?: string;
           };
         }>;
@@ -591,13 +843,28 @@ export function createInngestConnector(
       return (Array.isArray(payload.data) ? payload.data : []).map((app) => {
         const archived = app.isArchived ?? app.is_archived ?? false;
         const syncStatus = app.latestSync?.status?.toLowerCase();
+        const status: SyncedService["status"] = archived
+          ? "down"
+          : syncStatus === "error" || syncStatus === "failed"
+            ? "degraded"
+            : "healthy";
+        const healthCode = archived
+          ? "stopped"
+          : syncStatus === "error" || syncStatus === "failed"
+            ? "degraded"
+            : null;
+        const healthReason = archived
+          ? "Inngest app archived"
+          : syncStatus === "error" || syncStatus === "failed"
+            ? app.latestSync?.error?.trim() || "Latest Inngest app sync failed"
+            : null;
         return {
           externalId: app.id,
           name: app.name,
           kind: "queue",
           url: app.latestSync?.url ?? app.url ?? null,
           region: envName ?? null,
-          status: archived ? "unknown" : syncStatus === "error" ? "degraded" : "healthy",
+          status,
           metadata: {
             sdkLanguage: app.latestSync?.sdkLanguage ?? app.sdk_language ?? null,
             sdkVersion: app.latestSync?.sdkVersion ?? null,
@@ -605,6 +872,8 @@ export function createInngestConnector(
             functionCount: app.functionCount ?? null,
             method: app.method ?? null,
             environment: envName ?? "production",
+            healthCode,
+            healthReason,
           },
         };
       });
@@ -714,6 +983,35 @@ export function createTriggerDevConnector(
 
     async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {
       const ref = creds.projectRef?.trim() || "default";
+      let status: SyncedService["status"] = "healthy";
+      let healthCode: string | null = null;
+      let healthReason: string | null = null;
+
+      try {
+        const res = await providerFetch(fetchImpl, runsPath(creds, 5), {
+          headers: bearerHeaders(creds.token),
+        });
+        if (res.ok) {
+          const payload = (await res.json()) as {
+            data?: Array<{ status?: string }>;
+          };
+          const runs = payload.data ?? [];
+          if (runs.length >= 3) {
+            const recent3 = runs.slice(0, 3);
+            const failedCount = recent3.filter(
+              (r) => mapJobStatus(r.status) === "error",
+            ).length;
+            if (failedCount === 3) {
+              status = "degraded";
+              healthCode = "degraded";
+              healthReason = "Last 3 Trigger.dev runs failed";
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: keep healthy default if /runs probe is unavailable.
+      }
+
       return [
         {
           externalId: `trigger:${ref}`,
@@ -721,8 +1019,8 @@ export function createTriggerDevConnector(
           kind: "worker",
           url: "https://cloud.trigger.dev/",
           region: null,
-          status: "healthy",
-          metadata: { projectRef: ref },
+          status,
+          metadata: { projectRef: ref, healthCode, healthReason },
         },
       ];
     },

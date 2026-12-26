@@ -4,6 +4,7 @@ import type { BoardEdge, BoardNode } from "@stepfield/contracts";
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
+  computeClusterSpawnPositions,
   computeSmartAutoLayout,
   repairNodeOverlaps,
 } from "./board-layout";
@@ -93,5 +94,29 @@ describe("Infra Board smart auto-layout & overlap repair", () => {
       Math.abs(a.x - b.x) >= CARD_WIDTH || Math.abs(a.y - b.y) >= CARD_HEIGHT;
     assert.equal(separated, true);
     assert.deepEqual(c, { id: "c", x: 900, y: 100 });
+  });
+
+  it("spawns newly added blocks right next to an existing shifted cluster instead of origin", () => {
+    const existing = [
+      { id: "web", kind: "fullstack" as const, x: 1800, y: 1200 },
+      { id: "api", kind: "api" as const, x: 2160, y: 1200 },
+    ];
+    const newlyAdded = [
+      makeNode("pg", "database", "stepfield-postgres"),
+      makeNode("worker", "worker", "stepfield-worker"),
+    ];
+
+    const spawned = computeClusterSpawnPositions(newlyAdded, existing, []);
+    const byId = new Map(spawned.map((p) => [p.id, p]));
+    const pg = byId.get("pg")!;
+    const worker = byId.get("worker")!;
+
+    // Worker shares tier 2 with api -> spawns right underneath api near x=2160
+    assert.ok(Math.abs(worker.x - 2160) <= 40, `Expected worker near api X, got ${worker.x}`);
+    assert.ok(worker.y > 1200 && worker.y <= 1450, `Expected worker right below api, got ${worker.y}`);
+
+    // Database (tier 3) spawns snug to the right of tier 2 near y=1200, never back at origin (120, 100)
+    assert.ok(pg.x > 2160 && pg.x <= 2600, `Expected pg snug right of api, got ${pg.x}`);
+    assert.ok(Math.abs(pg.y - 1200) <= 40, `Expected pg vertically aligned with cluster, got ${pg.y}`);
   });
 });

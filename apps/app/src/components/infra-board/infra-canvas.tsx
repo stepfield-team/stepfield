@@ -2,6 +2,8 @@ import type {
   BoardEdge,
   BoardNode,
   Deployment,
+  DetectedInfraNeed,
+  ProviderId,
   ProjectBoardResponse,
 } from "@stepfield/contracts";
 import {
@@ -58,6 +60,7 @@ import { AddServiceDialog } from "./add-service-dialog";
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
+  computeClusterSpawnPositions,
   computeSmartAutoLayout,
   repairNodeOverlaps,
   type NodePositionItem,
@@ -122,6 +125,7 @@ function InfraCanvasInner({
   orgId,
   orgSlug,
   projectId,
+  boardQueryKeyId,
   board,
   projectDeployments,
   addDialogOpen,
@@ -132,6 +136,7 @@ function InfraCanvasInner({
   orgId: string;
   orgSlug: string;
   projectId: string;
+  boardQueryKeyId?: string;
   board: ProjectBoardResponse;
   projectDeployments: Deployment[];
   addDialogOpen: boolean;
@@ -139,6 +144,7 @@ function InfraCanvasInner({
   onNotice: (notice: { kind: "ok" | "error"; text: string }) => void;
   fullBleed?: boolean;
 }) {
+  const boardKeySegment = boardQueryKeyId ?? projectId;
   const queryClient = useQueryClient();
   const rf = useReactFlow();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -154,6 +160,10 @@ function InfraCanvasInner({
     x: number;
     y: number;
   } | null>(null);
+  const [addDialogHint, setAddDialogHint] = useState<{
+    provider: ProviderId | null;
+    query: string;
+  }>({ provider: null, query: "" });
   const [visibleEdgeLabels, setVisibleEdgeLabels] = useState<Set<string>>(() => new Set());
   const [hideConnections, setHideConnections] = useState(false);
   const [showDeployEdges, setShowDeployEdges] = useState(true);
@@ -165,13 +175,21 @@ function InfraCanvasInner({
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [layoutRevision, setLayoutRevision] = useState(0);
-  const [isInteracting, setIsInteracting] = useState(false);
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const lastEnrichedScanRef = useRef<string | null>(null);
+  const persistedSpawnIdsRef = useRef<Set<string>>(new Set());
   const localPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedNodeIdRef = useRef<string | null>(null);
   selectedNodeIdRef.current = selectedNodeId;
+
+  const setInteractingClass = useCallback((active: boolean) => {
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    if (active) el.classList.add("sf-board-interacting");
+    else el.classList.remove("sf-board-interacting");
+  }, []);
 
   const detectedAppsQuery = useQuery({
     queryKey: ["project-detected-apps", orgId, projectId],
@@ -186,9 +204,9 @@ function InfraCanvasInner({
     if (!res || !res.enrichedCount || res.enrichedCount <= 0) return;
     if (lastEnrichedScanRef.current === res.scannedAt) return;
     lastEnrichedScanRef.current = res.scannedAt;
-    void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+    void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
     void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
-  }, [detectedAppsQuery.data, orgId, projectId, queryClient]);
+  }, [detectedAppsQuery.data, orgId, queryClient]);
 
   const handleRefreshDetectedApps = useCallback(async () => {
     if (refreshingTree || !orgId || !projectId) return;
@@ -199,7 +217,7 @@ function InfraCanvasInner({
       if (fresh.enrichedCount && fresh.enrichedCount > 0) {
         lastEnrichedScanRef.current = fresh.scannedAt;
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] }),
+          queryClient.invalidateQueries({ queryKey: ["project-board", orgId] }),
           queryClient.invalidateQueries({ queryKey: ["services", orgId] }),
         ]);
       }
@@ -216,6 +234,53 @@ function InfraCanvasInner({
       setRefreshingTree(false);
     }
   }, [refreshingTree, orgId, projectId, queryClient, onNotice]);
+
+  const updateMappingMutation = useMutation({
+    mutationFn: (args: { node: BoardNode; appId: string | null }) =>
+      api.updateBoardServiceMapping(projectId, args.node.id, args.appId, orgId),
+    onSuccess: (res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-detected-apps", orgId, projectId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
+      onNotice({
+        kind: "ok",
+        text:
+          vars.appId === null
+            ? `Cleared Project Tree mapping for "${vars.node.label}".`
+            : `Mapped "${vars.node.label}" to ${res.rootDirectory === "." ? (res.repoFullName ?? "root") : (res.rootDirectory ?? "project tree")}${res.frameworkLabel ? ` (${res.frameworkLabel})` : ""}.`,
+      });
+    },
+    onError: (err) => {
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not update project tree mapping.",
+      });
+    },
+  });
+
+  const handleOpenAddDialog = useCallback(
+    (hint?: { provider: ProviderId | null; query: string }) => {
+      setAddDialogHint(hint ?? { provider: null, query: "" });
+      onAddDialogOpenChange(true);
+    },
+    [onAddDialogOpenChange],
+  );
+
+  const handleAddMissingInfra = useCallback(
+    (need: DetectedInfraNeed) => {
+      const connectedMatch = need.suggestedProviders.find((p) =>
+        board.connectedProviders.some((c) => c.provider === p && c.connected),
+      );
+      const primaryProvider = connectedMatch ?? need.suggestedProviders[0] ?? null;
+      handleOpenAddDialog({
+        provider: primaryProvider,
+        query: connectedMatch ? "" : need.kind === "database" ? "postgres" : need.kind === "cache" ? "redis" : "",
+      });
+    },
+    [board.connectedProviders, handleOpenAddDialog],
+  );
 
   const handleSelectMappedNode = useCallback(
     (serviceId: string) => {
@@ -241,8 +306,36 @@ function InfraCanvasInner({
   }, []);
 
   const smartFallbackPositions = useMemo(() => {
-    const laid = computeSmartAutoLayout(board.nodes, board.edges);
-    return new Map(laid.map((p) => [p.id, { x: p.x, y: p.y }]));
+    const placed: Array<{ id: string; kind: BoardNode["kind"]; x: number; y: number }> = [];
+    const unplaced: BoardNode[] = [];
+
+    for (const n of board.nodes) {
+      const local = localPositionsRef.current.get(n.id);
+      const saved =
+        typeof n.positionX === "number" && typeof n.positionY === "number"
+          ? { x: n.positionX, y: n.positionY }
+          : null;
+      const pos = local ?? saved;
+      if (pos) {
+        placed.push({ id: n.id, kind: n.kind, x: pos.x, y: pos.y });
+      } else {
+        unplaced.push(n);
+      }
+    }
+
+    const result = new Map<string, { x: number; y: number }>();
+    if (placed.length === 0) {
+      const laid = computeSmartAutoLayout(board.nodes, board.edges);
+      for (const p of laid) result.set(p.id, { x: p.x, y: p.y });
+      return result;
+    }
+
+    for (const p of placed) result.set(p.id, { x: p.x, y: p.y });
+    if (unplaced.length > 0) {
+      const spawned = computeClusterSpawnPositions(unplaced, placed, board.edges);
+      for (const p of spawned) result.set(p.id, { x: p.x, y: p.y });
+    }
+    return result;
   }, [board.nodes, board.edges]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<InfraFlowNode>(
@@ -396,6 +489,35 @@ function InfraCanvasInner({
       api.saveBoardLayout(projectId, { positions }, orgId),
   });
 
+  // Persist cluster-adjacent spawn coordinates for newly mapped nodes so they stay near the cluster
+  useEffect(() => {
+    const hasExistingSaved = board.nodes.some(
+      (n) => typeof n.positionX === "number" && typeof n.positionY === "number",
+    );
+    if (!hasExistingSaved) return;
+    const toPersist: Array<{ serviceId: string; x: number; y: number }> = [];
+    for (const n of board.nodes) {
+      if (
+        typeof n.positionX !== "number" &&
+        typeof n.positionY !== "number" &&
+        !persistedSpawnIdsRef.current.has(n.id)
+      ) {
+        const pos = localPositionsRef.current.get(n.id) ?? smartFallbackPositions.get(n.id);
+        if (pos) {
+          persistedSpawnIdsRef.current.add(n.id);
+          toPersist.push({
+            serviceId: n.id,
+            x: Math.round(pos.x),
+            y: Math.round(pos.y),
+          });
+        }
+      }
+    }
+    if (toPersist.length > 0) {
+      saveLayoutMutation.mutate(toPersist);
+    }
+  }, [board.nodes, smartFallbackPositions, saveLayoutMutation]);
+
   const createEdgeMutation = useMutation({
     mutationFn: (conn: Connection) =>
       api.createBoardEdge(
@@ -408,7 +530,7 @@ function InfraCanvasInner({
         orgId,
       ),
     onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
       if (res.sourceName && res.targetName) {
         onNotice({
           kind: "ok",
@@ -433,7 +555,7 @@ function InfraCanvasInner({
         orgId,
       ),
     onSuccess: (_res, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
       onNotice({
         kind: "ok",
         text: vars.reverse
@@ -452,7 +574,7 @@ function InfraCanvasInner({
   const deleteEdgeMutation = useMutation({
     mutationFn: (edge: BoardEdge) => api.deleteBoardEdge(projectId, edge.id, orgId),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
       onNotice({ kind: "ok", text: "Connection removed from Infra Board." });
     },
     onError: (err) => {
@@ -466,7 +588,7 @@ function InfraCanvasInner({
   const unlinkQuickNodeMutation = useMutation({
     mutationFn: (node: BoardNode) => api.removeBoardService(projectId, node.id, orgId),
     onSuccess: (_res, node) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] });
       void queryClient.invalidateQueries({ queryKey: ["services", orgId] });
       void queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] });
@@ -500,7 +622,7 @@ function InfraCanvasInner({
         activeConnectionIds.map((connId) => api.syncConnection(connId, orgId)),
       );
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-board", orgId] }),
         queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] }),
         queryClient.invalidateQueries({ queryKey: ["deployments", orgId] }),
         queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] }),
@@ -521,7 +643,7 @@ function InfraCanvasInner({
       }
 
       queryClient.setQueryData<ProjectBoardResponse>(
-        ["project-board", orgId, projectId],
+        ["project-board", orgId, boardKeySegment],
         (prev) => {
           if (!prev) return prev;
           return {
@@ -541,7 +663,7 @@ function InfraCanvasInner({
         );
       }, 280);
     },
-    [saveLayoutMutation, queryClient, orgId, projectId],
+    [saveLayoutMutation, queryClient, orgId, boardKeySegment],
   );
 
   const pushHistory = useCallback(
@@ -560,22 +682,22 @@ function InfraCanvasInner({
   );
 
   const onNodeDragStart = useCallback(() => {
-    setIsInteracting(true);
+    setInteractingClass(true);
     if (clickTimerRef.current !== null) {
       window.clearTimeout(clickTimerRef.current);
       clickTimerRef.current = null;
     }
     setQuickMenu(null);
-  }, []);
+  }, [setInteractingClass]);
 
   const onNodeDragStop = useCallback(() => {
-    setIsInteracting(false);
+    setInteractingClass(false);
     const liveNodes = rf.getNodes();
     const snap = liveNodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
     pushHistory(snap);
     persistPositions(snap);
     setLayoutRevision((r) => r + 1);
-  }, [rf, pushHistory, persistPositions]);
+  }, [rf, pushHistory, persistPositions, setInteractingClass]);
 
   const applyPositions = useCallback(
     (nextPositions: NodePositionItem[], shouldFit = true) => {
@@ -727,8 +849,8 @@ function InfraCanvasInner({
     [createEdgeMutation],
   );
 
-  const handleMoveStart = useCallback(() => setIsInteracting(true), []);
-  const handleMoveEnd = useCallback(() => setIsInteracting(false), []);
+  const handleMoveStart = useCallback(() => setInteractingClass(true), [setInteractingClass]);
+  const handleMoveEnd = useCallback(() => setInteractingClass(false), [setInteractingClass]);
 
   const selectedNode = useMemo(
     () => board.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -776,9 +898,8 @@ function InfraCanvasInner({
     >
       {/* Interactive Visual Production Map */}
       <div
-        className={`relative min-h-0 min-w-0 flex-1 ${
-          isInteracting ? "sf-board-interacting" : ""
-        }`}
+        ref={canvasWrapRef}
+        className="relative min-h-0 min-w-0 flex-1"
       >
         <ReactFlow
           nodes={nodes}
@@ -801,8 +922,9 @@ function InfraCanvasInner({
           connectionMode={ConnectionMode.Loose}
           connectionLineType={ConnectionLineType.Bezier}
           connectionLineStyle={CONNECTION_LINE_STYLE}
-          onlyRenderVisibleElements
+          onlyRenderVisibleElements={nodes.length > 40}
           elevateNodesOnSelect={false}
+          panOnScrollSpeed={1.35}
           snapToGrid
           snapGrid={SNAP_GRID}
           fitView
@@ -819,7 +941,7 @@ function InfraCanvasInner({
           />
         </ReactFlow>
 
-        {/* Top-Left Collapsible Project Tree (GitHub deployables & board mapping) */}
+        {/* Top-Left Collapsible Project Tree (GitHub deployables, missing infra & board mapping) */}
         <RepoTreePanel
           data={detectedAppsQuery.data}
           isLoading={detectedAppsQuery.isLoading}
@@ -827,7 +949,8 @@ function InfraCanvasInner({
           selectedNodeId={selectedNodeId}
           onRefresh={() => void handleRefreshDetectedApps()}
           onSelectMappedNode={handleSelectMappedNode}
-          onOpenMapServices={() => onAddDialogOpenChange(true)}
+          onOpenMapServices={() => handleOpenAddDialog()}
+          onAddMissingInfra={handleAddMissingInfra}
         />
 
         {/* Top-Right Action Cluster — glides smoothly beside the Inspector Drawer */}
@@ -853,7 +976,7 @@ function InfraCanvasInner({
 
           <button
             type="button"
-            onClick={() => onAddDialogOpenChange(true)}
+            onClick={() => handleOpenAddDialog()}
             className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-accent"
           >
             <Plus className="size-3.5" aria-hidden />
@@ -1130,7 +1253,7 @@ function InfraCanvasInner({
       {/* Animated Right-Hand Slide-Over Service Inspector Drawer */}
       <div
         aria-hidden={!drawerOpen}
-        className={`pointer-events-none absolute inset-y-0 right-0 z-30 flex w-full justify-end transition-opacity duration-200 ease-sf sm:w-96 ${
+        className={`pointer-events-none absolute inset-y-0 right-0 z-40 flex w-full justify-end transition-opacity duration-200 ease-sf sm:w-96 ${
           drawerOpen ? "opacity-100" : "opacity-0"
         }`}
       >
@@ -1150,7 +1273,12 @@ function InfraCanvasInner({
               initialTab={drawerInitialTab}
               initialTabNonce={drawerTabNonce}
               projectDeployments={projectDeployments}
-              onOpenMapServices={() => onAddDialogOpenChange(true)}
+              detectedApps={detectedAppsQuery.data?.apps ?? []}
+              mappingPending={updateMappingMutation.isPending}
+              onChangeMapping={(target, appId) =>
+                updateMappingMutation.mutate({ node: target, appId })
+              }
+              onOpenMapServices={() => handleOpenAddDialog()}
               onClose={() => setSelectedNodeId(null)}
               onNotice={onNotice}
             />
@@ -1164,6 +1292,7 @@ function InfraCanvasInner({
         position={quickMenu ? { x: quickMenu.x, y: quickMenu.y } : null}
         allNodes={board.nodes}
         edges={board.edges}
+        detectedApps={detectedAppsQuery.data?.apps ?? []}
         onOpenChange={(open) => {
           if (!open) setQuickMenu(null);
         }}
@@ -1183,9 +1312,13 @@ function InfraCanvasInner({
             targetHandle: null,
           });
         }}
+        onChangeMapping={(target, appId) => {
+          setQuickMenu(null);
+          updateMappingMutation.mutate({ node: target, appId });
+        }}
         onOpenMapServices={() => {
           setQuickMenu(null);
-          onAddDialogOpenChange(true);
+          handleOpenAddDialog();
         }}
         onUnlink={(target) => {
           setQuickMenu(null);
@@ -1231,11 +1364,16 @@ function InfraCanvasInner({
 
       <AddServiceDialog
         open={addDialogOpen}
-        onOpenChange={onAddDialogOpenChange}
+        onOpenChange={(next) => {
+          if (!next) setAddDialogHint({ provider: null, query: "" });
+          onAddDialogOpenChange(next);
+        }}
         orgId={orgId}
         orgSlug={orgSlug}
         projectId={projectId}
         connectedProviders={board.connectedProviders}
+        initialProvider={addDialogHint.provider}
+        initialQuery={addDialogHint.query}
         onActionNotice={onNotice}
       />
     </div>

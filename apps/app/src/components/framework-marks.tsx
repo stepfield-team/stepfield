@@ -126,10 +126,58 @@ export function formatServiceKindLabel(kind: BoardNode["kind"] | string): string
     case "repo":
       return "Repository";
     case "observability":
-      return "Observability";
+      return "Telemetry";
     default:
       return kind;
   }
+}
+
+function kindToneVar(kind: BoardNode["kind"] | string): string {
+  switch (kind) {
+    case "fullstack":
+      return "var(--sf-kind-fullstack)";
+    case "frontend":
+      return "var(--sf-kind-frontend)";
+    case "api":
+      return "var(--sf-kind-api)";
+    case "worker":
+    case "queue":
+      return "var(--sf-kind-worker)";
+    case "database":
+      return "var(--sf-kind-database)";
+    case "cache":
+      return "var(--sf-kind-cache)";
+    case "observability":
+    case "dns":
+    default:
+      return "var(--sf-kind-telemetry)";
+  }
+}
+
+/**
+ * Sleek, restrained semantic badge used uniformly for every deployable app
+ * and backing infrastructure kind across the Infra Board.
+ */
+export function ServiceKindBadge({
+  kind,
+  className = "",
+}: {
+  kind: BoardNode["kind"] | string;
+  className?: string;
+}) {
+  const tone = kindToneVar(kind);
+  return (
+    <span
+      style={{
+        color: tone,
+        borderColor: `color-mix(in srgb, ${tone} 24%, transparent)`,
+        backgroundColor: `color-mix(in srgb, ${tone} 9%, transparent)`,
+      }}
+      className={`inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 text-xs/none font-medium whitespace-nowrap ${className}`}
+    >
+      {formatServiceKindLabel(kind)}
+    </span>
+  );
 }
 
 export function FrameworkMark({

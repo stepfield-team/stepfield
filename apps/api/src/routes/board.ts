@@ -5,6 +5,7 @@ import {
   detectGitHubRepoApps,
   normalizeFrameworkSlug,
   type DetectedRepoApp,
+  type DetectedRepoInfraNeed,
   type RepoAppsDetectionResult,
 } from "@stepfield/connectors/repo-detector";
 import {
@@ -12,6 +13,8 @@ import {
   LinkBoardServicesSchema,
   PROVIDER_IDS,
   SaveBoardLayoutSchema,
+  UpdateServiceMappingSchema,
+  type DetectedInfraNeed,
   type DetectedRepoAppItem,
   type DetectedRepoSummary,
   type ProviderId,
@@ -33,6 +36,62 @@ import { requireOrgAuth } from "../middleware/auth";
 
 const DETECTED_APPS_CACHE_TTL_SEC = 300;
 const COMPUTE_KINDS = new Set(["frontend", "fullstack", "api", "worker"]);
+const UNMAPPED_SENTINEL = "__none__";
+
+const ROLE_ALIAS_GROUPS: ReadonlyArray<readonly string[]> = [
+  ["app", "console", "dashboard", "portal", "studio", "admin", "client"],
+  ["web", "site", "www", "landing", "marketing", "frontend", "storefront"],
+  ["api", "backend", "server", "gateway", "graphql", "core", "service"],
+  ["worker", "jobs", "cron", "queue", "processor", "consumer", "bot"],
+  ["docs", "documentation", "wiki", "blog"],
+];
+
+function tokenizeSlug(raw: string): string[] {
+  return raw
+    .toLowerCase()
+    .replace(/^@[^/]+\//, "")
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2);
+}
+
+function roleGroupOf(token: string): number {
+  const lower = token.toLowerCase();
+  for (let i = 0; i < ROLE_ALIAS_GROUPS.length; i++) {
+    if (ROLE_ALIAS_GROUPS[i]!.includes(lower)) return i;
+  }
+  return -1;
+}
+
+function extractUrlSubdomainTokens(url: string | null | undefined): {
+  subdomain: string | null;
+  isApexOrWww: boolean;
+} {
+  if (!url) return { subdomain: null, isApexOrWww: false };
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    // Ignore default PaaS preview/generated hosts when extracting meaningful custom subdomains
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length <= 2) {
+      return { subdomain: null, isApexOrWww: true };
+    }
+    const first = parts[0] ?? "";
+    if (first === "www") {
+      return { subdomain: "www", isApexOrWww: true };
+    }
+    if (
+      host.endsWith(".vercel.app") ||
+      host.endsWith(".netlify.app") ||
+      host.endsWith(".onrender.com") ||
+      host.endsWith(".up.railway.app") ||
+      host.endsWith(".fly.dev")
+    ) {
+      return { subdomain: first, isApexOrWww: false };
+    }
+    return { subdomain: first, isApexOrWww: false };
+  } catch {
+    return { subdomain: null, isApexOrWww: false };
+  }
+}
 
 function normalizeRelDir(raw: string | null | undefined): string {
   if (!raw) return "";
@@ -96,6 +155,26 @@ function matchDetectedAppsToBoardServices(
   const computeServices = svcRows.filter((s) => COMPUTE_KINDS.has(s.kind));
   if (apps.length === 0 || computeServices.length === 0) return new Map();
 
+  const matched = new Map<string, typeof services.$inferSelect>();
+  const usedServiceIds = new Set<string>();
+  const appById = new Map(apps.map((a) => [a.id, a]));
+
+  // Pass 1: Respect explicit user-chosen mappings (or explicit unmaps via "__none__")
+  const explicitlyUnmappedIds = new Set<string>();
+  for (const svc of computeServices) {
+    const cfg = (svc.config ?? {}) as Record<string, unknown>;
+    const manualAppId = typeof cfg.mappedAppId === "string" ? cfg.mappedAppId.trim() : "";
+    if (!manualAppId) continue;
+    if (manualAppId === UNMAPPED_SENTINEL) {
+      explicitlyUnmappedIds.add(svc.id);
+      continue;
+    }
+    if (appById.has(manualAppId) && !matched.has(manualAppId)) {
+      matched.set(manualAppId, svc);
+      usedServiceIds.add(svc.id);
+    }
+  }
+
   const repoCount = new Map<string, number>();
   for (const app of apps) {
     const key = app.repoFullName.toLowerCase();
@@ -110,6 +189,7 @@ function matchDetectedAppsToBoardServices(
   const candidates: ScoredPair[] = [];
 
   for (const app of apps) {
+    if (matched.has(app.id)) continue;
     const appRepo = app.repoFullName.toLowerCase();
     const repoName = appRepo.split("/")[1] ?? appRepo;
     const appDir = normalizeRelDir(app.rootDirectory);
@@ -120,8 +200,16 @@ function matchDetectedAppsToBoardServices(
       : null;
     const appDocker = app.dockerfile ? normalizeRelDir(app.dockerfile).toLowerCase() : null;
     const singleAppRepo = (repoCount.get(appRepo) ?? 0) === 1;
+    const appRoleGroup = roleGroupOf(appDirTail);
+    const appTokens = new Set([
+      ...tokenizeSlug(appDirTail),
+      ...tokenizeSlug(appNameLower),
+      ...(appPkgShort ? tokenizeSlug(appPkgShort) : []),
+    ]);
 
     for (const svc of computeServices) {
+      if (usedServiceIds.has(svc.id) || explicitlyUnmappedIds.has(svc.id)) continue;
+
       const cfg = (svc.config ?? {}) as Record<string, unknown>;
       const meta = (svc.metadata ?? {}) as Record<string, unknown>;
       const svcRepo =
@@ -147,6 +235,7 @@ function matchDetectedAppsToBoardServices(
             : null;
       const svcDocker = svcDockerRaw ? normalizeRelDir(svcDockerRaw).toLowerCase() : null;
       const svcNameLower = svc.name.toLowerCase();
+      const svcTokens = tokenizeSlug(svcNameLower);
       const svcFwRaw =
         typeof cfg.framework === "string"
           ? cfg.framework
@@ -154,22 +243,24 @@ function matchDetectedAppsToBoardServices(
             ? meta.framework
             : null;
       const svcFw = svcFwRaw ? normalizeFrameworkSlug(svcFwRaw) : null;
+      const { subdomain, isApexOrWww } = extractUrlSubdomainTokens(svc.url);
+      const subdomainTokens = subdomain ? tokenizeSlug(subdomain) : [];
 
       let score = 0;
 
-      // 1. Explicit rootDirectory match (e.g. Vercel rootDirectory or Coolify base_directory)
+      // 1. Explicit rootDirectory match (Vercel rootDirectory, Coolify base_directory, Render rootDir, Netlify base)
       if (svcRoot && svcRoot === appDir) {
-        score = Math.max(score, 100);
+        score = Math.max(score, 110);
       }
 
-      // 2. Explicit Dockerfile match (e.g. Coolify /dockerfiles/Dockerfile.api)
+      // 2. Explicit Dockerfile match (Coolify /dockerfiles/Dockerfile.api, Render dockerfilePath)
       if (svcDocker && appDocker && svcDocker === appDocker) {
-        score = Math.max(score, 96);
+        score = Math.max(score, 105);
       }
 
       // 3. Single deployable app in this repo matched to a service from the same repo
       if (singleAppRepo && appDir === "." && svcRepo === appRepo) {
-        score = Math.max(score, 90);
+        score = Math.max(score, 95);
       }
 
       // 4. Service name matches app folder / package name cleanly
@@ -181,19 +272,61 @@ function matchDetectedAppsToBoardServices(
         svcNameLower.endsWith(`_${appDirTail}`) ||
         svcNameLower.endsWith(`/${appDirTail}`);
       if (nameMatchesDir) {
-        score = Math.max(score, svcRepo === appRepo ? 82 : 70);
-      } else if (singleAppRepo && appDir === "." && svcNameLower.includes(repoName)) {
+        score = Math.max(score, svcRepo === appRepo ? 88 : 76);
+      }
+
+      // 5. Subdomain / hostname alignment across ANY host (e.g. api.domain.com -> apps/api, console.domain.com -> apps/app)
+      if (subdomain) {
+        if (subdomain === appDirTail || subdomainTokens.includes(appDirTail)) {
+          score = Math.max(score, 84);
+        } else if (
+          appRoleGroup !== -1 &&
+          subdomainTokens.some((tok) => roleGroupOf(tok) === appRoleGroup)
+        ) {
+          score = Math.max(score, 80);
+        }
+      } else if (isApexOrWww && appRoleGroup === 1 && (app.kind === "frontend" || app.kind === "fullstack")) {
+        // Apex domain (e.g. stepfield.dev) strongly correlates with apps/web marketing/landing app
+        score = Math.max(score, 74);
+      }
+
+      // 6. Role alias overlap in service name (e.g. stepfield-console <-> apps/app, stepfield-backend <-> apps/api)
+      if (
+        score < 76 &&
+        appRoleGroup !== -1 &&
+        svcTokens.some((tok) => roleGroupOf(tok) === appRoleGroup)
+      ) {
+        score = Math.max(score, svcRepo === appRepo ? 78 : 70);
+      }
+
+      // 7. Generic token overlap (for custom names like "billing-worker" <-> "apps/billing-worker")
+      if (score < 70 && !singleAppRepo) {
+        const sharedNonRepo = svcTokens.filter(
+          (tok) => tok !== repoName && appTokens.has(tok),
+        );
+        if (sharedNonRepo.length > 0) {
+          score = Math.max(score, 66 + Math.min(sharedNonRepo.length * 4, 12));
+        }
+      }
+
+      if (score < 68 && singleAppRepo && appDir === "." && svcNameLower.includes(repoName)) {
         score = Math.max(score, 68);
       }
 
-      // 5. Fallback for single-app repo + single compute service on the board
+      // 8. Fallback for single-app repo + single compute service on the board
       if (score === 0 && singleAppRepo && apps.length === 1 && computeServices.length === 1) {
         score = 65;
       }
 
       if (score > 0) {
         if (svcRepo === appRepo) score += 12;
-        if (svcFw && svcFw === app.framework) score += 8;
+        if (svcFw && svcFw === app.framework) score += 10;
+        if (
+          svc.kind === app.kind ||
+          (svc.kind === "frontend" && app.kind === "fullstack")
+        ) {
+          score += 5;
+        }
         if (score >= 60) {
           candidates.push({ appId: app.id, service: svc, score });
         }
@@ -202,14 +335,262 @@ function matchDetectedAppsToBoardServices(
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const matched = new Map<string, typeof services.$inferSelect>();
-  const usedServiceIds = new Set<string>();
   for (const pair of candidates) {
     if (matched.has(pair.appId) || usedServiceIds.has(pair.service.id)) continue;
     matched.set(pair.appId, pair.service);
     usedServiceIds.add(pair.service.id);
   }
+
+  // Final pass: if exactly 1 unmatched app and 1 unmatched compute service remain in the same repo, pair them
+  const remainingApps = apps.filter((a) => !matched.has(a.id));
+  const remainingSvcs = computeServices.filter(
+    (s) => !usedServiceIds.has(s.id) && !explicitlyUnmappedIds.has(s.id),
+  );
+  if (remainingApps.length === 1 && remainingSvcs.length === 1) {
+    const app = remainingApps[0]!;
+    const svc = remainingSvcs[0]!;
+    const cfg = (svc.config ?? {}) as Record<string, unknown>;
+    const meta = (svc.metadata ?? {}) as Record<string, unknown>;
+    const svcRepo =
+      normalizeRepoSlug(cfg.repoFullName) ??
+      normalizeRepoSlug(meta.repoFullName) ??
+      normalizeRepoSlug(meta.repo);
+    if (!svcRepo || svcRepo === app.repoFullName.toLowerCase()) {
+      matched.set(app.id, svc);
+    }
+  }
+
   return matched;
+}
+
+function evaluateInfraNeeds(
+  rawNeeds: readonly DetectedRepoInfraNeed[],
+  svcRows: ReadonlyArray<typeof services.$inferSelect>,
+): DetectedInfraNeed[] {
+  const boardSvcs = svcRows.filter((s) => s.kind !== "repo");
+
+  // Merge needs across multiple attached repos by need ID
+  const merged = new Map<
+    string,
+    {
+      id: string;
+      kind: DetectedRepoInfraNeed["kind"];
+      label: string;
+      suggestedProviders: Set<ProviderId>;
+      evidence: Set<string>;
+      detectedIn: Set<string>;
+    }
+  >();
+
+  for (const need of rawNeeds) {
+    let cur = merged.get(need.id);
+    if (!cur) {
+      cur = {
+        id: need.id,
+        kind: need.kind,
+        label: need.label,
+        suggestedProviders: new Set(),
+        evidence: new Set(),
+        detectedIn: new Set(),
+      };
+      merged.set(need.id, cur);
+    }
+    for (const p of need.suggestedProviders) cur.suggestedProviders.add(p);
+    for (const e of need.evidence) cur.evidence.add(e);
+    for (const loc of need.detectedIn) cur.detectedIn.add(loc);
+  }
+
+  const matchesNeed = (
+    needId: string,
+    kind: DetectedRepoInfraNeed["kind"],
+    svc: typeof services.$inferSelect,
+  ): boolean => {
+    const prov = svc.provider;
+    const lowerName = svc.name.toLowerCase();
+    switch (needId) {
+      case "postgres":
+        return (
+          svc.kind === "database" ||
+          prov === "neon" ||
+          prov === "supabase" ||
+          /postgres|pg\b/.test(lowerName)
+        );
+      case "mysql":
+        return svc.kind === "database" && /mysql|mariadb|planetscale/.test(lowerName);
+      case "mongodb":
+        return svc.kind === "database" && /mongo/.test(lowerName);
+      case "sqlite":
+        return svc.kind === "database" && /sqlite|turso|libsql/.test(lowerName);
+      case "redis":
+        return (
+          svc.kind === "cache" ||
+          prov === "upstash" ||
+          /redis|valkey|dragonfly/.test(lowerName)
+        );
+      case "inngest":
+        return prov === "inngest" || (svc.kind === "queue" && lowerName.includes("inngest"));
+      case "trigger_dev":
+        return prov === "trigger_dev";
+      case "sentry":
+        return prov === "sentry";
+      case "posthog":
+        return prov === "posthog";
+      case "google_analytics":
+        return prov === "google_analytics";
+      case "better_stack":
+        return prov === "better_stack";
+      case "resend":
+        return prov === "resend";
+      case "cloudflare_dns":
+        return prov === "cloudflare_dns" || svc.kind === "dns";
+      default:
+        return svc.kind === kind;
+    }
+  };
+
+  return Array.from(merged.values()).map((item) => {
+    const matchedSvcs = boardSvcs.filter((svc) => matchesNeed(item.id, item.kind, svc));
+    const primary = matchedSvcs[0] ?? null;
+    return {
+      id: item.id,
+      kind: item.kind,
+      label: item.label,
+      suggestedProviders: Array.from(item.suggestedProviders),
+      evidence: Array.from(item.evidence).slice(0, 4),
+      detectedIn: Array.from(item.detectedIn).slice(0, 4),
+      satisfied: matchedSvcs.length > 0,
+      matchedServiceIds: matchedSvcs.map((svc) => svc.id),
+      matchedServiceName: primary?.name ?? null,
+      matchedProvider: (primary?.provider as ProviderId | undefined) ?? null,
+    };
+  });
+}
+
+interface CachedScanPayload {
+  repositories: DetectedRepoSummary[];
+  rawApps: DetectedRepoApp[];
+  rawInternalPackages: DetectedRepoApp[];
+  rawInfraNeeds: DetectedRepoInfraNeed[];
+  warnings: string[];
+  scannedAt: string;
+}
+
+function collectProjectTargetRepos(
+  proj: typeof projects.$inferSelect,
+  svcRows: ReadonlyArray<typeof services.$inferSelect>,
+): Array<{ repoFullName: string; defaultBranch: string }> {
+  const repoMap = new Map<string, { repoFullName: string; defaultBranch: string }>();
+  const addRepo = (repoFullName: string | null | undefined, defaultBranch?: string | null) => {
+    if (!repoFullName || !repoFullName.includes("/")) return;
+    const clean = repoFullName.trim();
+    const key = clean.toLowerCase();
+    if (!repoMap.has(key)) {
+      repoMap.set(key, {
+        repoFullName: clean,
+        defaultBranch: defaultBranch?.trim() || "main",
+      });
+    }
+  };
+  for (const r of proj.repositories ?? []) {
+    addRepo(r.repoFullName, r.defaultBranch);
+  }
+  addRepo(proj.repoFullName, proj.defaultBranch);
+  for (const s of svcRows) {
+    if (s.kind === "repo" && s.provider === "github") {
+      const meta = (s.metadata ?? {}) as Record<string, unknown>;
+      const branch = typeof meta.defaultBranch === "string" ? meta.defaultBranch : "main";
+      addRepo(s.externalId, branch);
+    }
+  }
+  return Array.from(repoMap.values());
+}
+
+async function loadProjectScanData(
+  api: ApiServices,
+  proj: typeof projects.$inferSelect,
+  targetRepos: ReadonlyArray<{ repoFullName: string; defaultBranch: string }>,
+  ghConn: typeof providerConnections.$inferSelect,
+  refresh: boolean,
+): Promise<CachedScanPayload> {
+  const cacheKey = `board:detected-apps:v2:${proj.id}`;
+  if (!refresh) {
+    const cached = await api.redis.get(cacheKey).catch(() => null);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as CachedScanPayload;
+      } catch {
+        // Fall through to fresh scan
+      }
+    }
+  }
+
+  const creds = await getFreshCredentials(api, ghConn);
+  const repositories: DetectedRepoSummary[] = [];
+  const rawApps: DetectedRepoApp[] = [];
+  const rawInternalPackages: DetectedRepoApp[] = [];
+  const rawInfraNeeds: DetectedRepoInfraNeed[] = [];
+  const warnings: string[] = [];
+
+  const scanResults = await Promise.allSettled(
+    targetRepos.map(async (target) => {
+      const [owner, repo] = target.repoFullName.split("/");
+      if (!owner || !repo) {
+        throw new Error(`Invalid repository name: ${target.repoFullName}`);
+      }
+      return detectGitHubRepoApps(creds, owner, repo, target.defaultBranch);
+    }),
+  );
+
+  scanResults.forEach((outcome, idx) => {
+    const target = targetRepos[idx]!;
+    if (outcome.status === "fulfilled") {
+      const res: RepoAppsDetectionResult = outcome.value;
+      repositories.push({
+        repoFullName: res.repoFullName,
+        defaultBranch: res.branch,
+        isMonorepo: res.isMonorepo,
+        workspaceTool: res.workspaceTool,
+        packageManager: res.packageManager,
+      });
+      rawApps.push(...res.apps);
+      rawInternalPackages.push(...res.internalPackages);
+      rawInfraNeeds.push(...(res.infraNeeds ?? []));
+    } else {
+      const msg =
+        outcome.reason instanceof Error
+          ? outcome.reason.message
+          : String(outcome.reason);
+      if (msg.includes("403") || msg.includes("404")) {
+        warnings.push(
+          `Could not read ${target.repoFullName} tree — verify GitHub Contents: Read-only access is granted.`,
+        );
+      } else {
+        warnings.push(`Could not scan ${target.repoFullName}: ${msg}`);
+      }
+      repositories.push({
+        repoFullName: target.repoFullName,
+        defaultBranch: target.defaultBranch,
+        isMonorepo: false,
+        workspaceTool: null,
+        packageManager: "npm",
+      });
+    }
+  });
+
+  const payload: CachedScanPayload = {
+    repositories,
+    rawApps,
+    rawInternalPackages,
+    rawInfraNeeds,
+    warnings,
+    scannedAt: new Date().toISOString(),
+  };
+
+  await api.redis
+    .set(cacheKey, JSON.stringify(payload), "EX", DETECTED_APPS_CACHE_TTL_SEC)
+    .catch(() => undefined);
+
+  return payload;
 }
 
 function inferAttachedLabel(svc: typeof services.$inferSelect): string | null {
@@ -348,60 +729,30 @@ export function createBoardRouter(api: ApiServices) {
       if (!connByProvider.has(conn.provider)) connByProvider.set(conn.provider, conn);
     }
 
-    const explicitPairs = new Set(edgeRows.map((e) => `${e.sourceServiceId}->${e.targetServiceId}`));
-    const edges = edgeRows.map((e) => {
-      const normalizedKind = (
-        e.edgeKind === "deploys" ||
-        e.edgeKind === "dns_route" ||
-        e.edgeKind === "observes"
-          ? e.edgeKind
-          : "connects"
-      ) as "deploys" | "connects" | "dns_route" | "observes";
-      return {
-        id: e.id,
-        source: e.sourceServiceId,
-        target: e.targetServiceId,
-        edgeKind: normalizedKind,
-        label: edgeKindLabel(normalizedKind),
-      };
-    });
+    // Exclude standalone GitHub repo nodes from the Infra Board; repo context is displayed directly on deployed blocks.
+    const boardSvcRows = svcRows.filter((s) => s.kind !== "repo");
+    const boardSvcIdSet = new Set(boardSvcRows.map((s) => s.id));
+    const projectRepos = collectProjectTargetRepos(proj, svcRows);
+    const primaryRepo = projectRepos[0] ?? null;
 
-    // Build implicit deploys edges from attached GitHub repo nodes to linked hosting services
-    const repoNodes = svcRows.filter((s) => s.kind === "repo");
-    const primaryRepoNode = repoNodes[0];
-    if (primaryRepoNode) {
-      const repoNodeByLower = new Map(
-        repoNodes.map((r) => [r.externalId.toLowerCase(), r]),
-      );
-      for (const s of svcRows) {
-        if (
-          s.kind === "frontend" ||
-          s.kind === "fullstack" ||
-          s.kind === "api" ||
-          s.kind === "worker"
-        ) {
-          const cfg = (s.config ?? {}) as Record<string, unknown>;
-          const meta = (s.metadata ?? {}) as Record<string, unknown>;
-          const preferredRepo =
-            typeof cfg.repoFullName === "string" && cfg.repoFullName.trim()
-              ? cfg.repoFullName.trim().toLowerCase()
-              : typeof meta.repo === "string" && meta.repo.trim()
-                ? meta.repo.trim().toLowerCase()
-                : null;
-          const sourceRepoNode =
-            (preferredRepo ? repoNodeByLower.get(preferredRepo) : undefined) ?? primaryRepoNode;
-          if (!explicitPairs.has(`${sourceRepoNode.id}->${s.id}`)) {
-            edges.push({
-              id: `implicit-${sourceRepoNode.id}->${s.id}`,
-              source: sourceRepoNode.id,
-              target: s.id,
-              edgeKind: "deploys",
-              label: "deploys",
-            });
-          }
-        }
-      }
-    }
+    const edges = edgeRows
+      .filter((e) => boardSvcIdSet.has(e.sourceServiceId) && boardSvcIdSet.has(e.targetServiceId))
+      .map((e) => {
+        const normalizedKind = (
+          e.edgeKind === "deploys" ||
+          e.edgeKind === "dns_route" ||
+          e.edgeKind === "observes"
+            ? e.edgeKind
+            : "connects"
+        ) as "deploys" | "connects" | "dns_route" | "observes";
+        return {
+          id: e.id,
+          source: e.sourceServiceId,
+          target: e.targetServiceId,
+          edgeKind: normalizedKind,
+          label: edgeKindLabel(normalizedKind),
+        };
+      });
 
     const connectedProviders = PROVIDER_IDS.map((prov) => {
       const conn = connByProvider.get(prov);
@@ -415,10 +766,35 @@ export function createBoardRouter(api: ApiServices) {
 
     return c.json({
       projectId: proj.id,
-      nodes: svcRows.map((s) => {
+      nodes: boardSvcRows.map((s) => {
         const dep = latestDepBySvc.get(s.id);
         const conn = connByProvider.get(s.provider);
         const fwInfo = extractNodeFrameworkInfo(s);
+        const cfg = (s.config ?? {}) as Record<string, unknown>;
+        const meta = (s.metadata ?? {}) as Record<string, unknown>;
+        const rawRepo =
+          (typeof cfg.repoFullName === "string" && cfg.repoFullName.trim()) ||
+          (typeof meta.repoFullName === "string" && meta.repoFullName.trim()) ||
+          (typeof meta.repo === "string" && meta.repo.trim()) ||
+          (COMPUTE_KINDS.has(s.kind) ? primaryRepo?.repoFullName ?? null : null);
+        const rawBranch =
+          (typeof cfg.branch === "string" && cfg.branch.trim()) ||
+          (typeof meta.branch === "string" && meta.branch.trim()) ||
+          (COMPUTE_KINDS.has(s.kind) ? primaryRepo?.defaultBranch ?? null : null);
+        const rawMappedAppId =
+          typeof cfg.mappedAppId === "string" &&
+          cfg.mappedAppId.trim() &&
+          cfg.mappedAppId.trim() !== UNMAPPED_SENTINEL
+            ? cfg.mappedAppId.trim()
+            : null;
+        const statusReason =
+          typeof meta.healthReason === "string" && meta.healthReason.trim()
+            ? meta.healthReason.trim()
+            : null;
+        const statusCode =
+          typeof meta.healthCode === "string" && meta.healthCode.trim()
+            ? meta.healthCode.trim()
+            : null;
         return {
           id: s.id,
           label: s.name,
@@ -436,6 +812,11 @@ export function createBoardRouter(api: ApiServices) {
           framework: fwInfo.framework,
           frameworkLabel: fwInfo.frameworkLabel,
           rootDirectory: fwInfo.rootDirectory,
+          repoFullName: rawRepo,
+          branch: rawBranch,
+          mappedAppId: rawMappedAppId,
+          statusReason,
+          statusCode,
           config: s.config ?? {},
           accountLabel: conn?.displayName ?? null,
         };
@@ -447,10 +828,9 @@ export function createBoardRouter(api: ApiServices) {
   });
 
   /**
-   * Read-only GitHub repository tree & framework detection powered by `@vercel/fs-detectors`
-   * plus smart Fullstack vs. Frontend vs. API classification.
-   * Matches deployable apps to live services on this board and automatically upgrades
-   * misclassified service kinds (e.g. Next.js Vercel apps from frontend -> fullstack).
+   * Read-only GitHub repository tree, framework, and infrastructure dependency detector
+   * powered by `@vercel/fs-detectors` + smart Fullstack vs Frontend vs API classification.
+   * Matches deployable apps to live services across all hosts and surfaces missing infra.
    */
   router.get(
     "/:projectId/board/detected-apps",
@@ -489,33 +869,7 @@ export function createBoardRouter(api: ApiServices) {
           .limit(1),
       ]);
 
-      // Gather every GitHub repository attached to this project (project settings + repo board nodes)
-      const repoMap = new Map<string, { repoFullName: string; defaultBranch: string }>();
-      const addRepo = (repoFullName: string | null | undefined, defaultBranch?: string | null) => {
-        if (!repoFullName || !repoFullName.includes("/")) return;
-        const clean = repoFullName.trim();
-        const key = clean.toLowerCase();
-        if (!repoMap.has(key)) {
-          repoMap.set(key, {
-            repoFullName: clean,
-            defaultBranch: defaultBranch?.trim() || "main",
-          });
-        }
-      };
-
-      for (const r of proj.repositories ?? []) {
-        addRepo(r.repoFullName, r.defaultBranch);
-      }
-      addRepo(proj.repoFullName, proj.defaultBranch);
-      for (const s of svcRows) {
-        if (s.kind === "repo" && s.provider === "github") {
-          const meta = (s.metadata ?? {}) as Record<string, unknown>;
-          const branch = typeof meta.defaultBranch === "string" ? meta.defaultBranch : "main";
-          addRepo(s.externalId, branch);
-        }
-      }
-
-      const targetRepos = Array.from(repoMap.values());
+      const targetRepos = collectProjectTargetRepos(proj, svcRows);
       const ghConn = ghConnRows[0];
 
       if (targetRepos.length === 0) {
@@ -524,6 +878,7 @@ export function createBoardRouter(api: ApiServices) {
           repositories: [],
           apps: [],
           internalPackages: [],
+          infraNeeds: [],
           warnings: [],
           enrichedCount: 0,
           scannedAt: new Date().toISOString(),
@@ -542,6 +897,7 @@ export function createBoardRouter(api: ApiServices) {
           })),
           apps: [],
           internalPackages: [],
+          infraNeeds: [],
           warnings: [
             "Connect GitHub (with Contents: Read-only) to inspect repository structure and detect frameworks.",
           ],
@@ -550,98 +906,13 @@ export function createBoardRouter(api: ApiServices) {
         });
       }
 
-      interface CachedScanPayload {
-        repositories: DetectedRepoSummary[];
-        rawApps: DetectedRepoApp[];
-        rawInternalPackages: DetectedRepoApp[];
-        warnings: string[];
-        scannedAt: string;
-      }
-
-      const cacheKey = `board:detected-apps:v1:${proj.id}`;
-      let scanData: CachedScanPayload | null = null;
-
-      if (!refresh) {
-        const cached = await api.redis.get(cacheKey).catch(() => null);
-        if (cached) {
-          try {
-            scanData = JSON.parse(cached) as CachedScanPayload;
-          } catch {
-            scanData = null;
-          }
-        }
-      }
-
-      if (!scanData) {
-        const creds = await getFreshCredentials(api, ghConn);
-        const repositories: DetectedRepoSummary[] = [];
-        const rawApps: DetectedRepoApp[] = [];
-        const rawInternalPackages: DetectedRepoApp[] = [];
-        const warnings: string[] = [];
-
-        const scanResults = await Promise.allSettled(
-          targetRepos.map(async (target) => {
-            const [owner, repo] = target.repoFullName.split("/");
-            if (!owner || !repo) {
-              throw new Error(`Invalid repository name: ${target.repoFullName}`);
-            }
-            return detectGitHubRepoApps(creds, owner, repo, target.defaultBranch);
-          }),
-        );
-
-        scanResults.forEach((outcome, idx) => {
-          const target = targetRepos[idx]!;
-          if (outcome.status === "fulfilled") {
-            const res: RepoAppsDetectionResult = outcome.value;
-            repositories.push({
-              repoFullName: res.repoFullName,
-              defaultBranch: res.branch,
-              isMonorepo: res.isMonorepo,
-              workspaceTool: res.workspaceTool,
-              packageManager: res.packageManager,
-            });
-            rawApps.push(...res.apps);
-            rawInternalPackages.push(...res.internalPackages);
-          } else {
-            const msg =
-              outcome.reason instanceof Error
-                ? outcome.reason.message
-                : String(outcome.reason);
-            if (msg.includes("403") || msg.includes("404")) {
-              warnings.push(
-                `Could not read ${target.repoFullName} tree — verify GitHub Contents: Read-only access is granted.`,
-              );
-            } else {
-              warnings.push(`Could not scan ${target.repoFullName}: ${msg}`);
-            }
-            repositories.push({
-              repoFullName: target.repoFullName,
-              defaultBranch: target.defaultBranch,
-              isMonorepo: false,
-              workspaceTool: null,
-              packageManager: "npm",
-            });
-          }
-        });
-
-        scanData = {
-          repositories,
-          rawApps,
-          rawInternalPackages,
-          warnings,
-          scannedAt: new Date().toISOString(),
-        };
-
-        await api.redis
-          .set(cacheKey, JSON.stringify(scanData), "EX", DETECTED_APPS_CACHE_TTL_SEC)
-          .catch(() => undefined);
-      }
+      const scanData = await loadProjectScanData(api, proj, targetRepos, ghConn, refresh);
 
       // Match detected deployable apps against live services currently on this project board
       const matchedByAppId = matchDetectedAppsToBoardServices(scanData.rawApps, svcRows);
 
-      // Enrich matched live services in DB whenever GitHub analysis reveals exact framework
-      // or a higher-precision service kind (e.g. Next.js Vercel frontend -> fullstack).
+      // Enrich matched live services in DB whenever GitHub analysis reveals exact framework,
+      // repo/rootDirectory, or a higher-precision service kind (e.g. Next.js frontend -> fullstack).
       let enrichedCount = 0;
       const enrichUpdates: Promise<unknown>[] = [];
 
@@ -655,16 +926,20 @@ export function createBoardRouter(api: ApiServices) {
           existingCfg.framework !== app.framework ||
           existingCfg.frameworkLabel !== app.frameworkLabel ||
           existingCfg.rootDirectory !== app.rootDirectory ||
-          existingCfg.repoFullName !== app.repoFullName;
+          existingCfg.repoFullName !== app.repoFullName ||
+          existingCfg.branch !== app.branch ||
+          existingCfg.mappedAppId !== app.id;
 
         if (shouldUpdateKind || shouldUpdateMeta) {
           enrichedCount++;
           const nextConfig: Record<string, unknown> = {
             ...existingCfg,
+            mappedAppId: app.id,
             framework: app.framework,
             frameworkLabel: app.frameworkLabel,
             rootDirectory: app.rootDirectory,
             repoFullName: app.repoFullName,
+            branch: app.branch,
             detectedKind: app.kind,
           };
           enrichUpdates.push(
@@ -687,9 +962,6 @@ export function createBoardRouter(api: ApiServices) {
 
       if (enrichUpdates.length > 0) {
         await Promise.allSettled(enrichUpdates);
-        api.events.publish(
-          makeStreamEvent(actor.organizationId, "topology.updated", { projectId: proj.id }),
-        );
       }
 
       const enrichItem = (app: DetectedRepoApp): DetectedRepoAppItem => {
@@ -702,14 +974,167 @@ export function createBoardRouter(api: ApiServices) {
         };
       };
 
+      const infraNeeds = evaluateInfraNeeds(scanData.rawInfraNeeds ?? [], svcRows);
+
       return c.json({
         projectId: proj.id,
         repositories: scanData.repositories,
         apps: scanData.rawApps.map(enrichItem),
         internalPackages: scanData.rawInternalPackages.map(enrichItem),
+        infraNeeds,
         warnings: scanData.warnings,
         enrichedCount,
         scannedAt: scanData.scannedAt,
+      });
+    },
+  );
+
+  /**
+   * Manually assign or clear which Project Tree deployable app a live board service maps to.
+   * Persists in `services.config.mappedAppId` and updates the service's framework & kind.
+   */
+  router.patch(
+    "/:projectId/board/services/:serviceId/mapping",
+    requireOrgAuth(api, { project: ["update"] }),
+    async (c) => {
+      const actor = c.get("actor");
+      const requestId = c.get("requestId");
+      const proj = await resolveProject(api, actor.organizationId, c.req.param("projectId"));
+      if (!proj) {
+        return c.json(
+          { error: { code: "not_found", message: "Project not found.", requestId } },
+          404,
+        );
+      }
+      const serviceId = c.req.param("serviceId");
+
+      const body = await c.req.json().catch(() => null);
+      const parsed = UpdateServiceMappingSchema.safeParse(body);
+      if (!parsed.success) {
+        return c.json(
+          { error: { code: "validation_error", message: "Invalid mapping payload.", requestId } },
+          400,
+        );
+      }
+
+      const [svcRows, ghConnRows] = await Promise.all([
+        api.db
+          .select()
+          .from(services)
+          .where(
+            and(eq(services.organizationId, actor.organizationId), eq(services.projectId, proj.id)),
+          ),
+        api.db
+          .select()
+          .from(providerConnections)
+          .where(
+            and(
+              eq(providerConnections.organizationId, actor.organizationId),
+              eq(providerConnections.provider, "github"),
+              eq(providerConnections.status, "active"),
+            ),
+          )
+          .orderBy(desc(providerConnections.updatedAt))
+          .limit(1),
+      ]);
+
+      const targetSvc = svcRows.find((s) => s.id === serviceId);
+      if (!targetSvc) {
+        return c.json(
+          { error: { code: "not_found", message: "Service not found on this board.", requestId } },
+          404,
+        );
+      }
+
+      const existingCfg = (targetSvc.config ?? {}) as Record<string, unknown>;
+
+      if (parsed.data.appId === null) {
+        const nextConfig: Record<string, unknown> = { ...existingCfg };
+        nextConfig.mappedAppId = UNMAPPED_SENTINEL;
+        delete nextConfig.rootDirectory;
+        delete nextConfig.detectedKind;
+        await api.db
+          .update(services)
+          .set({ config: nextConfig, updatedAt: new Date() })
+          .where(eq(services.id, targetSvc.id));
+
+        return c.json({ ok: true, serviceId: targetSvc.id, appId: null });
+      }
+
+      const targetRepos = collectProjectTargetRepos(proj, svcRows);
+      const ghConn = ghConnRows[0];
+      if (!ghConn || targetRepos.length === 0) {
+        return c.json(
+          {
+            error: {
+              code: "precondition_failed",
+              message: "GitHub connection with repository access is required to map project tree apps.",
+              requestId,
+            },
+          },
+          400,
+        );
+      }
+
+      const scanData = await loadProjectScanData(api, proj, targetRepos, ghConn, false);
+      const app = scanData.rawApps.find((a) => a.id === parsed.data.appId);
+      if (!app) {
+        return c.json(
+          { error: { code: "not_found", message: "Detected app not found in project tree.", requestId } },
+          404,
+        );
+      }
+
+      // Keep 1:1 mapping hygiene by clearing any sibling service previously pinned to this appId
+      const clearSiblingUpdates = svcRows
+        .filter((s) => {
+          if (s.id === targetSvc.id) return false;
+          const cfg = (s.config ?? {}) as Record<string, unknown>;
+          return cfg.mappedAppId === app.id;
+        })
+        .map((sibling) => {
+          const sibCfg = { ...((sibling.config ?? {}) as Record<string, unknown>) };
+          sibCfg.mappedAppId = UNMAPPED_SENTINEL;
+          delete sibCfg.rootDirectory;
+          delete sibCfg.detectedKind;
+          return api.db
+            .update(services)
+            .set({ config: sibCfg, updatedAt: new Date() })
+            .where(eq(services.id, sibling.id));
+        });
+
+      const nextConfig: Record<string, unknown> = {
+        ...existingCfg,
+        mappedAppId: app.id,
+        repoFullName: app.repoFullName,
+        branch: app.branch,
+        rootDirectory: app.rootDirectory,
+        framework: app.framework,
+        frameworkLabel: app.frameworkLabel,
+        detectedKind: app.kind,
+      };
+
+      await Promise.all([
+        ...clearSiblingUpdates,
+        api.db
+          .update(services)
+          .set({
+            ...(COMPUTE_KINDS.has(targetSvc.kind) ? { kind: app.kind } : {}),
+            config: nextConfig,
+            updatedAt: new Date(),
+          })
+          .where(eq(services.id, targetSvc.id)),
+      ]);
+
+      return c.json({
+        ok: true,
+        serviceId: targetSvc.id,
+        appId: app.id,
+        kind: COMPUTE_KINDS.has(targetSvc.kind) ? app.kind : targetSvc.kind,
+        framework: app.framework,
+        frameworkLabel: app.frameworkLabel,
+        rootDirectory: app.rootDirectory,
+        repoFullName: app.repoFullName,
       });
     },
   );

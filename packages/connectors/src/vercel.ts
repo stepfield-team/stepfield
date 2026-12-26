@@ -197,9 +197,10 @@ export function createVercelConnector(
     },
 
     async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {
+      const headers = { Authorization: `Bearer ${creds.token}` };
       const res = await fetchImpl(
         `${VERCEL_API}${appendTeamId("/v9/projects?limit=50", creds.teamId)}`,
-        { headers: { Authorization: `Bearer ${creds.token}` } },
+        { headers },
       );
       if (!res.ok) {
         throw new Error(`Vercel listResources failed (${res.status})`);
@@ -210,10 +211,42 @@ export function createVercelConnector(
           name: string;
           framework?: string | null;
           rootDirectory?: string | null;
-          targets?: { production?: { url?: string; readyState?: string } };
+          paused?: boolean;
+          disabled?: boolean;
+          live?: boolean;
+          targets?: {
+            production?: {
+              url?: string;
+              alias?: string[];
+              readyState?: string;
+              errorCode?: string | null;
+              errorMessage?: string | null;
+            };
+          };
           link?: { org?: string; repo?: string; productionBranch?: string };
         }>;
       };
+
+      // Best-effort account/team softBlock check (catches Hobby Fluid CPU / Fair Use / Spend cap pauses)
+      let accountSoftBlock: { reason?: string; blockedAt?: number } | null = null;
+      try {
+        const acctUrl = creds.teamId
+          ? `${VERCEL_API}/v2/teams/${encodeURIComponent(creds.teamId)}`
+          : `${VERCEL_API}/v2/user`;
+        const acctRes = await fetchImpl(acctUrl, { headers });
+        if (acctRes.ok) {
+          const acctBody = (await acctRes.json().catch(() => null)) as {
+            softBlock?: { reason?: string; blockedAt?: number } | null;
+            user?: { softBlock?: { reason?: string; blockedAt?: number } | null };
+          } | null;
+          const sb = acctBody?.softBlock ?? acctBody?.user?.softBlock ?? null;
+          if (sb && typeof sb === "object") {
+            accountSoftBlock = sb;
+          }
+        }
+      } catch {
+        // Non-fatal: scoped tokens may not have /v2/user or /v2/teams access.
+      }
 
       const API_FRAMEWORKS = new Set([
         "hono",
@@ -228,37 +261,147 @@ export function createVercelConnector(
         "nitro",
       ]);
 
-      return (data.projects ?? []).map((p) => {
-        const prodState = p.targets?.production?.readyState;
-        const fw = (p.framework ?? "").toLowerCase();
-        const inferredKind: SyncedService["kind"] = API_FRAMEWORKS.has(fw)
-          ? "api"
-          : "frontend";
-        return {
-          externalId: p.id,
-          name: p.name,
-          kind: inferredKind,
-          url: p.targets?.production?.url
-            ? `https://${p.targets.production.url}`
-            : null,
-          region: "global-edge",
-          status:
-            prodState === "READY"
-              ? "healthy"
-              : prodState === "ERROR"
-                ? "down"
-                : "unknown",
-          metadata: {
-            framework: p.framework ?? null,
-            rootDirectory: p.rootDirectory ?? null,
-            branch: p.link?.productionBranch ?? null,
-            repo:
-              p.link?.org && p.link?.repo
-                ? `${p.link.org}/${p.link.repo}`
-                : null,
-          },
-        };
-      });
+      const formatSoftBlockReason = (raw: string | undefined): string => {
+        switch ((raw ?? "").toUpperCase()) {
+          case "FAIR_USE_LIMITS_EXCEEDED":
+            return "Vercel Hobby fair-use / Fluid CPU limit exceeded — project paused";
+          case "SPEND_LIMIT_REACHED":
+          case "SPEND_MANAGEMENT":
+            return "Vercel spend management cap reached — project paused";
+          case "UNPAID_INVOICE":
+          case "PAYMENT_OVERDUE":
+            return "Vercel billing overdue — deployments paused";
+          case "SUBSCRIPTION_CANCELED":
+            return "Vercel subscription canceled — deployments paused";
+          default:
+            return raw
+              ? `Vercel account paused (${raw.replaceAll("_", " ").toLowerCase()})`
+              : "Vercel account paused (usage or billing limit)";
+        }
+      };
+
+      const projects = data.projects ?? [];
+      const results = await Promise.all(
+        projects.map(async (p): Promise<SyncedService> => {
+          const prod = p.targets?.production;
+          const prodState = prod?.readyState?.toUpperCase();
+          const fw = (p.framework ?? "").toLowerCase();
+          const inferredKind: SyncedService["kind"] = API_FRAMEWORKS.has(fw)
+            ? "api"
+            : "frontend";
+
+          const primaryHost = prod?.alias?.[0] ?? prod?.url ?? null;
+          const liveUrl = primaryHost
+            ? primaryHost.startsWith("http")
+              ? primaryHost
+              : `https://${primaryHost}`
+            : null;
+
+          let status: SyncedService["status"] = "unknown";
+          let healthCode: string | null = null;
+          let healthReason: string | null = null;
+
+          if (p.paused) {
+            status = "down";
+            healthCode = "paused";
+            healthReason = "Vercel project paused (Fluid CPU, usage, or spend limit)";
+          } else if (p.disabled) {
+            status = "down";
+            healthCode = "disabled";
+            healthReason = "Vercel project disabled";
+          } else if (accountSoftBlock) {
+            status = "down";
+            healthCode = "soft_blocked";
+            healthReason = formatSoftBlockReason(accountSoftBlock.reason);
+          } else if (prodState === "ERROR") {
+            status = "down";
+            healthCode = "deploy_failed";
+            healthReason =
+              prod?.errorMessage?.trim() ||
+              (prod?.errorCode ? `Production deploy failed (${prod.errorCode})` : "Production deployment failed");
+          } else if (prodState === "CANCELED") {
+            status = "degraded";
+            healthCode = "degraded";
+            healthReason = "Latest production deployment canceled";
+          } else if (
+            prodState === "BUILDING" ||
+            prodState === "INITIALIZING" ||
+            prodState === "QUEUED"
+          ) {
+            status = "degraded";
+            healthCode = "degraded";
+            healthReason = `Production deployment ${prodState.toLowerCase()}`;
+          } else if (p.live === false && prod) {
+            status = "down";
+            healthCode = "paused";
+            healthReason = "Vercel project not serving live production traffic";
+          } else if (prodState === "READY") {
+            status = "healthy";
+          }
+
+          // Live read-only edge header check for READY projects: catches edge-enforced
+          // DEPLOYMENT_PAUSED (503) / DEPLOYMENT_DISABLED (402) from Fluid CPU limits even when
+          // /v9/projects still reports readyState === "READY".
+          if (status === "healthy" && liveUrl) {
+            try {
+              const probeRes = await fetchImpl(liveUrl, {
+                method: "HEAD",
+                redirect: "manual",
+                signal: AbortSignal.timeout(3_500),
+              });
+              const vercelErr = probeRes.headers?.get?.("x-vercel-error")?.toUpperCase() ?? "";
+              if (vercelErr === "DEPLOYMENT_PAUSED") {
+                status = "down";
+                healthCode = "paused";
+                healthReason = "Deployment paused at Vercel edge (Fluid CPU or usage limit exceeded)";
+              } else if (vercelErr === "DEPLOYMENT_DISABLED" || probeRes.status === 402) {
+                status = "down";
+                healthCode = "quota_exceeded";
+                healthReason = "Deployment disabled (Vercel usage or billing limit reached)";
+              } else if (vercelErr === "DEPLOYMENT_BLOCKED") {
+                status = "down";
+                healthCode = "suspended";
+                healthReason = "Deployment blocked by Vercel";
+              } else if (vercelErr === "FUNCTION_THROTTLED") {
+                status = "degraded";
+                healthCode = "quota_exceeded";
+                healthReason = "Vercel functions throttled due to usage limits";
+              } else if (probeRes.status === 503 && vercelErr) {
+                status = "down";
+                healthCode = "paused";
+                healthReason = `Vercel edge unavailable (${vercelErr})`;
+              }
+            } catch {
+              // Ignore network/timeout/mock probe errors — never falsely downgrade healthy sites.
+            }
+          }
+
+          return {
+            externalId: p.id,
+            name: p.name,
+            kind: inferredKind,
+            url: prod?.url ? `https://${prod.url}` : liveUrl,
+            region: "global-edge",
+            status,
+            metadata: {
+              framework: p.framework ?? null,
+              rootDirectory: p.rootDirectory ?? null,
+              branch: p.link?.productionBranch ?? null,
+              paused: Boolean(p.paused),
+              disabled: Boolean(p.disabled),
+              softBlockReason: accountSoftBlock?.reason ?? null,
+              healthCode,
+              healthReason,
+              repo:
+                p.link?.org && p.link?.repo
+                  ? `${p.link.org}/${p.link.repo}`
+                  : null,
+            },
+          };
+        }),
+      );
+
+      return results;
     },
 
     async listDeployments(

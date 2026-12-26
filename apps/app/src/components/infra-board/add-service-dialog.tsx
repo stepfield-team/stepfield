@@ -45,6 +45,8 @@ export function AddServiceDialog({
   orgSlug,
   projectId,
   connectedProviders,
+  initialProvider = null,
+  initialQuery = "",
   onActionNotice,
 }: {
   open: boolean;
@@ -53,6 +55,8 @@ export function AddServiceDialog({
   orgSlug: string;
   projectId: string;
   connectedProviders: BoardConnectedProvider[];
+  initialProvider?: ProviderId | null;
+  initialQuery?: string;
   onActionNotice: (notice: { kind: "ok" | "error"; text: string }) => void;
 }) {
   const queryClient = useQueryClient();
@@ -73,13 +77,16 @@ export function AddServiceDialog({
 
   useEffect(() => {
     if (!open) return;
-    setQuery("");
-    setProviderFilter("all");
+    setQuery(initialQuery);
+    const providerConnected =
+      initialProvider &&
+      connectedProviders.some((c) => c.provider === initialProvider && c.connected);
+    setProviderFilter(providerConnected && initialProvider ? initialProvider : "all");
     setSelectedIds([]);
-    setShowConnectPicker(false);
+    setShowConnectPicker(Boolean(initialProvider && !providerConnected));
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, [open, initialProvider, initialQuery, connectedProviders]);
 
   useEffect(() => {
     if (!open || connectingProvider !== null) return;
@@ -135,7 +142,7 @@ export function AddServiceDialog({
   );
 
   function invalidateAll() {
-    void queryClient.invalidateQueries({ queryKey: ["project-board", orgId, projectId] });
+    void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
     void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId, projectId] });
     void queryClient.invalidateQueries({ queryKey: ["linkable-resources", orgId, projectId] });
     void queryClient.invalidateQueries({ queryKey: ["services", orgId] });

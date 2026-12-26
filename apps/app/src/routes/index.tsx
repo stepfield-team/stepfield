@@ -101,9 +101,36 @@ export function OverviewPage() {
     sessionPending ||
     !session?.user ||
     !orgId ||
-    (analyticsQuery.isLoading && !analyticsQuery.data)
+    (analyticsQuery.isPending && !analyticsQuery.isError && !analyticsQuery.data)
   ) {
     return <OverviewSkeleton />;
+  }
+
+  if (analyticsQuery.isError && !analyticsQuery.data) {
+    return (
+      <div className="py-12">
+        <EmptyState
+          title="Could not load workspace overview"
+          description={
+            analyticsQuery.error instanceof Error
+              ? analyticsQuery.error.message
+              : "The overview request timed out. Try refreshing your workspace."
+          }
+          action={
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                void analyticsQuery.refetch();
+                void overviewQuery.refetch();
+              }}
+            >
+              Retry
+            </Button>
+          }
+        />
+      </div>
+    );
   }
 
   const summary = analyticsQuery.data;

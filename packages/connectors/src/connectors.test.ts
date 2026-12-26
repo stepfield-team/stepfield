@@ -938,3 +938,193 @@ describe("read-only analytics adapters", () => {
     assert.equal(seSamples[0]?.metrics.errorCount, 19);
   });
 });
+
+describe("advanced quota, paused, suspended & failure health detection", () => {
+  it("detects Neon DB stopped due to free-tier quota exhaustion or disabled endpoints", async () => {
+    const neon = getConnector("neon", async (url) => {
+      const u = String(url);
+      if (u.includes("/projects?limit=50")) {
+        return new Response(
+          JSON.stringify({
+            projects: [
+              { id: "proj_quota", name: "prod-db", region_id: "aws-us-east-2" },
+              { id: "proj_disabled", name: "staging-db", region_id: "aws-us-east-2" },
+              { id: "proj_ok", name: "healthy-db", region_id: "aws-us-east-2" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith("/projects/proj_quota")) {
+        return new Response(
+          JSON.stringify({
+            project: {
+              id: "proj_quota",
+              name: "prod-db",
+              compute_time_seconds: 360000,
+              settings: { quota: { compute_time_seconds: 360000 } },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith("/projects/proj_disabled/endpoints")) {
+        return new Response(
+          JSON.stringify({
+            endpoints: [{ id: "ep_1", type: "read_write", disabled: true, current_state: "idle" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith("/projects/proj_ok/endpoints")) {
+        return new Response(
+          JSON.stringify({
+            endpoints: [{ id: "ep_2", type: "read_write", disabled: false, current_state: "idle" }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ endpoints: [] }), { status: 200 });
+    });
+
+    const resources = await neon.listResources({ token: "napi_test" });
+    const quotaDb = resources.find((r) => r.externalId === "proj_quota");
+    const disabledDb = resources.find((r) => r.externalId === "proj_disabled");
+    const healthyDb = resources.find((r) => r.externalId === "proj_ok");
+
+    assert.equal(quotaDb?.status, "down");
+    assert.equal(quotaDb?.metadata.healthCode, "quota_exceeded");
+    assert.match(String(quotaDb?.metadata.healthReason), /quota exceeded/i);
+
+    assert.equal(disabledDb?.status, "down");
+    assert.equal(disabledDb?.metadata.healthCode, "disabled");
+
+    assert.equal(healthyDb?.status, "healthy");
+    assert.equal(healthyDb?.metadata.healthReason, null);
+  });
+
+  it("detects Vercel projects paused by Fluid CPU / Fair Use via paused flag, softBlock, or edge x-vercel-error", async () => {
+    const vercel = getConnector("vercel", async (url, init) => {
+      const u = String(url);
+      if (u.includes("/v9/projects")) {
+        return new Response(
+          JSON.stringify({
+            projects: [
+              {
+                id: "prj_paused_flag",
+                name: "paused-by-flag",
+                paused: true,
+                targets: { production: { url: "paused.vercel.app", readyState: "READY" } },
+              },
+              {
+                id: "prj_edge_paused",
+                name: "fluid-cpu-paused",
+                targets: { production: { url: "fluid-cpu.vercel.app", readyState: "READY" } },
+              },
+              {
+                id: "prj_healthy",
+                name: "healthy-app",
+                targets: { production: { url: "healthy-app.vercel.app", readyState: "READY" } },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/v2/user")) {
+        return new Response(JSON.stringify({ user: { id: "u_1", softBlock: null } }), {
+          status: 200,
+        });
+      }
+      if (u === "https://fluid-cpu.vercel.app" && init?.method === "HEAD") {
+        return new Response(null, {
+          status: 503,
+          headers: { "x-vercel-error": "DEPLOYMENT_PAUSED" },
+        });
+      }
+      if (u === "https://healthy-app.vercel.app" && init?.method === "HEAD") {
+        return new Response(null, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const resources = await vercel.listResources({ token: "v_tok" });
+    const byFlag = resources.find((r) => r.externalId === "prj_paused_flag");
+    const byEdge = resources.find((r) => r.externalId === "prj_edge_paused");
+    const ok = resources.find((r) => r.externalId === "prj_healthy");
+
+    assert.equal(byFlag?.status, "down");
+    assert.equal(byFlag?.metadata.healthCode, "paused");
+
+    assert.equal(byEdge?.status, "down");
+    assert.equal(byEdge?.metadata.healthCode, "paused");
+    assert.match(String(byEdge?.metadata.healthReason), /Fluid CPU|paused/i);
+
+    assert.equal(ok?.status, "healthy");
+  });
+
+  it("detects paused Supabase, budget-capped Upstash, billing-suspended Render, and crashed Railway services", async () => {
+    const supabase = getConnector("supabase", async () =>
+      new Response(
+        JSON.stringify([
+          { id: "sb_1", name: "paused-db", status: "INACTIVE" },
+          { id: "sb_2", name: "live-db", status: "ACTIVE_HEALTHY" },
+        ]),
+        { status: 200 },
+      ),
+    );
+    const sbRes = await supabase.listResources({ token: "sbp_test" });
+    assert.equal(sbRes.find((r) => r.externalId === "sb_1")?.status, "down");
+    assert.equal(sbRes.find((r) => r.externalId === "sb_1")?.metadata.healthCode, "paused");
+    assert.equal(sbRes.find((r) => r.externalId === "sb_2")?.status, "healthy");
+
+    const upstash = getConnector("upstash", async () =>
+      new Response(
+        JSON.stringify([
+          {
+            database_id: "up_1",
+            database_name: "capped-redis",
+            state: "active",
+            budget: 10,
+            monthly_billing: 10,
+          },
+          {
+            database_id: "up_2",
+            database_name: "suspended-redis",
+            state: "suspended",
+          },
+        ]),
+        { status: 200 },
+      ),
+    );
+    const upRes = await upstash.listResources({ token: "up_key", email: "ops@acme.com" });
+    assert.equal(upRes.find((r) => r.externalId === "up_1")?.status, "down");
+    assert.equal(upRes.find((r) => r.externalId === "up_1")?.metadata.healthCode, "budget_exceeded");
+    assert.equal(upRes.find((r) => r.externalId === "up_2")?.status, "down");
+    assert.equal(upRes.find((r) => r.externalId === "up_2")?.metadata.healthCode, "suspended");
+
+    const render = getConnector("render", async (url) => {
+      if (String(url).includes("/services")) {
+        return new Response(
+          JSON.stringify([
+            {
+              service: {
+                id: "srv_1",
+                name: "billing-stopped",
+                type: "web_service",
+                suspended: "suspended",
+                suspenders: ["billing"],
+              },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+    const rndRes = await render.listResources({ token: "rnd_test" });
+    assert.equal(rndRes[0]?.status, "down");
+    assert.equal(rndRes[0]?.metadata.healthCode, "quota_exceeded");
+    assert.match(String(rndRes[0]?.metadata.healthReason), /billing/i);
+  });
+});

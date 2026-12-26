@@ -89,18 +89,47 @@ export function createCloudflareDnsConnector(
         throw new Error(`Cloudflare DNS listResources failed (${res.status})`);
       }
       const data = (await res.json()) as {
-        result?: Array<{ id: string; name: string; status: string }>;
+        result?: Array<{ id: string; name: string; status: string; paused?: boolean }>;
       };
 
-      return (data.result ?? []).map((zone) => ({
-        externalId: zone.id,
-        name: zone.name,
-        kind: "dns",
-        url: `https://${zone.name}`,
-        region: "global-dns",
-        status: zone.status === "active" ? "healthy" : "degraded",
-        metadata: { scope: "dns_read_only", zoneStatus: zone.status },
-      }));
+      return (data.result ?? []).map((zone) => {
+        const zStatus = (zone.status ?? "").toLowerCase();
+        let status: SyncedService["status"] = "degraded";
+        let healthCode: string | null = null;
+        let healthReason: string | null = null;
+
+        if (zStatus === "moved" || zStatus === "deactivated" || zStatus === "deleted") {
+          status = "down";
+          healthCode = "stopped";
+          healthReason = `Cloudflare DNS zone ${zStatus}`;
+        } else if (zone.paused) {
+          status = "degraded";
+          healthCode = "paused";
+          healthReason = "Cloudflare DNS zone paused (proxy bypassed)";
+        } else if (zStatus === "active") {
+          status = "healthy";
+        } else {
+          status = "degraded";
+          healthCode = "degraded";
+          healthReason = `Cloudflare DNS zone ${zStatus || "pending"}`;
+        }
+
+        return {
+          externalId: zone.id,
+          name: zone.name,
+          kind: "dns",
+          url: `https://${zone.name}`,
+          region: "global-dns",
+          status,
+          metadata: {
+            scope: "dns_read_only",
+            zoneStatus: zone.status,
+            paused: Boolean(zone.paused),
+            healthCode,
+            healthReason,
+          },
+        };
+      });
     },
 
     async listDeployments(): Promise<SyncedDeployment[]> {

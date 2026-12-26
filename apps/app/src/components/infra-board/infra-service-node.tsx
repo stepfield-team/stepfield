@@ -7,7 +7,16 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { Activity, GitBranch, Globe, HardDrive, Layers, Loader2, Server } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  GitBranch,
+  Globe,
+  HardDrive,
+  Layers,
+  Loader2,
+  Server,
+} from "lucide-react";
 import {
   FrameworkMark,
   formatServiceKindLabel,
@@ -28,9 +37,37 @@ function getStatusVisual(node: BoardNode): {
   textClass: string;
   spinning?: boolean;
 } {
-  if (node.latestDeploymentStatus === "error" || node.status === "down") {
+  const code = node.statusCode ?? null;
+  if (node.status === "down") {
+    const label =
+      code === "quota_exceeded"
+        ? "Quota limit"
+        : code === "budget_exceeded"
+          ? "Budget cap"
+          : code === "paused" || code === "soft_blocked"
+            ? "Paused"
+            : code === "suspended"
+              ? "Suspended"
+              : code === "disabled"
+                ? "Disabled"
+                : code === "crashed"
+                  ? "Crashed"
+                  : code === "stopped"
+                    ? "Stopped"
+                    : code === "verification_failed"
+                      ? "Unverified"
+                      : node.latestDeploymentStatus === "error"
+                        ? "Deploy failed"
+                        : "Offline";
     return {
-      label: node.latestDeploymentStatus === "error" ? "Deploy failed" : "Offline",
+      label,
+      dotClass: "bg-status-alert",
+      textClass: "text-status-alert",
+    };
+  }
+  if (node.latestDeploymentStatus === "error") {
+    return {
+      label: "Deploy failed",
       dotClass: "bg-status-alert",
       textClass: "text-status-alert",
     };
@@ -47,8 +84,14 @@ function getStatusVisual(node: BoardNode): {
     };
   }
   if (node.status === "degraded") {
+    const label =
+      code === "near_limit"
+        ? "Near limit"
+        : code === "paused"
+          ? "Paused"
+          : "Degraded";
     return {
-      label: "Degraded",
+      label,
       dotClass: "bg-status-warn",
       textClass: "text-status-warn",
     };
@@ -101,6 +144,17 @@ export const InfraServiceNode = memo(function InfraServiceNode({
   const footerText = node.attachedLabel ?? node.accountLabel ?? node.provider;
   const hasFrameworkIcon = Boolean(resolveFrameworkIconKey(node.framework));
   const kindLabel = formatServiceKindLabel(node.kind);
+  const isCompute =
+    node.kind === "frontend" ||
+    node.kind === "fullstack" ||
+    node.kind === "api" ||
+    node.kind === "worker";
+  const repoShort = node.repoFullName
+    ? node.repoFullName.includes("/")
+      ? node.repoFullName.split("/")[1] ?? node.repoFullName
+      : node.repoFullName
+    : null;
+  const showRepoBadge = Boolean(isCompute && node.repoFullName);
 
   const slotVisibility = isConnecting
     ? "opacity-100 scale-100"
@@ -136,7 +190,7 @@ export const InfraServiceNode = memo(function InfraServiceNode({
 
       {/* Clipped service card surface */}
       <div
-        className={`w-full overflow-hidden rounded-xl border bg-sf-panel text-left transition-[border-color,box-shadow,background-color] duration-150 ${
+        className={`sf-node-card w-full overflow-hidden rounded-xl border bg-sf-panel text-left transition-[border-color,background-color] duration-150 ${
           isSelected
             ? "border-accent/80 shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_35%,transparent),0_14px_30px_-14px_rgba(0,0,0,0.55)]"
             : "border-sf-line-strong/85 hover:border-foreground/30"
@@ -188,6 +242,44 @@ export const InfraServiceNode = memo(function InfraServiceNode({
               <span className="truncate">{kindLabel}</span>
             </span>
           </div>
+
+          {showRepoBadge ? (
+            <div
+              title={
+                node.rootDirectory && node.rootDirectory !== "."
+                  ? `${node.repoFullName} (${node.rootDirectory})`
+                  : (node.repoFullName ?? undefined)
+              }
+              className="mt-2.5 flex items-center gap-1.5 truncate rounded-md border border-sf-line bg-sf-inset/60 px-2 py-1 text-xs text-muted-foreground"
+            >
+              <BrandMark id="github" className="size-3 shrink-0 text-foreground/75" />
+              <span className="truncate font-mono text-foreground/85">{repoShort}</span>
+              {node.rootDirectory && node.rootDirectory !== "." ? (
+                <>
+                  <span className="shrink-0 text-muted-foreground/60" aria-hidden>
+                    /
+                  </span>
+                  <span className="truncate font-mono text-muted-foreground">
+                    {node.rootDirectory}
+                  </span>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+
+          {node.statusReason && (node.status === "down" || node.status === "degraded") ? (
+            <div
+              title={node.statusReason}
+              className={`mt-2 flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${
+                node.status === "down"
+                  ? "border-status-alert/30 bg-status-alert/10 text-status-alert"
+                  : "border-status-warn/30 bg-status-warn/10 text-status-warn"
+              }`}
+            >
+              <AlertTriangle className="size-3 shrink-0" aria-hidden />
+              <span className="truncate">{node.statusReason}</span>
+            </div>
+          ) : null}
         </div>
 
         {footerText ? (
