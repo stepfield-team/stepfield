@@ -11,7 +11,7 @@
     "test": "tsx --test src/email.test.ts ../../packages/auth/src/auth.test.ts ../../packages/crypto/src/crypto.test.ts ../../packages/connectors/src/connectors.test.ts ../../packages/connectors/src/repo-detector.test.ts ../../packages/db/src/migrations.test.ts"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.13",
+    "@hono/node-server": "2.2.0",
     "@modelcontextprotocol/server": "2.6.0",
     "@stepfield/auth": "workspace:*",
     "@stepfield/connectors": "workspace:*",
