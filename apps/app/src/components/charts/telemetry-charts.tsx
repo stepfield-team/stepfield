@@ -1,7 +1,9 @@
 import type {
+  ActiveSpike,
   AnalyticsSummary,
   CacheAnalytics,
   ComputeAnalytics,
+  ContainerTelemetryRow,
   DatabaseAnalytics,
   EndpointMetricRow,
   HttpApiAnalytics,
@@ -13,13 +15,19 @@ import { Badge, Card } from "@stepfield/ui";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   Cpu,
   Database,
   Flame,
   Gauge,
+  GitCommitHorizontal,
   Globe,
+  HardDrive,
   Lock,
+  Network,
+  Server,
   ShieldAlert,
+  TrendingUp,
   Workflow,
   Zap,
 } from "lucide-react";
@@ -30,8 +38,9 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Line,
   ComposedChart,
+  Line,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -41,6 +50,7 @@ import {
 import { formatCompactNumber } from "~/components/analytics-charts";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { StatusPill } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 
 const CHART_TOOLTIP_STYLE = {
   background: "var(--sf-popover)",
@@ -48,7 +58,7 @@ const CHART_TOOLTIP_STYLE = {
   borderRadius: 10,
   color: "var(--foreground)",
   fontSize: 12,
-  boxShadow: "0 12px 28px -10px rgba(0,0,0,0.45)",
+  boxShadow: "0 14px 32px -12px rgba(0,0,0,0.52)",
 };
 
 export function formatMs(ms: number | null | undefined): string {
@@ -63,6 +73,13 @@ export function formatBytes(bytes: number | null | undefined): string {
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${Math.round(bytes)} B`;
+}
+
+export function formatBps(bps: number | null | undefined): string {
+  if (bps === null || bps === undefined || !Number.isFinite(bps)) return "—";
+  if (bps >= 1024 ** 2) return `${(bps / 1024 ** 2).toFixed(1)} MB/s`;
+  if (bps >= 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
+  return `${Math.round(bps)} B/s`;
 }
 
 function methodBadgeClass(method: string): string {
@@ -82,7 +99,161 @@ function methodBadgeClass(method: string): string {
 }
 
 /**
- * EvilCharts-inspired hatched quota / pool utilization bar with projected runway badge.
+ * Compact EvilCharts-inspired mini glowing sparkline for container CPU / RAM cards.
+ */
+export function MiniGlowSparkline({
+  values,
+  color = "var(--accent)",
+  label,
+}: {
+  values: readonly number[];
+  color?: string;
+  label: string;
+}) {
+  const uid = useId().replace(/:/g, "");
+  const data = useMemo(
+    () => values.map((v, idx) => ({ idx, v })),
+    [values],
+  );
+
+  if (data.length < 2) {
+    return (
+      <div
+        aria-label={`${label} sparkline awaiting samples`}
+        className="flex h-9 w-full items-center justify-center rounded-md border border-dashed border-sf-line bg-sf-inset/40 font-mono text-xs text-muted-foreground/70"
+      >
+        —
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-9 w-full" aria-label={label}>
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data} margin={{ top: 3, right: 2, left: 2, bottom: 2 }}>
+          <defs>
+            <linearGradient id={`spark-${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity={0.34} />
+              <stop offset="100%" stopColor={color} stopOpacity={0.02} />
+            </linearGradient>
+            <filter id={`spark-glow-${uid}`} x="-10%" y="-20%" width="120%" height="140%">
+              <feGaussianBlur stdDeviation="1.6" result="b" />
+              <feMerge>
+                <feMergeNode in="b" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <Area
+            type="monotone"
+            dataKey="v"
+            stroke={color}
+            strokeWidth={1.75}
+            fill={`url(#spark-${uid})`}
+            isAnimationActive={false}
+            filter={`url(#spark-glow-${uid})`}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+/**
+ * Active Telemetry Spikes Banner — highlights CPU surges, Postgres stress, and slow routes
+ * (e.g. GET /filter) alongside suspected deploy SHAs and direct route-log deep links.
+ */
+export function ActiveSpikesBanner({
+  spikes,
+  logsHref,
+  projectId,
+}: {
+  spikes: ActiveSpike[];
+  logsHref?: string;
+  projectId?: string | null;
+}) {
+  if (spikes.length === 0) return null;
+
+  return (
+    <Card padding="compact" className="border-status-alert/35 bg-status-alert/6">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+        <div className="flex items-center gap-2">
+          <TrendingUp className="size-4 text-status-alert" aria-hidden />
+          <h3 className="text-[13px] font-medium text-foreground">
+            Active telemetry spikes ({spikes.length})
+          </h3>
+        </div>
+        <span className="font-mono text-xs text-muted-foreground">
+          Auto-correlated with recent deploys
+        </span>
+      </div>
+
+      <div className="grid gap-2 md:grid-cols-2">
+        {spikes.slice(0, 6).map((sp) => {
+          const isCrit = sp.severity === "critical";
+          const routeLogsUrl =
+            logsHref && sp.routePattern
+              ? `${logsHref}?route=${encodeURIComponent(sp.routePattern)}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ""}`
+              : null;
+
+          return (
+            <div
+              key={sp.id}
+              className={`flex items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-xs ${
+                isCrit
+                  ? "border-status-alert/35 bg-sf-panel"
+                  : "border-status-warn/35 bg-sf-panel"
+              }`}
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <AlertTriangle
+                  className={`mt-0.5 size-3.5 shrink-0 ${
+                    isCrit ? "text-status-alert" : "text-status-warn"
+                  }`}
+                  aria-hidden
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-foreground">{sp.title}</span>
+                    {sp.suspectedCommitSha ? (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-sf-line bg-sf-inset px-1.5 py-0.5 font-mono text-xs text-accent-ink">
+                        <GitCommitHorizontal className="size-3" aria-hidden />
+                        {sp.suspectedCommitSha}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 text-xs/relaxed text-muted-foreground">{sp.summary}</p>
+                  {routeLogsUrl ? (
+                    <WorkspaceLink
+                      href={routeLogsUrl}
+                      className="mt-1 inline-flex items-center gap-1 font-medium text-accent hover:text-accent-hover"
+                    >
+                      Inspect {sp.routePattern} logs
+                      <ArrowUpRight className="size-3" aria-hidden />
+                    </WorkspaceLink>
+                  ) : null}
+                </div>
+              </div>
+
+              <span
+                className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-xs font-medium tabular-nums ${
+                  isCrit
+                    ? "border-status-alert/30 bg-status-alert/12 text-status-alert"
+                    : "border-status-warn/30 bg-status-warn/12 text-status-warn"
+                }`}
+              >
+                {sp.metricBadge}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * EvilCharts-inspired hatched quota / resource saturation meter.
  */
 export function QuotaRunwayBar({
   label,
@@ -101,7 +272,7 @@ export function QuotaRunwayBar({
   const tone =
     clamped === null
       ? "bg-foreground/45"
-      : clamped >= 95
+      : clamped >= 90
         ? "bg-status-alert"
         : clamped >= 75
           ? "bg-status-warn"
@@ -127,7 +298,7 @@ export function QuotaRunwayBar({
               {projectedDays <= 0 ? "Exhausted" : `~${projectedDays}d left`}
             </span>
           ) : clamped !== null ? (
-            <span className="text-muted-foreground">{clamped}%</span>
+            <span className="text-muted-foreground">{Math.round(clamped)}%</span>
           ) : null}
         </div>
       </div>
@@ -139,7 +310,7 @@ export function QuotaRunwayBar({
             style={{
               width: `${Math.max(clamped > 0 ? 4 : 0, clamped)}%`,
               backgroundImage:
-                "repeating-linear-gradient(-55deg, rgba(255,255,255,0.12) 0 4px, transparent 4px 8px)",
+                "repeating-linear-gradient(-55deg, rgba(255,255,255,0.14) 0 4px, transparent 4px 8px)",
             }}
           />
         </div>
@@ -149,7 +320,235 @@ export function QuotaRunwayBar({
 }
 
 /**
- * Cross-Service Risk Radar Strip — only surfaces real operational hazards & quota forecasts.
+ * Container, Server & Datastore Fleet Telemetry Grid.
+ * Shows live CPU %, RAM, Disk, Network I/O, DB connections, and EvilCharts glowing sparklines
+ * for every container/compute/database/cache service across Coolify, Railway, Fly, Render, Vercel, Supabase, Neon & Upstash.
+ */
+export function ContainerFleetGrid({
+  containers,
+  title = "Container & server fleet stats",
+}: {
+  containers: ContainerTelemetryRow[];
+  title?: string;
+}) {
+  const [filterKind, setFilterKind] = useState<"all" | "compute" | "data">("all");
+
+  const filtered = useMemo(() => {
+    if (filterKind === "all") return containers;
+    if (filterKind === "data") {
+      return containers.filter((c) => c.kind === "database" || c.kind === "cache");
+    }
+    return containers.filter((c) => c.kind !== "database" && c.kind !== "cache");
+  }, [containers, filterKind]);
+
+  if (containers.length === 0) return null;
+
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Server className="size-4 text-accent" aria-hidden />
+          <div>
+            <h3 className="text-[14px] font-medium text-foreground">
+              {title} ({containers.length})
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Live CPU, RAM, disk, network, and connection pool telemetry normalized across all hosting &amp; datastore providers.
+            </p>
+          </div>
+        </div>
+
+        <div className="inline-flex rounded-lg border border-sf-line bg-sf-inset p-0.5">
+          {(
+            [
+              { id: "all" as const, label: "All" },
+              { id: "compute" as const, label: "Containers" },
+              { id: "data" as const, label: "DB & Redis" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setFilterKind(t.id)}
+              className={`h-6.5 cursor-pointer rounded-md px-2.5 text-xs font-medium transition-colors ${
+                filterKind === t.id
+                  ? "bg-sf-elevated text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {filtered.map((c) => {
+          const hasSpike = c.activeSpikeCount > 0;
+          const connPct =
+            c.activeConnections !== null && c.maxConnections && c.maxConnections > 0
+              ? Math.round((c.activeConnections / c.maxConnections) * 100)
+              : null;
+
+          return (
+            <Card
+              key={c.serviceId}
+              padding="compact"
+              className={`flex flex-col justify-between bg-sf-panel transition-colors ${
+                hasSpike
+                  ? "border-status-alert/45"
+                  : "border-sf-line hover:border-sf-line-strong"
+              }`}
+            >
+              <div>
+                {/* Header */}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-sf-line bg-sf-inset">
+                      <BrandMark id={c.provider as BrandMarkId} className="size-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[13px] font-medium text-foreground">
+                        {c.serviceName}
+                      </p>
+                      <p className="truncate font-mono text-xs text-muted-foreground">
+                        {c.provider} · {c.kind}
+                        {c.region ? ` · ${c.region}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {hasSpike ? (
+                      <Badge variant="alert" size="sm">
+                        {c.activeSpikeCount} spike{c.activeSpikeCount === 1 ? "" : "s"}
+                      </Badge>
+                    ) : null}
+                    <StatusPill status={c.status} />
+                  </div>
+                </div>
+
+                {c.statusReason && c.status !== "healthy" ? (
+                  <p className="mt-2 truncate rounded-md border border-status-alert/25 bg-status-alert/8 px-2 py-1 text-xs text-status-alert">
+                    {c.statusReason}
+                  </p>
+                ) : null}
+
+                {/* Glowing CPU & Memory Sparklines */}
+                <div className="mt-3 grid grid-cols-2 gap-2.5">
+                  <div className="rounded-lg border border-sf-line bg-sf-inset/45 p-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="inline-flex items-center gap-1 text-muted-foreground">
+                        <Cpu className="size-3" aria-hidden />
+                        CPU
+                      </span>
+                      <span
+                        className={`font-mono font-medium tabular-nums ${
+                          (c.cpuPct ?? 0) >= 85
+                            ? "text-status-alert"
+                            : (c.cpuPct ?? 0) >= 70
+                              ? "text-status-warn"
+                              : "text-foreground"
+                        }`}
+                      >
+                        {c.cpuPct !== null ? `${c.cpuPct}%` : "—"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5">
+                      <MiniGlowSparkline
+                        values={c.cpuSparkline}
+                        color={
+                          (c.cpuPct ?? 0) >= 85 ? "var(--status-alert)" : "var(--accent)"
+                        }
+                        label={`${c.serviceName} CPU trend`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-sf-line bg-sf-inset/45 p-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="inline-flex items-center gap-1 text-muted-foreground">
+                        <HardDrive className="size-3" aria-hidden />
+                        RAM
+                      </span>
+                      <span
+                        className={`font-mono font-medium tabular-nums ${
+                          (c.memoryPct ?? 0) >= 90
+                            ? "text-status-alert"
+                            : (c.memoryPct ?? 0) >= 75
+                              ? "text-status-warn"
+                              : "text-foreground"
+                        }`}
+                      >
+                        {c.memoryPct !== null
+                          ? `${c.memoryPct}%`
+                          : c.memoryBytes !== null
+                            ? formatBytes(c.memoryBytes)
+                            : "—"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5">
+                      <MiniGlowSparkline
+                        values={c.memorySparkline}
+                        color={
+                          (c.memoryPct ?? 0) >= 90 ? "var(--status-alert)" : "var(--status-ok)"
+                        }
+                        label={`${c.serviceName} memory trend`}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Hatched Headroom Bars for Disk / Memory Limit / Connections */}
+                <div className="mt-2.5 space-y-2">
+                  {c.memoryBytes !== null && c.memoryLimitBytes !== null ? (
+                    <QuotaRunwayBar
+                      label="Memory cap"
+                      usedLabel={formatBytes(c.memoryBytes)}
+                      limitLabel={formatBytes(c.memoryLimitBytes)}
+                      pct={c.memoryPct}
+                    />
+                  ) : null}
+                  {c.diskPct !== null ? (
+                    <QuotaRunwayBar
+                      label="Disk usage"
+                      usedLabel={`${c.diskPct}%`}
+                      limitLabel="100%"
+                      pct={c.diskPct}
+                    />
+                  ) : null}
+                  {c.activeConnections !== null ? (
+                    <QuotaRunwayBar
+                      label="Connections"
+                      usedLabel={String(c.activeConnections)}
+                      limitLabel={c.maxConnections ? String(c.maxConnections) : null}
+                      pct={connPct}
+                    />
+                  ) : null}
+                </div>
+              </div>
+
+              {/* Footer Telemetry Strip */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-sf-line pt-2 font-mono text-xs tabular-nums text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <Network className="size-3" aria-hidden />
+                  {c.networkTxBps !== null
+                    ? `TX ${formatBps(c.networkTxBps)}`
+                    : c.peakCpuPct !== null
+                      ? `Peak ${c.peakCpuPct}% CPU`
+                      : "Polling active"}
+                </span>
+                {c.load1m !== null ? <span>Load {c.load1m}</span> : null}
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Cross-Service Risk Radar Strip — surfaces real operational hazards & quota forecasts.
  */
 export function RiskRadarStrip({
   items,
@@ -223,8 +622,8 @@ export function RiskRadarStrip({
 }
 
 /**
- * Primary HTTP & API Performance Chart with EvilCharts glowing latency strokes,
- * segmented status bars, and vertical Deployment Reference Markers.
+ * Primary EvilCharts-Styled HTTP & API Performance Chart:
+ * glowing p95/p50/p99 latency curves, SVG hatched status bars, and vertical deploy overlays.
  */
 export function DeployAnnotatedHttpChart({
   httpApi,
@@ -253,14 +652,14 @@ export function DeployAnnotatedHttpChart({
             <h3 className="text-[14px] font-medium text-foreground">{title}</h3>
             {httpApi.sources.map((src) => (
               <Badge key={src} variant="neutral" size="sm">
-                {src === "log_apm" ? "Log APM" : src}
+                {src === "clickhouse_apm" ? "ClickHouse APM" : src === "log_apm" ? "Log APM" : src}
               </Badge>
             ))}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {httpApi.totalRequests > 0
               ? `${formatCompactNumber(httpApi.totalRequests)} requests · ${httpApi.errorRatePct ?? 0}% error rate${httpApi.p95Ms !== null ? ` · p95 ${formatMs(httpApi.p95Ms)}` : ""}${deployBuckets.length > 0 ? ` · ${deployBuckets.length} deploy markers` : ""}`
-              : "Live HTTP volume, status codes, and latency parsed from connected hosts & edge gateways."}
+              : "Live HTTP volume, status codes, and latency collected automatically from connected hosts & ClickHouse."}
           </p>
         </div>
 
@@ -303,8 +702,8 @@ export function DeployAnnotatedHttpChart({
                 : "No HTTP request samples recorded in this window"}
             </p>
             <p className="mt-1 max-w-md text-xs/relaxed text-muted-foreground">
-              Click Refresh to sync structured HTTP logs (Coolify, Vercel, Railway, Render) and
-              Cloudflare edge analytics into your timeline.
+              Click Refresh or wait for the next scheduled telemetry poll to ingest HTTP access logs
+              and edge metrics into ClickHouse &amp; VictoriaMetrics.
             </p>
           </div>
         ) : mode === "latency" ? (
@@ -312,11 +711,11 @@ export function DeployAnnotatedHttpChart({
             <ComposedChart data={httpApi.series}>
               <defs>
                 <linearGradient id={`p95Fill-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.26} />
-                  <stop offset="95%" stopColor="var(--accent)" stopOpacity={0.02} />
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.3} />
+                  <stop offset="95%" stopColor="var(--accent)" stopOpacity={0.01} />
                 </linearGradient>
-                <filter id={`glow-${uid}`} x="-10%" y="-10%" width="120%" height="120%">
-                  <feGaussianBlur stdDeviation="2.5" result="blur" />
+                <filter id={`glow-${uid}`} x="-10%" y="-15%" width="120%" height="130%">
+                  <feGaussianBlur stdDeviation="2.6" result="blur" />
                   <feMerge>
                     <feMergeNode in="blur" />
                     <feMergeNode in="SourceGraphic" />
@@ -336,7 +735,7 @@ export function DeployAnnotatedHttpChart({
                 fontSize={12}
                 tickLine={false}
                 axisLine={false}
-                width={44}
+                width={46}
                 tickFormatter={(v: number) => `${v}ms`}
               />
               <Tooltip
@@ -352,7 +751,7 @@ export function DeployAnnotatedHttpChart({
                   x={d.label}
                   stroke="var(--accent)"
                   strokeDasharray="2 3"
-                  strokeOpacity={0.45}
+                  strokeOpacity={0.5}
                 />
               ))}
               <Area
@@ -361,8 +760,9 @@ export function DeployAnnotatedHttpChart({
                 name="p95 latency"
                 stroke="var(--accent)"
                 fill={`url(#p95Fill-${uid})`}
-                strokeWidth={2.2}
+                strokeWidth={2.25}
                 connectNulls
+                activeDot={{ r: 5, fill: "var(--accent)", stroke: "var(--sf-panel)", strokeWidth: 2 }}
                 filter={`url(#glow-${uid})`}
               />
               <Line
@@ -372,6 +772,7 @@ export function DeployAnnotatedHttpChart({
                 stroke="var(--status-ok)"
                 strokeWidth={1.75}
                 dot={false}
+                activeDot={{ r: 4, fill: "var(--status-ok)", stroke: "var(--sf-panel)", strokeWidth: 2 }}
                 connectNulls
               />
               <Line
@@ -379,7 +780,7 @@ export function DeployAnnotatedHttpChart({
                 dataKey="p99Ms"
                 name="p99 tail"
                 stroke="var(--status-warn)"
-                strokeWidth={1.4}
+                strokeWidth={1.45}
                 strokeDasharray="4 4"
                 dot={false}
                 connectNulls
@@ -389,6 +790,28 @@ export function DeployAnnotatedHttpChart({
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={httpApi.series} barCategoryGap="22%">
+              <defs>
+                <pattern
+                  id={`hatch-ok-${uid}`}
+                  width="6"
+                  height="6"
+                  patternUnits="userSpaceOnUse"
+                  patternTransform="rotate(45)"
+                >
+                  <rect width="6" height="6" fill="var(--status-ok)" fillOpacity="0.82" />
+                  <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,0.18)" strokeWidth="2" />
+                </pattern>
+                <pattern
+                  id={`hatch-err-${uid}`}
+                  width="6"
+                  height="6"
+                  patternUnits="userSpaceOnUse"
+                  patternTransform="rotate(45)"
+                >
+                  <rect width="6" height="6" fill="var(--status-alert)" fillOpacity="0.92" />
+                  <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,0.22)" strokeWidth="2" />
+                </pattern>
+              </defs>
               <CartesianGrid stroke="var(--sf-line)" strokeDasharray="3 3" vertical={false} />
               <XAxis
                 dataKey="label"
@@ -412,7 +835,7 @@ export function DeployAnnotatedHttpChart({
                   x={d.label}
                   stroke="var(--accent)"
                   strokeDasharray="2 3"
-                  strokeOpacity={0.45}
+                  strokeOpacity={0.5}
                 />
               ))}
               {mode === "traffic" ? (
@@ -420,8 +843,7 @@ export function DeployAnnotatedHttpChart({
                   dataKey="count2xx"
                   name="2xx / 3xx OK"
                   stackId="http"
-                  fill="var(--status-ok)"
-                  fillOpacity={0.82}
+                  fill={`url(#hatch-ok-${uid})`}
                   radius={[3, 3, 0, 0]}
                 />
               ) : null}
@@ -436,7 +858,7 @@ export function DeployAnnotatedHttpChart({
                 dataKey="count5xx"
                 name="5xx Server"
                 stackId="http"
-                fill="var(--status-alert)"
+                fill={`url(#hatch-err-${uid})`}
                 radius={[3, 3, 0, 0]}
               />
             </BarChart>
@@ -469,12 +891,16 @@ export function DeployAnnotatedHttpChart({
 }
 
 /**
- * Per-Endpoint Ranked Performance Table (Log-Derived APM & Provider HTTP Metrics)
+ * Per-Endpoint Ranked Performance Table (ClickHouse APM + 24h Baseline Regression Delta)
  */
 export function EndpointPerformanceTable({
   endpoints,
+  logsHref,
+  projectId,
 }: {
   endpoints: EndpointMetricRow[];
+  logsHref?: string;
+  projectId?: string | null;
 }) {
   const [sortBy, setSortBy] = useState<"errors" | "latency" | "volume">("latency");
 
@@ -482,7 +908,11 @@ export function EndpointPerformanceTable({
     const copy = [...endpoints];
     copy.sort((a, b) => {
       if (sortBy === "errors") {
-        return b.count5xx - a.count5xx || b.errorRatePct - a.errorRatePct || b.requestCount - a.requestCount;
+        return (
+          b.count5xx - a.count5xx ||
+          b.errorRatePct - a.errorRatePct ||
+          b.requestCount - a.requestCount
+        );
       }
       if (sortBy === "volume") {
         return b.requestCount - a.requestCount;
@@ -492,10 +922,7 @@ export function EndpointPerformanceTable({
     return copy.slice(0, 12);
   }, [endpoints, sortBy]);
 
-  const maxP95 = useMemo(
-    () => Math.max(100, ...sorted.map((e) => e.p95Ms ?? 0)),
-    [sorted],
-  );
+  const maxP95 = useMemo(() => Math.max(100, ...sorted.map((e) => e.p95Ms ?? 0)), [sorted]);
 
   return (
     <Card padding="none" className="overflow-hidden border-sf-line bg-sf-panel">
@@ -507,7 +934,7 @@ export function EndpointPerformanceTable({
               Endpoint performance ({endpoints.length})
             </h3>
             <p className="text-xs text-muted-foreground">
-              Normalized API routes parsed automatically from runtime logs &amp; edge traffic.
+              ClickHouse route percentiles with 24h baseline regression deltas — click any route to inspect logs.
             </p>
           </div>
         </div>
@@ -538,10 +965,10 @@ export function EndpointPerformanceTable({
 
       {sorted.length === 0 ? (
         <div className="px-4 py-8 text-center">
-          <p className="text-xs font-medium text-foreground">No endpoint metrics parsed yet</p>
+          <p className="text-xs font-medium text-foreground">No endpoint metrics indexed yet</p>
           <p className="mx-auto mt-1 max-w-md text-xs/relaxed text-muted-foreground">
-            Stepfield automatically parses structured JSON and standard HTTP access logs from
-            Coolify, Vercel, Railway, and Render services—no APM agent install required.
+            Stepfield automatically extracts route timings (like <span className="font-mono">/filter</span>)
+            from Coolify, Vercel, Railway, Render, and Fly logs into ClickHouse with zero user code changes.
           </p>
         </div>
       ) : (
@@ -552,23 +979,31 @@ export function EndpointPerformanceTable({
                 <th className="px-4 py-2 font-medium">Endpoint</th>
                 <th className="px-3 py-2 text-right font-medium">Calls</th>
                 <th className="px-3 py-2 text-right font-medium">Err %</th>
+                <th className="px-3 py-2 text-right font-medium">vs 24h</th>
                 <th className="px-4 py-2 text-right font-medium">p50 / p95</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-sf-line">
               {sorted.map((ep) => {
-                const latRatio = ep.p95Ms ? Math.min(100, Math.round((ep.p95Ms / maxP95) * 100)) : 0;
+                const latRatio = ep.p95Ms
+                  ? Math.min(100, Math.round((ep.p95Ms / maxP95) * 100))
+                  : 0;
                 const latBarTone =
-                  (ep.p95Ms ?? 0) >= 800
+                  ep.isRegressed || (ep.p95Ms ?? 0) >= 800
                     ? "bg-status-alert"
                     : (ep.p95Ms ?? 0) >= 350
                       ? "bg-status-warn"
                       : "bg-accent";
+                const routeLogsUrl = logsHref
+                  ? `${logsHref}?route=${encodeURIComponent(ep.routePattern)}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ""}`
+                  : null;
 
                 return (
                   <tr
                     key={`${ep.serviceId}:${ep.method}:${ep.routePattern}`}
-                    className="transition-colors hover:bg-sf-hover/50"
+                    className={`transition-colors hover:bg-sf-hover/50 ${
+                      ep.isRegressed ? "bg-status-alert/4" : ""
+                    }`}
                   >
                     <td className="max-w-72 px-4 py-2.5">
                       <div className="flex items-center gap-2">
@@ -577,12 +1012,23 @@ export function EndpointPerformanceTable({
                         >
                           {ep.method}
                         </span>
-                        <span
-                          title={ep.routePattern}
-                          className="truncate font-mono font-medium text-foreground"
-                        >
-                          {ep.routePattern}
-                        </span>
+                        {routeLogsUrl ? (
+                          <WorkspaceLink
+                            href={routeLogsUrl}
+                            title={`Inspect ${ep.routePattern} logs`}
+                            className="inline-flex min-w-0 items-center gap-1 truncate font-mono font-medium text-foreground hover:text-accent"
+                          >
+                            <span className="truncate">{ep.routePattern}</span>
+                            <ArrowUpRight className="size-3 shrink-0 opacity-60" aria-hidden />
+                          </WorkspaceLink>
+                        ) : (
+                          <span
+                            title={ep.routePattern}
+                            className="truncate font-mono font-medium text-foreground"
+                          >
+                            {ep.routePattern}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 truncate pl-15 font-mono text-xs text-muted-foreground">
                         {ep.serviceName}
@@ -604,6 +1050,23 @@ export function EndpointPerformanceTable({
                       >
                         {ep.errorRatePct}%
                       </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                      {ep.p95DeltaPct !== null && ep.p95DeltaPct !== undefined ? (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 ${
+                            ep.p95DeltaPct >= 150
+                              ? "bg-status-alert/15 font-medium text-status-alert"
+                              : ep.p95DeltaPct >= 50
+                                ? "bg-status-warn/15 text-status-warn"
+                                : "text-muted-foreground"
+                          }`}
+                        >
+                          {ep.p95DeltaPct > 0 ? `+${ep.p95DeltaPct}%` : `${ep.p95DeltaPct}%`}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground/70">—</span>
+                      )}
                     </td>
                     <td className="w-40 px-4 py-2.5 text-right">
                       <div className="font-mono tabular-nums text-foreground">
@@ -632,7 +1095,225 @@ export function EndpointPerformanceTable({
 }
 
 /**
- * Database Health, Quota Runway & Consumption Intelligence Module
+ * EvilCharts Multi-Metric Container & Server Headroom Stage
+ * (CPU %, Memory % / MB, Disk %, Network TX KB/s with deploy markers & spike highlight bands)
+ */
+export function ComputeTelemetryCard({ compute }: { compute: ComputeAnalytics }) {
+  const uid = useId().replace(/:/g, "");
+  const [view, setView] = useState<"cpu_mem" | "disk_net">("cpu_mem");
+
+  const deployBuckets = useMemo(
+    () => compute.series.filter((pt) => (pt.deployMarkers?.length ?? 0) > 0),
+    [compute.series],
+  );
+  const spikePoints = useMemo(
+    () => compute.series.filter((pt) => pt.hasSpike),
+    [compute.series],
+  );
+
+  return (
+    <Card padding="default" className="border-sf-line bg-sf-panel">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Cpu className="size-4 text-accent" aria-hidden />
+          <div>
+            <h3 className="text-[14px] font-medium text-foreground">
+              Container CPU, memory &amp; host headroom
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              {compute.hasData
+                ? [
+                    compute.avgCpuPct !== null
+                      ? `Avg CPU ${compute.avgCpuPct}% (peak ${compute.peakCpuPct}%)`
+                      : null,
+                    compute.avgMemoryPct !== null && compute.avgMemoryPct !== undefined
+                      ? `Avg RAM ${compute.avgMemoryPct}%`
+                      : compute.avgMemoryMb !== null
+                        ? `Avg RAM ${compute.avgMemoryMb} MB`
+                        : null,
+                    compute.peakDiskPct !== null && compute.peakDiskPct !== undefined
+                      ? `Peak Disk ${compute.peakDiskPct}%`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : "High-resolution CPU, RAM, disk, and network time-series streamed into VictoriaMetrics."}
+            </p>
+          </div>
+        </div>
+
+        <div className="inline-flex rounded-lg border border-sf-line bg-sf-inset p-0.5">
+          {(
+            [
+              { id: "cpu_mem" as const, label: "CPU & RAM" },
+              { id: "disk_net" as const, label: "Disk & Net" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setView(t.id)}
+              className={`h-6.5 cursor-pointer rounded-md px-2.5 text-xs font-medium transition-colors ${
+                view === t.id
+                  ? "bg-sf-elevated text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-4 h-60 w-full">
+        {!compute.hasData ? (
+          <div className="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-sf-line bg-sf-inset/40 px-4 text-center">
+            <p className="text-xs font-medium text-foreground">
+              Waiting for container metrics in VictoriaMetrics
+            </p>
+            <p className="mt-1 max-w-md text-xs/relaxed text-muted-foreground">
+              Click Refresh to pull live CPU, memory, disk, and network samples from Coolify Sentinel,
+              Railway, Fly.io Prometheus, Render, and Vercel Observability.
+            </p>
+          </div>
+        ) : view === "cpu_mem" ? (
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={compute.series}>
+              <defs>
+                <linearGradient id={`cpuGrad-${uid}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.32} />
+                  <stop offset="95%" stopColor="var(--accent)" stopOpacity={0.01} />
+                </linearGradient>
+                <linearGradient id={`memGrad-${uid}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--status-ok)" stopOpacity={0.2} />
+                  <stop offset="95%" stopColor="var(--status-ok)" stopOpacity={0.01} />
+                </linearGradient>
+                <filter id={`cpuGlow-${uid}`} x="-10%" y="-15%" width="120%" height="130%">
+                  <feGaussianBlur stdDeviation="2.5" result="b" />
+                  <feMerge>
+                    <feMergeNode in="b" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+              <CartesianGrid stroke="var(--sf-line)" strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                dataKey="label"
+                stroke="var(--muted-foreground)"
+                fontSize={12}
+                tickLine={false}
+                axisLine={false}
+              />
+              <YAxis
+                domain={[0, 100]}
+                stroke="var(--muted-foreground)"
+                fontSize={12}
+                tickLine={false}
+                axisLine={false}
+                width={42}
+                tickFormatter={(v: number) => `${v}%`}
+              />
+              <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+              <ReferenceLine
+                y={85}
+                stroke="var(--status-alert)"
+                strokeDasharray="3 4"
+                strokeOpacity={0.45}
+              />
+              {spikePoints.map((sp) => (
+                <ReferenceArea
+                  key={`sp-${sp.bucket}`}
+                  x1={sp.label}
+                  x2={sp.label}
+                  fill="var(--status-alert)"
+                  fillOpacity={0.14}
+                />
+              ))}
+              {deployBuckets.map((d) => (
+                <ReferenceLine
+                  key={d.bucket}
+                  x={d.label}
+                  stroke="var(--accent)"
+                  strokeDasharray="2 3"
+                  strokeOpacity={0.45}
+                />
+              ))}
+              <Area
+                type="monotone"
+                dataKey="cpuPct"
+                name="CPU %"
+                stroke="var(--accent)"
+                fill={`url(#cpuGrad-${uid})`}
+                strokeWidth={2.2}
+                connectNulls
+                activeDot={{ r: 5, fill: "var(--accent)", stroke: "var(--sf-panel)", strokeWidth: 2 }}
+                filter={`url(#cpuGlow-${uid})`}
+              />
+              <Area
+                type="monotone"
+                dataKey="memoryPct"
+                name="Memory %"
+                stroke="var(--status-ok)"
+                fill={`url(#memGrad-${uid})`}
+                strokeWidth={1.85}
+                connectNulls
+                activeDot={{ r: 4, fill: "var(--status-ok)", stroke: "var(--sf-panel)", strokeWidth: 2 }}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={compute.series}>
+              <defs>
+                <linearGradient id={`diskGrad-${uid}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--status-warn)" stopOpacity={0.26} />
+                  <stop offset="95%" stopColor="var(--status-warn)" stopOpacity={0.01} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid stroke="var(--sf-line)" strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                dataKey="label"
+                stroke="var(--muted-foreground)"
+                fontSize={12}
+                tickLine={false}
+                axisLine={false}
+              />
+              <YAxis
+                stroke="var(--muted-foreground)"
+                fontSize={12}
+                tickLine={false}
+                axisLine={false}
+                width={44}
+              />
+              <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+              <Area
+                type="monotone"
+                dataKey="diskPct"
+                name="Disk %"
+                stroke="var(--status-warn)"
+                fill={`url(#diskGrad-${uid})`}
+                strokeWidth={2}
+                connectNulls
+              />
+              <Line
+                type="monotone"
+                dataKey="networkTxKbps"
+                name="Network TX (KB/s)"
+                stroke="var(--accent)"
+                strokeWidth={1.85}
+                dot={false}
+                connectNulls
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Database Health, Postgres Deep Telemetry & Quota Runway Card
  */
 export function DatabaseTelemetryCard({
   database,
@@ -643,6 +1324,7 @@ export function DatabaseTelemetryCard({
   const hasSeries = database.series.some(
     (s) => s.computeSeconds > 0 || (s.activeConnections ?? 0) > 0 || (s.storageMb ?? 0) > 0,
   );
+  const useConnectionsSeries = database.series.some((s) => (s.activeConnections ?? 0) > 0);
 
   return (
     <Card padding="default" className="border-sf-line bg-sf-panel">
@@ -651,10 +1333,10 @@ export function DatabaseTelemetryCard({
           <Database className="size-4 text-accent" aria-hidden />
           <div>
             <h3 className="text-[14px] font-medium text-foreground">
-              Database health &amp; quota runway
+              Postgres health, pool pressure &amp; quota runway
             </h3>
             <p className="text-xs text-muted-foreground">
-              Compute CU burn, active connection pool pressure, storage growth, and limit forecasts.
+              DB CPU, RAM, active connections, buffer cache hit, deadlocks, sequential scans, and storage growth.
             </p>
           </div>
         </div>
@@ -691,10 +1373,23 @@ export function DatabaseTelemetryCard({
                   </span>
                   <span className="font-mono text-xs text-muted-foreground">{db.provider}</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {db.cacheHitRatioPct !== null ? (
-                    <Badge variant="neutral" size="sm">
+                    <Badge
+                      variant={db.cacheHitRatioPct < 88 ? "warn" : "neutral"}
+                      size="sm"
+                    >
                       Cache hit {db.cacheHitRatioPct}%
+                    </Badge>
+                  ) : null}
+                  {typeof db.deadlocks === "number" && db.deadlocks > 0 ? (
+                    <Badge variant="alert" size="sm">
+                      {db.deadlocks} deadlocks
+                    </Badge>
+                  ) : null}
+                  {typeof db.advisorsCount === "number" && db.advisorsCount > 0 ? (
+                    <Badge variant="warn" size="sm">
+                      {db.advisorsCount} perf lints
                     </Badge>
                   ) : null}
                   <StatusPill status={db.status} />
@@ -708,6 +1403,30 @@ export function DatabaseTelemetryCard({
               ) : null}
 
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                {typeof db.cpuPct === "number" ? (
+                  <QuotaRunwayBar
+                    label="DB CPU"
+                    usedLabel={`${db.cpuPct}%`}
+                    limitLabel="100%"
+                    pct={db.cpuPct}
+                  />
+                ) : null}
+                {typeof db.memoryPct === "number" ? (
+                  <QuotaRunwayBar
+                    label="DB Memory"
+                    usedLabel={`${db.memoryPct}%`}
+                    limitLabel="100%"
+                    pct={db.memoryPct}
+                  />
+                ) : null}
+                {db.activeConnections !== null ? (
+                  <QuotaRunwayBar
+                    label="Active connections"
+                    usedLabel={String(db.activeConnections)}
+                    limitLabel={db.maxConnections ? String(db.maxConnections) : null}
+                    pct={connPct}
+                  />
+                ) : null}
                 {db.computeHoursUsed !== null ? (
                   <QuotaRunwayBar
                     label="Compute hours"
@@ -725,27 +1444,26 @@ export function DatabaseTelemetryCard({
                     pct={storagePct}
                   />
                 ) : null}
-                {db.activeConnections !== null ? (
+                {typeof db.txidExhaustionPct === "number" ? (
                   <QuotaRunwayBar
-                    label="Active connections"
-                    usedLabel={String(db.activeConnections)}
-                    limitLabel={db.maxConnections ? String(db.maxConnections) : null}
-                    pct={connPct}
-                  />
-                ) : null}
-                {db.transferBytes !== null ? (
-                  <QuotaRunwayBar
-                    label="Data transfer"
-                    usedLabel={formatBytes(db.transferBytes)}
-                    limitLabel={db.transferLimitBytes ? formatBytes(db.transferLimitBytes) : null}
-                    pct={
-                      db.transferLimitBytes && db.transferLimitBytes > 0
-                        ? Math.round((db.transferBytes / db.transferLimitBytes) * 100)
-                        : null
-                    }
+                    label="TXID wraparound"
+                    usedLabel={`${db.txidExhaustionPct}%`}
+                    limitLabel="100%"
+                    pct={db.txidExhaustionPct}
                   />
                 ) : null}
               </div>
+
+              {(typeof db.seqScans === "number" || typeof db.replicationLagBytes === "number") ? (
+                <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-sf-line pt-2 font-mono text-xs tabular-nums text-muted-foreground">
+                  {typeof db.seqScans === "number" ? (
+                    <span>Seq scans: {formatCompactNumber(db.seqScans)}</span>
+                  ) : null}
+                  {typeof db.replicationLagBytes === "number" ? (
+                    <span>Repl lag: {formatBytes(db.replicationLagBytes)}</span>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           );
         })}
@@ -757,9 +1475,16 @@ export function DatabaseTelemetryCard({
             <AreaChart data={database.series}>
               <defs>
                 <linearGradient id={`dbFill-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.25} />
-                  <stop offset="95%" stopColor="var(--accent)" stopOpacity={0.02} />
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.28} />
+                  <stop offset="95%" stopColor="var(--accent)" stopOpacity={0.01} />
                 </linearGradient>
+                <filter id={`dbGlow-${uid}`} x="-10%" y="-15%" width="120%" height="130%">
+                  <feGaussianBlur stdDeviation="2.2" result="b" />
+                  <feMerge>
+                    <feMergeNode in="b" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
               </defs>
               <CartesianGrid stroke="var(--sf-line)" strokeDasharray="3 3" vertical={false} />
               <XAxis
@@ -779,11 +1504,13 @@ export function DatabaseTelemetryCard({
               <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
               <Area
                 type="monotone"
-                dataKey="computeSeconds"
-                name="Compute sec"
+                dataKey={useConnectionsSeries ? "activeConnections" : "computeSeconds"}
+                name={useConnectionsSeries ? "Active connections" : "Compute sec"}
                 stroke="var(--accent)"
                 fill={`url(#dbFill-${uid})`}
-                strokeWidth={2}
+                strokeWidth={2.1}
+                connectNulls
+                filter={`url(#dbGlow-${uid})`}
               />
             </AreaChart>
           </ResponsiveContainer>
@@ -794,7 +1521,7 @@ export function DatabaseTelemetryCard({
 }
 
 /**
- * Cache / Redis Efficiency & Latency Card (Upstash, Render KV, Coolify Redis)
+ * Cache / Redis Efficiency & Latency Card (Upstash, Render KV, Railway/Coolify Redis)
  */
 export function CacheTelemetryCard({ cache }: { cache: CacheAnalytics }) {
   const uid = useId().replace(/:/g, "");
@@ -810,7 +1537,7 @@ export function CacheTelemetryCard({ cache }: { cache: CacheAnalytics }) {
               Cache efficiency &amp; Redis latency
             </h3>
             <p className="text-xs text-muted-foreground">
-              Hit ratio, command throughput, tail latency, memory pressure, and budget caps.
+              Hit ratio, read/write throughput, p50/p99 latency, active connections, and memory caps.
             </p>
           </div>
         </div>
@@ -842,7 +1569,14 @@ export function CacheTelemetryCard({ cache }: { cache: CacheAnalytics }) {
                     {c.serviceName}
                   </span>
                 </div>
-                <StatusPill status={c.status} />
+                <div className="flex items-center gap-1.5">
+                  {typeof c.activeConnections === "number" ? (
+                    <Badge variant="neutral" size="sm">
+                      {c.activeConnections} conns
+                    </Badge>
+                  ) : null}
+                  <StatusPill status={c.status} />
+                </div>
               </div>
 
               <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -874,11 +1608,25 @@ export function CacheTelemetryCard({ cache }: { cache: CacheAnalytics }) {
                 </div>
               </div>
 
+              {(typeof c.readOps === "number" || typeof c.keysTotal === "number") ? (
+                <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-sf-line pt-2 font-mono text-xs tabular-nums text-muted-foreground">
+                  {typeof c.readOps === "number" ? (
+                    <span>Reads {formatCompactNumber(c.readOps)}</span>
+                  ) : null}
+                  {typeof c.writeOps === "number" ? (
+                    <span>Writes {formatCompactNumber(c.writeOps)}</span>
+                  ) : null}
+                  {typeof c.keysTotal === "number" ? (
+                    <span>Keys {formatCompactNumber(c.keysTotal)}</span>
+                  ) : null}
+                </div>
+              ) : null}
+
               {(memPct !== null || budgetPct !== null) ? (
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   {memPct !== null ? (
                     <QuotaRunwayBar
-                      label="Storage cap"
+                      label="Memory / storage cap"
                       usedLabel={formatBytes(c.memoryBytes)}
                       limitLabel={formatBytes(c.maxMemoryBytes)}
                       pct={memPct}
@@ -902,12 +1650,19 @@ export function CacheTelemetryCard({ cache }: { cache: CacheAnalytics }) {
       {hasSeries ? (
         <div className="mt-4 h-44 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={cache.series}>
+            <ComposedChart data={cache.series}>
               <defs>
                 <linearGradient id={`cacheFill-${uid}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--status-ok)" stopOpacity={0.22} />
-                  <stop offset="95%" stopColor="var(--status-ok)" stopOpacity={0.02} />
+                  <stop offset="0%" stopColor="var(--status-ok)" stopOpacity={0.26} />
+                  <stop offset="95%" stopColor="var(--status-ok)" stopOpacity={0.01} />
                 </linearGradient>
+                <filter id={`cacheGlow-${uid}`} x="-10%" y="-15%" width="120%" height="130%">
+                  <feGaussianBlur stdDeviation="2" result="b" />
+                  <feMerge>
+                    <feMergeNode in="b" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
               </defs>
               <CartesianGrid stroke="var(--sf-line)" strokeDasharray="3 3" vertical={false} />
               <XAxis
@@ -932,8 +1687,18 @@ export function CacheTelemetryCard({ cache }: { cache: CacheAnalytics }) {
                 stroke="var(--status-ok)"
                 fill={`url(#cacheFill-${uid})`}
                 strokeWidth={2}
+                filter={`url(#cacheGlow-${uid})`}
               />
-            </AreaChart>
+              <Line
+                type="monotone"
+                dataKey="latencyP99Ms"
+                name="p99 latency (ms)"
+                stroke="var(--accent)"
+                strokeWidth={1.6}
+                dot={false}
+                connectNulls
+              />
+            </ComposedChart>
           </ResponsiveContainer>
         </div>
       ) : null}
@@ -1028,72 +1793,6 @@ export function JobsTelemetryCard({ jobs }: { jobs: JobsAnalytics }) {
           </table>
         </div>
       ) : null}
-    </Card>
-  );
-}
-
-/**
- * Compute CPU & Memory Resource Headroom Card (Render / Railway / Fly)
- */
-export function ComputeTelemetryCard({ compute }: { compute: ComputeAnalytics }) {
-  if (!compute.hasData) return null;
-
-  return (
-    <Card padding="default" className="border-sf-line bg-sf-panel">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Cpu className="size-4 text-accent" aria-hidden />
-          <div>
-            <h3 className="text-[14px] font-medium text-foreground">Compute headroom</h3>
-            <p className="text-xs text-muted-foreground">
-              {compute.avgCpuPct !== null ? `Avg CPU ${compute.avgCpuPct}% (peak ${compute.peakCpuPct}%)` : ""}
-              {compute.avgMemoryMb !== null ? ` · Avg RAM ${compute.avgMemoryMb} MB (peak ${compute.peakMemoryMb} MB)` : ""}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div className="mt-4 h-44 w-full">
-        <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={compute.series}>
-            <CartesianGrid stroke="var(--sf-line)" strokeDasharray="3 3" vertical={false} />
-            <XAxis
-              dataKey="label"
-              stroke="var(--muted-foreground)"
-              fontSize={12}
-              tickLine={false}
-              axisLine={false}
-            />
-            <YAxis
-              stroke="var(--muted-foreground)"
-              fontSize={12}
-              tickLine={false}
-              axisLine={false}
-              width={40}
-            />
-            <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
-            <Area
-              type="monotone"
-              dataKey="cpuPct"
-              name="CPU %"
-              stroke="var(--accent)"
-              fill="var(--accent)"
-              fillOpacity={0.14}
-              strokeWidth={2}
-              connectNulls
-            />
-            <Line
-              type="monotone"
-              dataKey="memoryMb"
-              name="Memory (MB)"
-              stroke="var(--status-ok)"
-              strokeWidth={1.75}
-              dot={false}
-              connectNulls
-            />
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
     </Card>
   );
 }

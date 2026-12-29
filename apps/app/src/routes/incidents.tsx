@@ -1,4 +1,4 @@
-import { Button, toast } from "@stepfield/ui";
+import { Button, Input, SegmentedTabs, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -98,58 +98,29 @@ export function IncidentsPage() {
             className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
             aria-hidden
           />
-          <input
+          <Input
             type="search"
+            size="sm"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search incidents"
             aria-label="Search incidents"
-            className="h-8 w-full rounded-lg border border-sf-line bg-sf-control pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-sf-line-strong focus:bg-sf-panel focus:outline-none"
+            className="pl-8"
           />
         </div>
 
-        <div
-          role="group"
-          aria-label="Filter incidents by status"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {(
-            [
-              { id: "all" as const, label: "All", count: counts.all },
-              { id: "open" as const, label: "Open", count: counts.open },
-              {
-                id: "investigating" as const,
-                label: "Investigating",
-                count: counts.investigating,
-              },
-              { id: "resolved" as const, label: "Resolved", count: counts.resolved },
-            ] as const
-          ).map((pill) => {
-            const active = statusFilter === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setStatusFilter(pill.id)}
-                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? "bg-foreground text-background"
-                    : "border border-sf-line bg-transparent text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
-                }`}
-              >
-                <span>{pill.label}</span>
-                <span
-                  className={`font-mono tabular-nums ${
-                    active ? "text-background/75" : "text-muted-foreground/80"
-                  }`}
-                >
-                  {pill.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedTabs
+          ariaLabel="Filter incidents by status"
+          size="sm"
+          value={statusFilter}
+          onValueChange={setStatusFilter}
+          items={[
+            { id: "all", label: "All", count: counts.all },
+            { id: "open", label: "Open", count: counts.open },
+            { id: "investigating", label: "Investigating", count: counts.investigating },
+            { id: "resolved", label: "Resolved", count: counts.resolved },
+          ]}
+        />
       </div>
 
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">

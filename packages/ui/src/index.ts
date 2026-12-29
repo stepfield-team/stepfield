@@ -1,6 +1,11 @@
 export { cn } from "./cn";
 export { Badge, badgeVariants, type BadgeProps } from "./badge";
-export { Button, buttonVariants, type ButtonProps } from "./button";
+export { Button, ButtonGroup, buttonVariants, type ButtonProps } from "./button";
+export {
+  SegmentedTabs,
+  type SegmentedTabItem,
+  type SegmentedTabsProps,
+} from "./segmented-tabs";
 export {
   Card,
   CardContent,

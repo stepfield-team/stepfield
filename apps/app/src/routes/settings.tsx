@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Input, Label, toast } from "@stepfield/ui";
+import { Badge, Button, Card, Input, Label, SegmentedTabs, toast } from "@stepfield/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
@@ -125,42 +125,25 @@ export function SettingsPage() {
         }
       />
 
-      <div
-        role="tablist"
-        aria-label="Settings sections"
-        className="inline-flex flex-wrap rounded-xl border border-white/8 bg-background p-0.5"
-      >
-        {(
-          [
-            { id: "organization" as const, label: "Organization" },
-            { id: "members" as const, label: "Members" },
-            { id: "profile" as const, label: "Profile & security" },
-            { id: "keys" as const, label: "API keys" },
-          ] as const
-        ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            onClick={() => {
-              setTab(t.id);
-              if (typeof window !== "undefined") {
-                const url = new URL(window.location.href);
-                url.searchParams.set("tab", t.id);
-                window.history.replaceState({}, "", url.pathname + url.search);
-              }
-            }}
-            className={`h-8 cursor-pointer rounded-[10px] px-3 text-xs font-medium transition-colors ${
-              tab === t.id
-                ? "bg-[#232321] text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      <SegmentedTabs
+        ariaLabel="Settings sections"
+        size="sm"
+        value={tab}
+        onValueChange={(next) => {
+          setTab(next);
+          if (typeof window !== "undefined") {
+            const url = new URL(window.location.href);
+            url.searchParams.set("tab", next);
+            window.history.replaceState({}, "", url.pathname + url.search);
+          }
+        }}
+        items={[
+          { id: "organization", label: "Organization" },
+          { id: "members", label: "Members" },
+          { id: "profile", label: "Profile & security" },
+          { id: "keys", label: "API keys" },
+        ]}
+      />
 
       {tab === "organization" ? (
         <div className="grid gap-4 lg:grid-cols-2">

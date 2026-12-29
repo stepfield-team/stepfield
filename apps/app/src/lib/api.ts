@@ -21,6 +21,7 @@ import type {
   ProjectDetectedAppsResponse,
   SaveBoardLayoutInput,
   Service,
+  ServiceMetricsDetail,
   SpendSnapshot,
   TopologyResponse,
   UpdateAgentPolicyInput,
@@ -46,6 +47,7 @@ async function apiRequest<T>(
   path: string,
   init: RequestInit = {},
   organizationId?: string,
+  timeoutMs = 20_000,
 ): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
@@ -57,7 +59,7 @@ async function apiRequest<T>(
 
   let signal = init.signal;
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-    const timeoutSignal = AbortSignal.timeout(20_000);
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
     signal =
       signal && typeof AbortSignal.any === "function"
         ? AbortSignal.any([signal, timeoutSignal])
@@ -266,15 +268,36 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(input) },
       orgId,
     ),
-  listLogs: (orgId?: string, projectId?: string | null, serviceId?: string | null) =>
-    apiRequest<{ items: LogEntry[] }>(
-      withProject("/api/v1/logs", projectId, {
-        limit: 100,
-        ...(serviceId ? { serviceId } : {}),
-      }),
-      {},
-      orgId,
-    ),
+  listLogs: (
+    orgId?: string,
+    projectId?: string | null,
+    serviceIdOrOpts?:
+      | string
+      | null
+      | {
+          serviceId?: string | null;
+          routePattern?: string | null;
+          level?: "info" | "warn" | "error" | null;
+          search?: string | null;
+          limit?: number;
+        },
+  ) => {
+    const opts =
+      typeof serviceIdOrOpts === "string" || serviceIdOrOpts === null || serviceIdOrOpts === undefined
+        ? { serviceId: serviceIdOrOpts ?? null }
+        : serviceIdOrOpts;
+    const extra: Record<string, string | number> = { limit: opts.limit ?? 150 };
+    if (opts.serviceId) extra.serviceId = opts.serviceId;
+    if (opts.routePattern) extra.routePattern = opts.routePattern;
+    if (opts.level) extra.level = opts.level;
+    if (opts.search?.trim()) extra.search = opts.search.trim();
+    return apiRequest<{
+      items: LogEntry[];
+      retentionDays?: number;
+      planTier?: string;
+      source?: "clickhouse" | "live_tail";
+    }>(withProject("/api/v1/logs", projectId, extra), {}, orgId);
+  },
   listSpend: (orgId?: string, projectId?: string | null) =>
     apiRequest<{ items: SpendSnapshot[] }>(withProject("/api/v1/spend", projectId), {}, orgId),
 
@@ -289,18 +312,38 @@ export const api = {
       {},
       orgId,
     ),
+  getServiceMetrics: (
+    serviceId: string,
+    range: AnalyticsRange = "24h",
+    orgId?: string,
+  ) =>
+    apiRequest<ServiceMetricsDetail>(
+      `/api/v1/analytics/services/${encodeURIComponent(serviceId)}?range=${encodeURIComponent(range)}`,
+      {},
+      orgId,
+    ),
   refreshAnalytics: (
     range: AnalyticsRange = "7d",
     projectId?: string | null,
     orgId?: string,
   ) =>
     apiRequest<{
-      sync: { ok: boolean; snapshotsUpserted: number; spendUpserted: number; skipped?: boolean };
+      sync: {
+        ok: boolean;
+        metricsWritten?: number;
+        logsWritten?: number;
+        spikesDetected?: number;
+        providerErrors?: Array<{ provider: string; message: string }>;
+        snapshotsUpserted: number;
+        spendUpserted: number;
+        skipped?: boolean;
+      };
       summary: AnalyticsSummary;
     }>(
       withProject("/api/v1/analytics/refresh", projectId, { range }),
       { method: "POST" },
       orgId,
+      45_000,
     ),
 
   // Read-Only Project Infra Board (Map & Observe Live Production Infrastructure)

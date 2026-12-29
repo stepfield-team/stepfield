@@ -1,6 +1,8 @@
+import { Badge, Input, SegmentedTabs } from "@stepfield/ui";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import Search from "reicon-react/icons/Search";
 import { ProjectFilter } from "~/components/project-filter";
@@ -13,17 +15,29 @@ export const Route = createFileRoute("/logs")({
   component: LogsPage,
 });
 
+function readInitialSearchParam(key: string): string {
+  if (typeof window === "undefined") return "";
+  return new URLSearchParams(window.location.search).get(key)?.trim() ?? "";
+}
+
 export function LogsPage() {
   const { data: session } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
   const [filter, setFilter] = useState("");
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(() => readInitialSearchParam("projectId"));
+  const [routePattern, setRoutePattern] = useState(() => readInitialSearchParam("route"));
   const [level, setLevel] = useState<"all" | "info" | "warn" | "error">("all");
   const parentRef = useRef<HTMLDivElement>(null);
 
   const logs = useQuery({
-    queryKey: ["logs", orgId, projectId],
-    queryFn: () => api.listLogs(orgId, projectId || null),
+    queryKey: ["logs", orgId, projectId, routePattern, level, filter.trim()],
+    queryFn: () =>
+      api.listLogs(orgId, projectId || null, {
+        routePattern: routePattern || null,
+        level: level === "all" ? null : level,
+        search: filter.trim() || null,
+        limit: 250,
+      }),
     enabled: Boolean(session?.user && orgId),
   });
 
@@ -61,12 +75,29 @@ export function LogsPage() {
     overscan: 12,
   });
 
+  const retentionDays = logs.data?.retentionDays;
+  const planTier = logs.data?.planTier;
+  const source = logs.data?.source;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
-        <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
-          Live Logs
-        </h1>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
+            Live &amp; Retained Logs
+          </h1>
+          {retentionDays ? (
+            <Badge variant="neutral" size="sm">
+              {planTier ? `${planTier.charAt(0).toUpperCase()}${planTier.slice(1)} · ` : ""}
+              {retentionDays}d retention
+            </Badge>
+          ) : null}
+          {source ? (
+            <Badge variant={source === "clickhouse" ? "accent" : "neutral"} size="sm">
+              {source === "clickhouse" ? "ClickHouse" : "Live tail"}
+            </Badge>
+          ) : null}
+        </div>
         <ProjectFilter
           orgId={orgId}
           value={projectId}
@@ -77,66 +108,54 @@ export function LogsPage() {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative w-full sm:w-72">
-          <Search
-            size={14}
-            weight="Outline"
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
-            aria-hidden
-          />
-          <input
-            type="search"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Search logs, services, or providers"
-            aria-label="Filter logs"
-            className="h-8 w-full rounded-lg border border-sf-line bg-sf-control pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-sf-line-strong focus:bg-sf-panel focus:outline-none"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-72">
+            <Search
+              size={14}
+              weight="Outline"
+              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              type="search"
+              size="sm"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Search logs, routes, or services"
+              aria-label="Filter logs"
+              className="pl-8"
+            />
+          </div>
+
+          {routePattern ? (
+            <button
+              type="button"
+              onClick={() => setRoutePattern("")}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 font-mono text-xs text-accent-ink hover:bg-accent/15"
+            >
+              <span>route: {routePattern}</span>
+              <X className="size-3" aria-hidden />
+            </button>
+          ) : null}
         </div>
 
-        <div
-          role="group"
-          aria-label="Filter logs by severity"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {(
-            [
-              { id: "all" as const, label: "All", count: counts.all },
-              { id: "info" as const, label: "Info", count: counts.info },
-              { id: "warn" as const, label: "Warn", count: counts.warn },
-              { id: "error" as const, label: "Error", count: counts.error },
-            ] as const
-          ).map((pill) => {
-            const active = level === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setLevel(pill.id)}
-                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? "bg-foreground text-background"
-                    : "border border-sf-line bg-transparent text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
-                }`}
-              >
-                <span>{pill.label}</span>
-                <span
-                  className={`font-mono tabular-nums ${
-                    active ? "text-background/75" : "text-muted-foreground/80"
-                  }`}
-                >
-                  {pill.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedTabs
+          ariaLabel="Filter logs by severity"
+          size="sm"
+          value={level}
+          onValueChange={setLevel}
+          items={[
+            { id: "all", label: "All", count: counts.all },
+            { id: "info", label: "Info", count: counts.info },
+            { id: "warn", label: "Warn", count: counts.warn },
+            { id: "error", label: "Error", count: counts.error },
+          ]}
+        />
       </div>
 
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">
-        Redacted log events fetched live from connected providers without permanently
-        duplicating raw customer logs.
+        Redacted logs indexed in ClickHouse according to your subscribed plan retention window
+        {retentionDays ? ` (${retentionDays} days)` : ""}, with automatic fallback to live provider tailing.
       </p>
 
       {logs.isLoading ? (

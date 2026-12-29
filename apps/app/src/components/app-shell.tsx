@@ -118,24 +118,53 @@ const BOTTOM_MCP_ITEM: { section: string; label: string; icon: IconComponent } =
   icon: McpAgent,
 };
 
-type ProjectTabId = "board" | "analytics" | "deployments" | "incidents" | "spend" | "settings";
+type ProjectTabId =
+  | "board"
+  | "overview"
+  | "api"
+  | "frontend"
+  | "database"
+  | "cache"
+  | "jobs"
+  | "deployments"
+  | "incidents"
+  | "spend"
+  | "settings";
+
+type SidebarProjectItemId = "board" | "overview" | "deployments" | "incidents" | "settings";
 
 const PROJECT_NAV_ITEMS: ReadonlyArray<{
-  id: ProjectTabId;
+  id: SidebarProjectItemId;
   label: string;
   icon: IconComponent;
   filledIcon?: IconComponent;
 }> = [
   { id: "board", label: "Infra Board", icon: Layers },
-  { id: "analytics", label: "Analytics", icon: Chart4, filledIcon: Chart2 },
+  { id: "overview", label: "Overview", icon: Chart4, filledIcon: Chart2 },
   { id: "deployments", label: "Deployments", icon: Rocket },
   { id: "incidents", label: "Logs & Incidents", icon: Warning },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
+function isOverviewSubTab(tab: ProjectTabId): boolean {
+  return (
+    tab === "overview" ||
+    tab === "api" ||
+    tab === "frontend" ||
+    tab === "database" ||
+    tab === "cache" ||
+    tab === "jobs"
+  );
+}
+
 const PROJECT_TAB_LABELS: Record<ProjectTabId, string> = {
   board: "Infra Board",
-  analytics: "Analytics",
+  overview: "Overview",
+  api: "API",
+  frontend: "Frontend",
+  database: "Database",
+  cache: "Cache",
+  jobs: "Jobs",
   deployments: "Deployments",
   incidents: "Logs & Incidents",
   spend: "Spend",
@@ -144,8 +173,13 @@ const PROJECT_TAB_LABELS: Record<ProjectTabId, string> = {
 
 function parseProjectTab(searchStr: string): ProjectTabId {
   const raw = new URLSearchParams(searchStr).get("tab");
+  if (raw === "analytics" || raw === "overview") return "overview";
   if (
-    raw === "analytics" ||
+    raw === "api" ||
+    raw === "frontend" ||
+    raw === "database" ||
+    raw === "cache" ||
+    raw === "jobs" ||
     raw === "deployments" ||
     raw === "incidents" ||
     raw === "spend" ||
@@ -932,7 +966,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                 <div className="flex flex-col items-center gap-0.5">
                   {PROJECT_NAV_ITEMS.map((item) => {
-                    const active = activeProjectTab === item.id;
+                    const active =
+                      item.id === "overview"
+                        ? isOverviewSubTab(activeProjectTab)
+                        : activeProjectTab === item.id;
                     const openIncidents = activeProject?.counts?.openIncidents ?? 0;
                     const showIncidentDot = item.id === "incidents" && openIncidents > 0;
                     return (
@@ -1131,7 +1168,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                 <div className="flex flex-col gap-0.5">
                   {PROJECT_NAV_ITEMS.map((item) => {
-                    const active = activeProjectTab === item.id;
+                    const active =
+                      item.id === "overview"
+                        ? isOverviewSubTab(activeProjectTab)
+                        : activeProjectTab === item.id;
                     const depCount = activeProject?.counts?.deployments ?? 0;
                     const openIncidents = activeProject?.counts?.openIncidents ?? 0;
 
@@ -1838,7 +1878,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 ) : null}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2.5">
+              <div className="flex shrink-0 items-center gap-2">
                 <span
                   className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex"
                   title={`Event stream: ${liveStatus}`}
@@ -1859,13 +1899,45 @@ export function AppShell({ children }: { children: ReactNode }) {
                       : "Connecting"}
                 </span>
 
+                <div
+                  role="group"
+                  aria-label="Theme toggle"
+                  className="hidden items-center rounded-full border border-sf-line bg-sf-control p-0.5 sm:inline-flex"
+                >
+                  <button
+                    type="button"
+                    aria-label="Light theme"
+                    aria-pressed={themeMode === "light"}
+                    onClick={() => setThemeMode("light")}
+                    className={`flex size-6 cursor-pointer items-center justify-center rounded-full transition-colors ${
+                      themeMode === "light"
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Sun size={13} aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dark theme"
+                    aria-pressed={themeMode !== "light"}
+                    onClick={() => setThemeMode("dark")}
+                    className={`flex size-6 cursor-pointer items-center justify-center rounded-full transition-colors ${
+                      themeMode !== "light"
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Moon size={13} aria-hidden />
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setCmdOpen(true)}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-sf-line bg-sf-chip px-2.5 text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-sf-line bg-sf-control px-2.5 text-xs text-muted-foreground transition-colors hover:border-sf-line-strong hover:text-foreground"
                 >
                   <Search size={13} aria-hidden />
-                  <span className="hidden sm:inline">Jump</span>
                   <kbd className="font-mono text-xs text-muted-foreground/80">⌘K</kbd>
                 </button>
               </div>
@@ -1875,7 +1947,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className={
                 isFullBleedBoard
                   ? "relative min-h-0 flex-1 overflow-hidden"
-                  : "min-h-0 flex-1 overflow-y-auto overscroll-contain"
+                  : "min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
               }
             >
               {isFullBleedBoard ? (
@@ -1883,7 +1955,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   {children}
                 </div>
               ) : (
-                <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col px-4 py-6 sm:px-7 lg:px-10 lg:py-8">
+                <div className="mx-auto flex min-h-full w-full max-w-360 flex-col px-4 py-4 sm:px-5 lg:px-6 lg:py-5">
                   {children}
                 </div>
               )}

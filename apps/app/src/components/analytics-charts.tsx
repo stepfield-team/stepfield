@@ -1,7 +1,7 @@
 import type { AnalyticsSummary } from "@stepfield/contracts";
 import { Button, Card } from "@stepfield/ui";
 import { ArrowRight, Plug } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   Area,
   AreaChart,
@@ -95,6 +95,7 @@ export function DeploymentsAnalyticsCard({
   title?: string;
   subtitle?: string;
 }) {
+  const uid = useId().replace(/:/g, "");
   const data = summary.series.deployments;
   const hasAny = summary.kpis.totalDeployments > 0;
 
@@ -123,7 +124,19 @@ export function DeploymentsAnalyticsCard({
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={data} barCategoryGap="24%">
-              <CartesianGrid stroke="var(--sf-line)" vertical={false} />
+              <defs>
+                <pattern
+                  id={`dep-ok-${uid}`}
+                  width="6"
+                  height="6"
+                  patternUnits="userSpaceOnUse"
+                  patternTransform="rotate(45)"
+                >
+                  <rect width="6" height="6" fill="var(--status-ok)" fillOpacity="0.86" />
+                  <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,0.18)" strokeWidth="2" />
+                </pattern>
+              </defs>
+              <CartesianGrid stroke="var(--sf-line)" strokeDasharray="3 3" vertical={false} />
               <XAxis
                 dataKey="label"
                 stroke="var(--muted-foreground)"
@@ -144,7 +157,7 @@ export function DeploymentsAnalyticsCard({
                 dataKey="ready"
                 name="Ready"
                 stackId="dep"
-                fill="var(--status-ok)"
+                fill={`url(#dep-ok-${uid})`}
                 radius={[4, 4, 0, 0]}
               />
               <Bar

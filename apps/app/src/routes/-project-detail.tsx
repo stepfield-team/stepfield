@@ -55,13 +55,43 @@ import { api, ApiClientError } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 
-type ProjectTab = "board" | "analytics" | "deployments" | "incidents" | "spend" | "settings";
+export type ProjectAnalyticsView =
+  | "overview"
+  | "api"
+  | "frontend"
+  | "database"
+  | "cache"
+  | "jobs";
+
+type ProjectTab =
+  | "board"
+  | ProjectAnalyticsView
+  | "deployments"
+  | "incidents"
+  | "spend"
+  | "settings";
+
+function isAnalyticsView(tab: ProjectTab): tab is ProjectAnalyticsView {
+  return (
+    tab === "overview" ||
+    tab === "api" ||
+    tab === "frontend" ||
+    tab === "database" ||
+    tab === "cache" ||
+    tab === "jobs"
+  );
+}
 
 function parseInitialTab(searchStr: string): ProjectTab {
   const raw = new URLSearchParams(searchStr).get("tab");
+  if (raw === "analytics" || raw === "overview") return "overview";
   if (
     raw === "board" ||
-    raw === "analytics" ||
+    raw === "api" ||
+    raw === "frontend" ||
+    raw === "database" ||
+    raw === "cache" ||
+    raw === "jobs" ||
     raw === "deployments" ||
     raw === "incidents" ||
     raw === "spend" ||
@@ -132,7 +162,7 @@ export function ProjectDetailPage({
   const incidentsQuery = useQuery({
     queryKey: ["incidents", orgId, resolvedProjectId],
     queryFn: () => api.listIncidents(orgId, resolvedProjectId!),
-    enabled: Boolean(orgId && resolvedProjectId && (tab === "incidents" || tab === "analytics")),
+    enabled: Boolean(orgId && resolvedProjectId && (tab === "incidents" || isAnalyticsView(tab))),
   });
 
   const logsQuery = useQuery({
@@ -362,14 +392,21 @@ export function ProjectDetailPage({
 
   return (
     <div className="space-y-5">
-      {/* Tab 2: Project-Wise Analytics */}
-      {tab === "analytics" && orgId ? (
+      {/* Project Overview & Inline Detected-Stack Tabs */}
+      {isAnalyticsView(tab) && orgId ? (
         <ProjectAnalyticsPanel
+          view={tab}
+          onChangeView={(nextView) => {
+            const base = buildWorkspacePath(orgSlug, `projects/${projectSlug}`);
+            void navigate({ href: `${base}?tab=${nextView}`, replace: true });
+          }}
           orgId={orgId}
           orgSlug={orgSlug}
+          projectSlug={projectSlug}
           projectId={project.id}
           projectName={project.name}
           services={projectSvcs}
+          deployments={projectDeps}
           onOpenAddService={() => openBoardTab(true)}
         />
       ) : null}

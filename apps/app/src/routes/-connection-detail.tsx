@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  SegmentedTabs,
   toast,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -71,39 +72,18 @@ function ConnectionsTabStrip({
   const baseHref = buildWorkspacePath(orgSlug, "connections");
 
   return (
-    <div
-      role="tablist"
-      aria-label="Connection type"
-      className="inline-flex items-center rounded-xl border border-sf-line bg-sf-inset p-0.5"
-    >
-      {(
-        [
-          { id: "providers" as const, label: "Providers", href: baseHref },
-          { id: "mcp" as const, label: "MCP connectors", href: `${baseHref}?tab=mcp` },
-        ] as const
-      ).map((t) => {
-        const isSelected = active === t.id;
-        return (
-          <a
-            key={t.id}
-            role="tab"
-            aria-selected={isSelected}
-            href={t.href}
-            onClick={(e) => {
-              e.preventDefault();
-              void navigate({ href: t.href });
-            }}
-            className={`inline-flex h-8 items-center rounded-[10px] px-3 text-xs font-medium transition-colors ${
-              isSelected
-                ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.label}
-          </a>
-        );
-      })}
-    </div>
+    <SegmentedTabs
+      ariaLabel="Connection type"
+      size="sm"
+      value={active}
+      onValueChange={(next) => {
+        void navigate({ href: next === "mcp" ? `${baseHref}?tab=mcp` : baseHref });
+      }}
+      items={[
+        { id: "providers", label: "Providers" },
+        { id: "mcp", label: "MCP connectors" },
+      ]}
+    />
   );
 }
 

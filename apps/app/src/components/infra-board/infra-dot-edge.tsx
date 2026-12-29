@@ -261,43 +261,52 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
       ) : null}
 
       <EdgeLabelRenderer>
-        {/* Whole mini connector dots right on each card border endpoint (painted above cards, never half-clipped) */}
+        {/* Whole mini connector dots right on each card border endpoint (painted above cards, never half-clipped).
+            Keep translate positioning on an unscaled outer wrapper so Tailwind v4's `scale` property never multiplies (X, Y). */}
         <span
           aria-hidden="true"
           style={{
-            transform: `translate(-50%, -50%) translate(${endpoints.sourceX}px, ${endpoints.sourceY}px)`,
+            transform: `translate(${endpoints.sourceX}px, ${endpoints.sourceY}px) translate(-50%, -50%)`,
             opacity: isDimmed ? 0.35 : 1,
           }}
-          className={`nodrag nopan pointer-events-none absolute size-1.75 rounded-full border transition-[background-color,border-color,transform,opacity] duration-150 ${
-            isHighlighted || connectedToSelected
-              ? isAccent
-                ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
-                : "scale-110 border-sf-panel bg-foreground/85"
-              : "border-sf-panel bg-foreground/45"
-          }`}
-        />
+          className="nodrag nopan pointer-events-none absolute top-0 left-0 flex items-center justify-center transition-opacity duration-150"
+        >
+          <span
+            className={`block size-1.75 rounded-full border transition-[background-color,border-color,scale] duration-150 ${
+              isHighlighted || connectedToSelected
+                ? isAccent
+                  ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
+                  : "scale-110 border-sf-panel bg-foreground/85"
+                : "border-sf-panel bg-foreground/45"
+            }`}
+          />
+        </span>
         <span
           aria-hidden="true"
           style={{
-            transform: `translate(-50%, -50%) translate(${endpoints.targetX}px, ${endpoints.targetY}px)`,
+            transform: `translate(${endpoints.targetX}px, ${endpoints.targetY}px) translate(-50%, -50%)`,
             opacity: isDimmed ? 0.35 : 1,
           }}
-          className={`nodrag nopan pointer-events-none absolute size-1.75 rounded-full border transition-[background-color,border-color,transform,opacity] duration-150 ${
-            isHighlighted || connectedToSelected
-              ? isAccent
-                ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
-                : "scale-110 border-sf-panel bg-foreground/85"
-              : "border-sf-panel bg-foreground/45"
-          }`}
-        />
+          className="nodrag nopan pointer-events-none absolute top-0 left-0 flex items-center justify-center transition-opacity duration-150"
+        >
+          <span
+            className={`block size-1.75 rounded-full border transition-[background-color,border-color,scale] duration-150 ${
+              isHighlighted || connectedToSelected
+                ? isAccent
+                  ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
+                  : "scale-110 border-sf-panel bg-foreground/85"
+                : "border-sf-panel bg-foreground/45"
+            }`}
+          />
+        </span>
 
         {showLabel ? (
           <div
             title={data?.label}
             style={{
-              transform: `translate(-50%, -50%) translate(${routed.labelX}px, ${routed.labelY}px)`,
+              transform: `translate(${routed.labelX}px, ${routed.labelY}px) translate(-50%, -50%)`,
             }}
-            className={`nodrag nopan pointer-events-none absolute max-w-36 truncate rounded-full border px-2 py-0.5 font-mono text-xs shadow-xs transition-colors duration-150 ${
+            className={`nodrag nopan pointer-events-none absolute top-0 left-0 max-w-36 truncate rounded-full border px-2 py-0.5 font-mono text-xs shadow-xs transition-colors duration-150 ${
               isHighlighted || connectedToSelected
                 ? "border-sf-line-strong bg-sf-elevated text-foreground"
                 : "border-sf-line-strong bg-sf-panel text-muted-foreground"

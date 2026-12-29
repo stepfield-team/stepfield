@@ -25,6 +25,8 @@ export const buttonVariants = cva(
         md: "h-9 rounded-lg px-3.5 text-[13px]/none",
         lg: "h-10 rounded-lg px-4 text-sm/none",
         icon: "size-8 rounded-lg p-0",
+        "icon-xs": "size-7 rounded-md p-0",
+        "icon-sm": "size-8 rounded-lg p-0",
       },
       pill: {
         true: "rounded-full",
@@ -59,6 +61,30 @@ export function Button({
     <Comp
       type={asChild ? undefined : type}
       className={cn(buttonVariants({ variant, size, pill }), className)}
+      {...props}
+    />
+  );
+}
+
+/**
+ * Joined toolbar button group — pairs compact icon-only controls cleanly alongside
+ * primary labeled actions with unified hairline borders.
+ */
+export function ButtonGroup({
+  className,
+  pill = false,
+  ...props
+}: ComponentProps<"div"> & { pill?: boolean }) {
+  return (
+    <div
+      role="group"
+      className={cn(
+        "inline-flex items-center [&>*:not(:first-child)]:-ml-px [&>*:not(:first-child):not(:last-child)]:rounded-none",
+        pill
+          ? "[&>*:first-child]:rounded-r-none [&>*:first-child]:rounded-l-full [&>*:last-child]:rounded-l-none [&>*:last-child]:rounded-r-full"
+          : "[&>*:first-child]:rounded-r-none [&>*:last-child]:rounded-l-none",
+        className,
+      )}
       {...props}
     />
   );

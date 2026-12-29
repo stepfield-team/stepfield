@@ -1,5 +1,5 @@
 import { PLAN_ENTITLEMENTS, PLAN_TIERS, type PlanTier } from "@stepfield/contracts/billing";
-import { Badge, Button } from "@stepfield/ui";
+import { Badge, Button, SegmentedTabs } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -206,36 +206,16 @@ export function BillingPanel({
   return (
     <div className="space-y-5">
       {/* Sub-tabs: Overview | Plan */}
-      <div
-        role="tablist"
-        aria-label="Billing sections"
-        className="inline-flex items-center rounded-xl border border-sf-line bg-sf-inset p-0.5"
-      >
-        {(
-          [
-            { id: "overview" as const, label: "Overview" },
-            { id: "plan" as const, label: "Plan" },
-          ] as const
-        ).map((t) => {
-          const active = subTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onSubTabChange(t.id)}
-              className={`h-8 cursor-pointer rounded-[10px] px-3 text-xs font-medium transition-colors ${
-                active
-                  ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+      <SegmentedTabs
+        ariaLabel="Billing sections"
+        size="sm"
+        value={subTab}
+        onValueChange={onSubTabChange}
+        items={[
+          { id: "overview", label: "Overview" },
+          { id: "plan", label: "Plan" },
+        ]}
+      />
 
       {subTab === "overview" ? (
         <div className="space-y-4">

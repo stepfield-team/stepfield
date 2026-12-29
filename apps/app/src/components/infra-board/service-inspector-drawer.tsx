@@ -8,16 +8,20 @@ import type {
 import {
   Badge,
   Button,
+  SegmentedTabs,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@stepfield/ui";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Cpu,
   ExternalLink,
+  HardDrive,
+  Network,
   Plus,
   RefreshCw,
   Trash2,
@@ -25,6 +29,13 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  MiniGlowSparkline,
+  QuotaRunwayBar,
+  formatBps,
+  formatBytes,
+  formatMs,
+} from "~/components/charts/telemetry-charts";
 import {
   FrameworkMark,
   ServiceKindBadge,
@@ -36,7 +47,7 @@ import { StatusPill, formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
 import { CONSOLE_CONFIG } from "~/lib/config";
 
-export type DrawerTab = "deployments" | "logs" | "details";
+export type DrawerTab = "metrics" | "deployments" | "logs" | "details";
 
 const PROVIDER_LABELS: Partial<Record<ProviderId, string>> = {
   github: "GitHub",
@@ -99,7 +110,14 @@ export function ServiceInspectorDrawer({
   const stickToBottomRef = useRef(true);
 
   const providerLabel = PROVIDER_LABELS[node.provider] ?? node.provider;
-  const [tab, setTab] = useState<DrawerTab>("deployments");
+  const [tab, setTab] = useState<DrawerTab>("metrics");
+
+  const serviceMetricsQuery = useQuery({
+    queryKey: ["service-metrics", orgId, node.id, "24h"],
+    queryFn: () => api.getServiceMetrics(node.id, "24h", orgId),
+    enabled: Boolean(isOpen && orgId && node.id && tab === "metrics"),
+    staleTime: 30_000,
+  });
 
   const [streamedLogs, setStreamedLogs] = useState<LogEntry[]>([]);
   const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "error">(
@@ -396,38 +414,181 @@ export function ServiceInspectorDrawer({
       ) : null}
 
       {/* Tabs */}
-      <div
-        role="tablist"
-        aria-label="Service inspector sections"
-        className="grid grid-cols-3 border-b border-sf-line px-2 pt-1"
-      >
-        {(
-          [
-            { id: "deployments" as const, label: "Deploys" },
-            { id: "logs" as const, label: "Logs" },
-            { id: "details" as const, label: "Details" },
-          ] as const
-        ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            onClick={() => setTab(t.id)}
-            className={`cursor-pointer border-b-2 py-2 text-xs font-medium transition-colors ${
-              tab === t.id
-                ? "border-accent text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+      <div className="border-b border-sf-line px-4 py-2.5">
+        <SegmentedTabs
+          ariaLabel="Service inspector sections"
+          size="xs"
+          value={tab}
+          onValueChange={setTab}
+          className="w-full justify-between"
+          items={[
+            { id: "metrics", label: "Metrics" },
+            { id: "deployments", label: "Deploys" },
+            { id: "logs", label: "Logs" },
+            { id: "details", label: "Details" },
+          ]}
+        />
       </div>
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {tab === "deployments" ? (
+        {tab === "metrics" ? (
+          <div className="space-y-3.5">
+            {serviceMetricsQuery.isLoading ? (
+              <div className="space-y-2.5">
+                <div className="sf-skeleton-soft h-20 rounded-xl border border-sf-line bg-sf-inset/40" />
+                <div className="sf-skeleton-soft h-24 rounded-xl border border-sf-line bg-sf-inset/40" />
+              </div>
+            ) : serviceMetricsQuery.data ? (
+              (() => {
+                const detail = serviceMetricsQuery.data;
+                const latest = detail.latest;
+                const connPct =
+                  latest.activeConnections !== null &&
+                  latest.maxConnections &&
+                  latest.maxConnections > 0
+                    ? Math.round((latest.activeConnections / latest.maxConnections) * 100)
+                    : null;
+
+                return (
+                  <>
+                    {detail.spikes.length > 0 ? (
+                      <div className="space-y-2">
+                        {detail.spikes.map((sp) => (
+                          <div
+                            key={sp.id}
+                            className="rounded-xl border border-status-alert/35 bg-status-alert/8 p-3 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-status-alert">{sp.title}</span>
+                              <span className="font-mono font-medium text-status-alert">
+                                {sp.metricBadge}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs/relaxed text-muted-foreground">
+                              {sp.summary}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="inline-flex items-center gap-1 text-muted-foreground">
+                            <Cpu className="size-3" aria-hidden />
+                            CPU
+                          </span>
+                          <span className="font-mono font-medium tabular-nums text-foreground">
+                            {latest.cpuPct !== null ? `${latest.cpuPct}%` : "—"}
+                          </span>
+                        </div>
+                        <div className="mt-2">
+                          <MiniGlowSparkline
+                            values={latest.cpuSparkline}
+                            color="var(--accent)"
+                            label="Service CPU trend"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="inline-flex items-center gap-1 text-muted-foreground">
+                            <HardDrive className="size-3" aria-hidden />
+                            RAM
+                          </span>
+                          <span className="font-mono font-medium tabular-nums text-foreground">
+                            {latest.memoryPct !== null
+                              ? `${latest.memoryPct}%`
+                              : latest.memoryBytes !== null
+                                ? formatBytes(latest.memoryBytes)
+                                : "—"}
+                          </span>
+                        </div>
+                        <div className="mt-2">
+                          <MiniGlowSparkline
+                            values={latest.memorySparkline}
+                            color="var(--status-ok)"
+                            label="Service memory trend"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5 rounded-xl border border-sf-line bg-sf-inset/50 p-3">
+                      {latest.memoryBytes !== null ? (
+                        <QuotaRunwayBar
+                          label="Memory"
+                          usedLabel={formatBytes(latest.memoryBytes)}
+                          limitLabel={
+                            latest.memoryLimitBytes ? formatBytes(latest.memoryLimitBytes) : null
+                          }
+                          pct={latest.memoryPct}
+                        />
+                      ) : null}
+                      {latest.diskPct !== null ? (
+                        <QuotaRunwayBar
+                          label="Disk"
+                          usedLabel={`${latest.diskPct}%`}
+                          limitLabel="100%"
+                          pct={latest.diskPct}
+                        />
+                      ) : null}
+                      {latest.activeConnections !== null ? (
+                        <QuotaRunwayBar
+                          label="Connections"
+                          usedLabel={String(latest.activeConnections)}
+                          limitLabel={latest.maxConnections ? String(latest.maxConnections) : null}
+                          pct={connPct}
+                        />
+                      ) : null}
+                      <div className="flex items-center justify-between pt-1 font-mono text-xs tabular-nums text-muted-foreground">
+                        <span className="inline-flex items-center gap-1">
+                          <Network className="size-3" aria-hidden />
+                          TX {formatBps(latest.networkTxBps)}
+                        </span>
+                        <span>
+                          {detail.telemetryEngine.metricRetentionDays}d ·{" "}
+                          {detail.telemetryEngine.pollIntervalMinutes}m
+                        </span>
+                      </div>
+                    </div>
+
+                    {detail.endpoints.length > 0 ? (
+                      <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-3">
+                        <p className="text-xs font-medium text-foreground">
+                          Top routes (last 24h)
+                        </p>
+                        <ul className="mt-2 divide-y divide-sf-line text-xs">
+                          {detail.endpoints.slice(0, 5).map((ep) => (
+                            <li
+                              key={`${ep.method}:${ep.routePattern}`}
+                              className="flex items-center justify-between gap-2 py-1.5"
+                            >
+                              <span className="truncate font-mono text-foreground">
+                                {ep.method} {ep.routePattern}
+                              </span>
+                              <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+                                {formatMs(ep.p95Ms)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                  </>
+                );
+              })()
+            ) : (
+              <p className="rounded-xl border border-dashed border-sf-line p-4 text-center text-xs text-muted-foreground">
+                No VictoriaMetrics samples stored for this service yet. Sync analytics to collect
+                CPU, memory, disk, and route telemetry.
+              </p>
+            )}
+          </div>
+        ) : tab === "deployments" ? (
           <div className="space-y-3">
             {isFailedState && latestFailureLog ? (
               <div className="rounded-xl border border-status-alert/35 bg-accent-soft p-3 text-xs/relaxed text-accent-ink">

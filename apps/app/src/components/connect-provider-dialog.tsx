@@ -107,6 +107,7 @@ export function ConnectProviderDialog({
 
   const [step, setStep] = useState<ModalStep>(hasEntryView ? "entry" : "token");
   const [guideOpen, setGuideOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [dataInfoOpen, setDataInfoOpen] = useState(false);
 
   // Popup handshake state
@@ -124,6 +125,8 @@ export function ConnectProviderDialog({
   const [projectRef, setProjectRef] = useState("");
   const [orgSlugField, setOrgSlugField] = useState("");
   const [regionUrl, setRegionUrl] = useState("");
+  const [cfAccessClientId, setCfAccessClientId] = useState("");
+  const [cfAccessClientSecret, setCfAccessClientSecret] = useState("");
   const [teamId, setTeamId] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -420,6 +423,12 @@ export function ConnectProviderDialog({
             ...(projectRef.trim() ? { projectRef: projectRef.trim() } : {}),
             ...(orgSlugField.trim() ? { orgSlug: orgSlugField.trim() } : {}),
             ...(regionUrl.trim() ? { regionUrl: regionUrl.trim() } : {}),
+            ...(cfAccessClientId.trim() && cfAccessClientSecret.trim()
+              ? {
+                  cfAccessClientId: cfAccessClientId.trim(),
+                  cfAccessClientSecret: cfAccessClientSecret.trim(),
+                }
+              : {}),
           },
         },
         orgId,
@@ -433,6 +442,9 @@ export function ConnectProviderDialog({
       setProjectRef("");
       setOrgSlugField("");
       setRegionUrl("");
+      setCfAccessClientId("");
+      setCfAccessClientSecret("");
+      setAdvancedOpen(false);
       setDisplayName("");
       setError(null);
       invalidateWorkspaceData();
@@ -1026,6 +1038,83 @@ export function ConnectProviderDialog({
                           }
                           className="font-mono text-xs"
                         />
+                      </div>
+                    ) : null}
+
+                    {manifest.id === "coolify" ? (
+                      <div className="rounded-lg border border-sf-line bg-sf-inset/60">
+                        <button
+                          type="button"
+                          aria-expanded={advancedOpen}
+                          aria-controls="cp-coolify-advanced"
+                          onClick={() => setAdvancedOpen((v) => !v)}
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-sf-hover/60 rounded-lg"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <span>Advanced</span>
+                            {cfAccessClientId.trim() || cfAccessClientSecret.trim() ? (
+                              <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent-ink">
+                                Configured
+                              </span>
+                            ) : (
+                              <span className="font-normal text-muted-foreground">
+                                Cloudflare Access
+                              </span>
+                            )}
+                          </span>
+                          <ChevronDown
+                            className={`size-3.5 text-muted-foreground transition-transform duration-150 ${
+                              advancedOpen ? "rotate-180" : ""
+                            }`}
+                            aria-hidden
+                          />
+                        </button>
+
+                        {advancedOpen ? (
+                          <div
+                            id="cp-coolify-advanced"
+                            className="space-y-2.5 border-t border-sf-line px-3 pt-2.5 pb-3"
+                          >
+                            <p className="text-xs/relaxed text-muted-foreground">
+                              Add a Cloudflare Access Service Token if your Coolify instance sits
+                              behind Cloudflare Zero Trust Access.
+                            </p>
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                              <div>
+                                <Label htmlFor="cp-cf-client-id" className="mb-1">
+                                  CF-Access-Client-Id
+                                </Label>
+                                <Input
+                                  id="cp-cf-client-id"
+                                  type="text"
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  size="sm"
+                                  value={cfAccessClientId}
+                                  onChange={(e) => setCfAccessClientId(e.target.value)}
+                                  placeholder="xxxx.access"
+                                  className="font-mono text-xs"
+                                />
+                              </div>
+                              <div>
+                                <Label htmlFor="cp-cf-client-secret" className="mb-1">
+                                  CF-Access-Client-Secret
+                                </Label>
+                                <Input
+                                  id="cp-cf-client-secret"
+                                  type="text"
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  size="sm"
+                                  value={cfAccessClientSecret}
+                                  onChange={(e) => setCfAccessClientSecret(e.target.value)}
+                                  placeholder="Service token secret"
+                                  className="sf-secret-input font-mono text-xs"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
 

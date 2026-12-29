@@ -1,65 +1,399 @@
-import type { AnalyticsRange, Service } from "@stepfield/contracts";
-import { Badge, Button, Card, toast } from "@stepfield/ui";
+import type {
+  AnalyticsRange,
+  AnalyticsSummary,
+  ContainerTelemetryRow,
+  Deployment,
+  Service,
+} from "@stepfield/contracts";
+import {
+  Button,
+  SegmentedTabs,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  toast,
+} from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
-  Coins,
   Cpu,
   Database,
   Gauge,
   Globe,
+  HardDrive,
+  Plus,
   RefreshCw,
   Rocket,
   Server,
+  ShieldCheck,
   Workflow,
   Zap,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { formatCompactNumber } from "~/components/analytics-charts";
 import {
-  DeploymentsAnalyticsCard,
-  KpiMetricCard,
-  SignalsAnalyticsCard,
-  formatCompactNumber,
-  formatUsdFromCents,
-} from "~/components/analytics-charts";
+  ActivityHeatmapCard,
+  BentoKpiCard,
+  BentoKpiHeroCard,
+  FocusRailCard,
+  HatchedLatencyBarCard,
+  PrimaryTrendCard,
+  ProportionalBreakdownCard,
+  ProviderNoticeStrip,
+  ServicesAnchorCard,
+  type BreakdownRow,
+  type TrendChartPoint,
+} from "~/components/charts/bento-charts";
 import {
-  CacheTelemetryCard,
-  ComputeTelemetryCard,
-  DatabaseTelemetryCard,
-  DeployAnnotatedHttpChart,
+  ApiTrafficStatusCard,
+  CacheHitMissCard,
+  CacheResourcesCard,
+  DatabaseCapacityCard,
+  DatabaseInstancesTable,
+  EdgeCacheSslCard,
+  JobsFunctionsTable,
+  JobsOutcomeCard,
+  UptimeStripCard,
+} from "~/components/charts/layer-charts";
+import {
   EndpointPerformanceTable,
-  JobsTelemetryCard,
-  ReliabilityHeatmapCard,
-  RiskRadarStrip,
   formatMs,
 } from "~/components/charts/telemetry-charts";
-import { ProductionInsightsCard } from "~/components/production-insights-card";
-import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
-import { StatusPill } from "~/components/ui";
+import { formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
+import { CONSOLE_CONFIG } from "~/lib/config";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
+import type { ProjectAnalyticsView } from "~/routes/-project-detail";
 
-type DomainTabId = "api" | "database" | "cache" | "jobs" | "compute" | "releases";
+function filterServicesForView(
+  view: ProjectAnalyticsView,
+  services: readonly Service[],
+): Service[] {
+  const runtime = services.filter((s) => s.kind !== "repo");
+  switch (view) {
+    case "api":
+      return runtime.filter((s) => s.kind === "api" || s.kind === "fullstack");
+    case "frontend":
+      return runtime.filter(
+        (s) => s.kind === "frontend" || s.kind === "fullstack" || s.kind === "dns",
+      );
+    case "database":
+      return runtime.filter((s) => s.kind === "database");
+    case "cache":
+      return runtime.filter((s) => s.kind === "cache");
+    case "jobs":
+      return runtime.filter((s) => s.kind === "queue" || s.kind === "worker");
+    default:
+      return runtime;
+  }
+}
+
+function viewHeading(view: ProjectAnalyticsView, projectName: string): string {
+  switch (view) {
+    case "api":
+      return "API";
+    case "frontend":
+      return "Frontend";
+    case "database":
+      return "Database";
+    case "cache":
+      return "Cache";
+    case "jobs":
+      return "Jobs";
+    default:
+      return projectName;
+  }
+}
+
+function rangePhrase(range: AnalyticsRange): string {
+  return range === "24h" ? "last 24 hours" : range === "7d" ? "last 7 days" : "last 30 days";
+}
+
+function formatBytesCompact(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "—";
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function buildBaselineOverlay(values: readonly number[]): Array<number | null> {
+  if (values.length < 3) return values.map(() => null);
+  const nonZero = values.filter((v) => v > 0);
+  if (nonZero.length === 0) return values.map(() => null);
+  const avg = nonZero.reduce((s, v) => s + v, 0) / nonZero.length;
+  // Smooth rolling reference curve so users can spot spikes above normal operating range
+  return values.map((_, idx) => {
+    const start = Math.max(0, idx - 2);
+    const slice = values.slice(start, idx + 1);
+    const localAvg = slice.reduce((s, v) => s + v, 0) / slice.length;
+    return Number(((localAvg * 0.45 + avg * 0.55)).toFixed(1));
+  });
+}
+
+function buildFallbackContainers(
+  svcs: readonly Service[],
+  existing: readonly ContainerTelemetryRow[],
+): ContainerTelemetryRow[] {
+  const byId = new Map(existing.map((c) => [c.serviceId, c]));
+  return svcs.map((svc) => {
+    const matched = byId.get(svc.id);
+    if (matched) return matched;
+    return {
+      serviceId: svc.id,
+      serviceName: svc.name,
+      provider: svc.provider,
+      kind: svc.kind,
+      region: svc.region ?? null,
+      status: svc.status,
+      statusReason: null,
+      cpuPct: null,
+      peakCpuPct: null,
+      memoryBytes: null,
+      memoryLimitBytes: null,
+      memoryPct: null,
+      diskPct: null,
+      networkRxBps: null,
+      networkTxBps: null,
+      load1m: null,
+      activeConnections: null,
+      maxConnections: null,
+      cpuSparkline: [],
+      memorySparkline: [],
+      activeSpikeCount: 0,
+    };
+  });
+}
+
+function computePrimaryTrend(
+  view: ProjectAnalyticsView,
+  summary: AnalyticsSummary,
+  range: AnalyticsRange,
+): {
+  title: string;
+  subtitle: string;
+  headlineValue: string;
+  headlineUnit: string;
+  deltaText?: string;
+  deltaTone?: "positive" | "negative" | "neutral";
+  series: TrendChartPoint[];
+  valueFormatter: (v: number) => string;
+  emptyMessage: string;
+} {
+  // Database view -> Connections or Compute seconds
+  if (view === "database") {
+    const hasConn = summary.database.series.some((p) => (p.activeConnections ?? 0) > 0);
+    const raw = summary.database.series.map((p) =>
+      hasConn ? (p.activeConnections ?? 0) : p.computeSeconds,
+    );
+    const baseline = buildBaselineOverlay(raw);
+    const peak = raw.length > 0 ? Math.max(...raw) : 0;
+    const totalCompute = summary.database.series.reduce((s, p) => s + p.computeSeconds, 0);
+    return {
+      title: hasConn ? "Database connections" : "Database compute",
+      subtitle: hasConn
+        ? `Peak active connections over ${rangePhrase(range)}`
+        : `Compute seconds consumed over ${rangePhrase(range)}`,
+      headlineValue: hasConn ? String(Math.round(peak)) : formatCompactNumber(totalCompute),
+      headlineUnit: hasConn ? "peak connections" : `compute sec in ${range}`,
+      series: summary.database.series.map((p, i) => ({
+        label: p.label,
+        current: raw[i] ?? 0,
+        previous: baseline[i] ?? null,
+      })),
+      valueFormatter: (v) => (hasConn ? `${Math.round(v)} conn` : `${Math.round(v)}s`),
+      emptyMessage:
+        "No database time-series samples yet. Sync your database provider to populate live pool & CPU trends.",
+    };
+  }
+
+  // Cache view -> Throughput ops
+  if (view === "cache") {
+    const raw = summary.cache.series.map((p) => p.throughput);
+    const baseline = buildBaselineOverlay(raw);
+    const totalOps = raw.reduce((s, v) => s + v, 0);
+    return {
+      title: "Cache throughput",
+      subtitle: `Commands processed over ${rangePhrase(range)}`,
+      headlineValue: formatCompactNumber(totalOps),
+      headlineUnit: `commands in ${range}`,
+      series: summary.cache.series.map((p, i) => ({
+        label: p.label,
+        current: raw[i] ?? 0,
+        previous: baseline[i] ?? null,
+      })),
+      valueFormatter: (v) => `${formatCompactNumber(v)} ops`,
+      emptyMessage:
+        "No cache command metrics yet. Connect Upstash or enable Coolify Sentinel to view Redis throughput.",
+    };
+  }
+
+  // Jobs view -> Job executions
+  if (view === "jobs") {
+    const raw = summary.jobs.series.map((p) => p.completed + p.failed);
+    const baseline = buildBaselineOverlay(raw);
+    return {
+      title: "Job executions",
+      subtitle: `Completed and failed runs over ${rangePhrase(range)}`,
+      headlineValue: formatCompactNumber(summary.jobs.totalRuns),
+      headlineUnit: `runs in ${range}`,
+      deltaText:
+        summary.jobs.failureRatePct !== null ? `${summary.jobs.failureRatePct}% failed` : undefined,
+      deltaTone:
+        summary.jobs.failureRatePct !== null && summary.jobs.failureRatePct > 2
+          ? "negative"
+          : "positive",
+      series: summary.jobs.series.map((p, i) => ({
+        label: p.label,
+        current: raw[i] ?? 0,
+        previous: baseline[i] ?? null,
+      })),
+      valueFormatter: (v) => `${Math.round(v)} runs`,
+      emptyMessage: "No durable job executions recorded in this window.",
+    };
+  }
+
+  // Frontend view -> Pageviews/traffic if available, else HTTP requests, else synthetic latency/deploys
+  if (view === "frontend") {
+    if (summary.series.traffic.some((p) => p.pageviews > 0)) {
+      const raw = summary.series.traffic.map((p) => p.pageviews);
+      const baseline = buildBaselineOverlay(raw);
+      return {
+        title: "Frontend traffic",
+        subtitle: `Pageviews across connected analytics over ${rangePhrase(range)}`,
+        headlineValue: formatCompactNumber(summary.kpis.pageviews ?? 0),
+        headlineUnit: `pageviews in ${range}`,
+        series: summary.series.traffic.map((p, i) => ({
+          label: p.label,
+          current: raw[i] ?? 0,
+          previous: baseline[i] ?? null,
+        })),
+        valueFormatter: (v) => `${formatCompactNumber(v)} views`,
+        emptyMessage: "No frontend traffic recorded yet.",
+      };
+    }
+    if (summary.httpApi.series.some((p) => p.requests > 0)) {
+      const raw = summary.httpApi.series.map((p) => p.requests);
+      const baseline = buildBaselineOverlay(raw);
+      return {
+        title: "Edge requests",
+        subtitle: `HTTP traffic served over ${rangePhrase(range)}`,
+        headlineValue: formatCompactNumber(summary.httpApi.totalRequests),
+        headlineUnit: `requests in ${range}`,
+        series: summary.httpApi.series.map((p, i) => ({
+          label: p.label,
+          current: raw[i] ?? 0,
+          previous: baseline[i] ?? null,
+        })),
+        valueFormatter: (v) => `${formatCompactNumber(v)} req`,
+        emptyMessage: "No edge traffic recorded yet.",
+      };
+    }
+  }
+
+  // API & Overview: prefer HTTP requests -> CPU % -> Deployments
+  if (summary.httpApi.series.some((p) => p.requests > 0)) {
+    const raw = summary.httpApi.series.map((p) => p.requests);
+    const baseline = buildBaselineOverlay(raw);
+    const errPct = summary.httpApi.errorRatePct;
+    return {
+      title: view === "api" ? "API request volume" : "Request volume",
+      subtitle: `Traffic across mapped endpoints over ${rangePhrase(range)}`,
+      headlineValue: formatCompactNumber(summary.httpApi.totalRequests),
+      headlineUnit: `requests in ${range}`,
+      deltaText: errPct !== null ? `${errPct}% error rate` : undefined,
+      deltaTone: errPct !== null && errPct >= 2 ? "negative" : "positive",
+      series: summary.httpApi.series.map((p, i) => ({
+        label: p.label,
+        current: raw[i] ?? 0,
+        previous: baseline[i] ?? null,
+      })),
+      valueFormatter: (v) => `${formatCompactNumber(v)} req`,
+      emptyMessage: "No HTTP request volume recorded in this window.",
+    };
+  }
+
+  if (summary.compute.series.some((p) => (p.cpuPct ?? 0) > 0)) {
+    const raw = summary.compute.series.map((p) => p.cpuPct ?? 0);
+    const baseline = buildBaselineOverlay(raw);
+    return {
+      title: "CPU utilization",
+      subtitle: `Average container CPU over ${rangePhrase(range)}`,
+      headlineValue: summary.compute.avgCpuPct !== null ? `${summary.compute.avgCpuPct}%` : "—",
+      headlineUnit:
+        summary.compute.peakCpuPct !== null ? `peak ${summary.compute.peakCpuPct}%` : `in ${range}`,
+      deltaText:
+        summary.compute.peakCpuPct !== null && summary.compute.peakCpuPct >= 80
+          ? "High peak"
+          : "Within target",
+      deltaTone:
+        summary.compute.peakCpuPct !== null && summary.compute.peakCpuPct >= 80
+          ? "negative"
+          : "positive",
+      series: summary.compute.series.map((p, i) => ({
+        label: p.label,
+        current: raw[i] ?? 0,
+        previous: baseline[i] ?? null,
+      })),
+      valueFormatter: (v) => `${v.toFixed(1)}% CPU`,
+      emptyMessage: "No CPU telemetry samples recorded yet.",
+    };
+  }
+
+  // Honest fallback: release & deployment activity over time (always available!)
+  const depSeries = summary.series.deployments;
+  const raw = depSeries.map((p) => p.ready + p.error + p.building);
+  const baseline = buildBaselineOverlay(raw);
+  return {
+    title: "Release activity",
+    subtitle: `Deployments tracked across services over ${rangePhrase(range)}`,
+    headlineValue: String(summary.kpis.totalDeployments),
+    headlineUnit: `deployments in ${range}`,
+    deltaText:
+      summary.kpis.deploySuccessRate !== null
+        ? `${summary.kpis.deploySuccessRate}% ready`
+        : undefined,
+    deltaTone:
+      summary.kpis.deploySuccessRate !== null && summary.kpis.deploySuccessRate < 90
+        ? "negative"
+        : "positive",
+    series: depSeries.map((p, i) => ({
+      label: p.label,
+      current: raw[i] ?? 0,
+      previous: baseline[i] ?? null,
+    })),
+    valueFormatter: (v) => `${Math.round(v)} deploys`,
+    emptyMessage:
+      "No runtime metrics or deployments recorded in this window yet. Connect provider metrics or trigger a sync.",
+  };
+}
 
 export function ProjectAnalyticsPanel({
+  view,
+  onChangeView,
   orgId,
   orgSlug,
+  projectSlug,
   projectId,
   projectName,
   services,
+  deployments = [],
   onOpenAddService,
 }: {
+  view: ProjectAnalyticsView;
+  onChangeView: (next: ProjectAnalyticsView) => void;
   orgId: string;
   orgSlug: string;
+  projectSlug: string;
   projectId: string;
   projectName: string;
   services: Service[];
+  deployments?: Deployment[];
   onOpenAddService: () => void;
 }) {
   const queryClient = useQueryClient();
   const [range, setRange] = useState<AnalyticsRange>("7d");
-  const [selectedDomainTab, setSelectedDomainTab] = useState<DomainTabId | null>(null);
 
   const analyticsQuery = useQuery({
     queryKey: ["analytics", orgId, projectId, range],
@@ -71,9 +405,16 @@ export function ProjectAnalyticsPanel({
     mutationFn: () => api.refreshAnalytics(range, projectId, orgId),
     onSuccess: (res) => {
       queryClient.setQueryData(["analytics", orgId, projectId, range], res.summary);
-      toast.success(`${projectName} telemetry synced`, {
-        description: `Refreshed logs, probes, and provider metrics for the last ${range}.`,
-      });
+      const firstErr = res.sync.providerErrors?.[0];
+      if (firstErr) {
+        toast.error(`${firstErr.provider} metrics blocked`, {
+          description: firstErr.message,
+        });
+      } else {
+        toast.success(`${projectName} synced`, {
+          description: `Updated telemetry for the ${rangePhrase(range)}.`,
+        });
+      }
     },
     onError: (err) => {
       toast.error("Could not refresh analytics", {
@@ -84,493 +425,1002 @@ export function ProjectAnalyticsPanel({
 
   const summary = analyticsQuery.data;
   const connectionsHref = buildWorkspacePath(orgSlug, "connections");
+  const logsHref = buildWorkspacePath(orgSlug, "logs");
+  const mcpHref = buildWorkspacePath(orgSlug, "mcp");
+  const boardHref = buildWorkspacePath(orgSlug, `projects/${projectSlug}`);
 
-  // Build adaptive domain tabs strictly matching services mapped on this project's board
-  const domainTabs = useMemo(() => {
-    if (!summary) return [] as Array<{ id: DomainTabId; label: string; count?: number }>;
-    const mods = new Set(summary.stackProfile.activeModules);
-    const tabs: Array<{ id: DomainTabId; label: string; count?: number }> = [];
-
-    if (mods.has("http_api") || summary.httpApi.hasData) {
-      tabs.push({
-        id: "api",
-        label: "API & Endpoints",
-        count: summary.httpApi.endpoints.length || undefined,
-      });
-    }
-    if (mods.has("database") || summary.database.services.length > 0) {
-      tabs.push({
-        id: "database",
-        label: "Database",
-        count: summary.database.services.length || undefined,
-      });
-    }
-    if (mods.has("cache") || summary.cache.services.length > 0) {
-      tabs.push({
-        id: "cache",
-        label: "Cache",
-        count: summary.cache.services.length || undefined,
-      });
-    }
-    if (mods.has("jobs") || summary.jobs.hasData) {
-      tabs.push({
-        id: "jobs",
-        label: "Jobs",
-        count: summary.jobs.functions.length || undefined,
-      });
-    }
-    if (summary.compute.hasData) {
-      tabs.push({ id: "compute", label: "Compute" });
-    }
-    tabs.push({
-      id: "releases",
-      label: "Releases & Signals",
-      count: summary.kpis.totalDeployments || undefined,
-    });
-    return tabs;
-  }, [summary]);
-
-  const defaultTab: DomainTabId = useMemo(() => {
-    if (!summary) return "releases";
-    const archetype = summary.stackProfile.archetype;
-    if (archetype === "database_heavy" && domainTabs.some((t) => t.id === "database")) {
-      return "database";
-    }
-    if (archetype === "worker_pipeline" && domainTabs.some((t) => t.id === "jobs")) {
-      return "jobs";
-    }
-    if (domainTabs.some((t) => t.id === "api")) return "api";
-    return domainTabs[0]?.id ?? "releases";
-  }, [summary, domainTabs]);
-
-  const activeTab: DomainTabId =
-    selectedDomainTab && domainTabs.some((t) => t.id === selectedDomainTab)
-      ? selectedDomainTab
-      : defaultTab;
-
-  // Build adaptive Mission KPI Strip (zero dead "— Not linked" filler cards!)
-  const kpiCards = useMemo(() => {
-    if (!summary) return [];
-    const cards: Array<{
-      id: string;
-      label: string;
-      value: string;
-      sublabel: string;
-      icon: React.ReactNode;
-    }> = [];
-
-    const mods = new Set(summary.stackProfile.activeModules);
-
-    // 1. Live HTTP / API Throughput & Error Rate (whenever API/Frontend/Edge present)
-    if (mods.has("http_api") || summary.httpApi.hasData) {
-      cards.push({
-        id: "http-requests",
-        label: summary.stackProfile.archetype === "frontend_edge" ? "Edge requests" : "API requests",
-        value:
-          summary.httpApi.totalRequests > 0
-            ? formatCompactNumber(summary.httpApi.totalRequests)
-            : summary.kpis.pageviews !== null
-              ? formatCompactNumber(summary.kpis.pageviews)
-              : "0",
-        sublabel:
-          summary.httpApi.errorRatePct !== null
-            ? `${summary.httpApi.errorRatePct}% error rate${summary.httpApi.count5xx > 0 ? ` · ${summary.httpApi.count5xx} 5xx` : ""}`
-            : summary.httpApi.cacheHitRatioPct !== null
-              ? `${summary.httpApi.cacheHitRatioPct}% edge cache hit`
-              : "Log APM & edge sync",
-        icon: <Globe className="size-4" aria-hidden />,
-      });
-
-      cards.push({
-        id: "latency",
-        label: summary.httpApi.p95Ms !== null ? "Tail latency (p95)" : "Edge TTFB",
-        value: formatMs(summary.httpApi.p95Ms ?? summary.synthetic.avgTtfbMs),
-        sublabel:
-          summary.httpApi.p50Ms !== null
-            ? `p50 ${formatMs(summary.httpApi.p50Ms)}${summary.httpApi.p99Ms !== null ? ` · p99 ${formatMs(summary.httpApi.p99Ms)}` : ""}`
-            : summary.synthetic.availabilityPct !== null
-              ? `${summary.synthetic.availabilityPct}% availability`
-              : "Synthetic & log probes",
-        icon: <Gauge className="size-4" aria-hidden />,
-      });
-    }
-
-    // 2. Database Quota / Pool Health (when Database services mapped)
-    if (summary.database.services.length > 0) {
-      const hottestDb =
-        [...summary.database.services].sort((a, b) => (b.quotaPct ?? -1) - (a.quotaPct ?? -1))[0]!;
-      const healthyDbCount = summary.database.services.filter((d) => d.status === "healthy").length;
-      cards.push({
-        id: "database",
-        label: "Database health",
-        value:
-          hottestDb.quotaPct !== null
-            ? `${hottestDb.quotaPct}%`
-            : `${healthyDbCount}/${summary.database.services.length}`,
-        sublabel:
-          hottestDb.projectedDaysToLimit !== null && hottestDb.projectedDaysToLimit <= 25
-            ? `${hottestDb.serviceName} · ~${hottestDb.projectedDaysToLimit}d runway`
-            : hottestDb.activeConnections !== null
-              ? `${hottestDb.activeConnections} active connections`
-              : `${healthyDbCount}/${summary.database.services.length} online`,
-        icon: <Database className="size-4" aria-hidden />,
-      });
-    }
-
-    // 3. Cache Hit Ratio (when Cache / Redis mapped)
-    if (summary.cache.services.length > 0) {
-      const primaryCache = summary.cache.services[0]!;
-      cards.push({
-        id: "cache",
-        label: "Cache hit ratio",
-        value:
-          primaryCache.hitRatioPct !== null
-            ? `${primaryCache.hitRatioPct}%`
-            : primaryCache.status === "healthy"
-              ? "Online"
-              : primaryCache.status,
-        sublabel:
-          primaryCache.latencyP99Ms !== null
-            ? `p99 ${formatMs(primaryCache.latencyP99Ms)} · ${primaryCache.serviceName}`
-            : primaryCache.serviceName,
-        icon: <Zap className="size-4" aria-hidden />,
-      });
-    }
-
-    // 4. Jobs Reliability (when Inngest / Trigger.dev mapped)
-    if (summary.jobs.hasData && cards.length < 5) {
-      cards.push({
-        id: "jobs",
-        label: "Durable jobs",
-        value: formatCompactNumber(summary.jobs.totalRuns),
-        sublabel:
-          summary.jobs.failureRatePct !== null
-            ? `${summary.jobs.failureRatePct}% failed${summary.jobs.p95DurationMs !== null ? ` · p95 ${formatMs(summary.jobs.p95DurationMs)}` : ""}`
-            : "Synced runs",
-        icon: <Workflow className="size-4" aria-hidden />,
-      });
-    }
-
-    // 5. Always include Services Online + Deployments & DORA
-    cards.push({
-      id: "services-online",
-      label: "Services online",
-      value: `${summary.kpis.onlineServices}/${summary.kpis.totalServices}`,
-      sublabel:
-        summary.kpis.openIncidents > 0
-          ? `${summary.kpis.openIncidents} open incident${summary.kpis.openIncidents === 1 ? "" : "s"}`
-          : summary.synthetic.availabilityPct !== null
-            ? `${summary.synthetic.availabilityPct}% synthetic uptime`
-            : "All tracked healthy",
-      icon:
-        summary.kpis.openIncidents > 0 ? (
-          <AlertTriangle className="size-4 text-status-alert" aria-hidden />
-        ) : (
-          <Server className="size-4" aria-hidden />
-        ),
-    });
-
-    cards.push({
-      id: "deployments",
-      label: "Deployments",
-      value: String(summary.kpis.totalDeployments),
-      sublabel:
-        summary.kpis.deploySuccessRate !== null
-          ? `${summary.kpis.deploySuccessRate}% ready · ${summary.dora.deployFrequencyPerDay}/day`
-          : `${summary.dora.deployFrequencyPerDay}/day release pace`,
-      icon: <Rocket className="size-4" aria-hidden />,
-    });
-
-    // 6. Include Project Spend only when spend data actually exists
-    if (summary.kpis.totalSpendCents !== null && cards.length < 6) {
-      cards.push({
-        id: "spend",
-        label: "Project spend",
-        value: formatUsdFromCents(summary.kpis.totalSpendCents),
-        sublabel: "Linked cloud accounts",
-        icon: <Coins className="size-4" aria-hidden />,
-      });
-    }
-
-    return cards.slice(0, 6);
-  }, [summary]);
-
-  const hasExternalSignals = Boolean(
-    summary &&
-      (summary.connectedSignals.traffic.length > 0 ||
-        summary.connectedSignals.errors.length > 0 ||
-        summary.connectedSignals.email.length > 0 ||
-        summary.series.spendByProvider.length > 0),
+  const scopedServices = useMemo(() => filterServicesForView(view, services), [view, services]);
+  const scopedServiceIds = useMemo(
+    () => new Set(scopedServices.map((s) => s.id)),
+    [scopedServices],
   );
 
+  // Build inline horizontal tabs directly from detected services on this project's board
+  const stackTabs = useMemo(() => {
+    const runtime = services.filter((s) => s.kind !== "repo");
+    const tabs: Array<{ id: ProjectAnalyticsView; label: string; count?: number }> = [
+      { id: "overview", label: "Overview", count: runtime.length || undefined },
+    ];
+    const apiCount = runtime.filter((s) => s.kind === "api" || s.kind === "fullstack").length;
+    const feCount = runtime.filter(
+      (s) => s.kind === "frontend" || s.kind === "fullstack" || s.kind === "dns",
+    ).length;
+    const dbCount = runtime.filter((s) => s.kind === "database").length;
+    const cacheCount = runtime.filter((s) => s.kind === "cache").length;
+    const jobsCount = runtime.filter((s) => s.kind === "queue" || s.kind === "worker").length;
+
+    if (apiCount > 0) tabs.push({ id: "api", label: "API", count: apiCount });
+    if (feCount > 0) tabs.push({ id: "frontend", label: "Frontend", count: feCount });
+    if (dbCount > 0) tabs.push({ id: "database", label: "Database", count: dbCount });
+    if (cacheCount > 0) tabs.push({ id: "cache", label: "Cache", count: cacheCount });
+    if (jobsCount > 0) tabs.push({ id: "jobs", label: "Jobs", count: jobsCount });
+    return tabs;
+  }, [services]);
+
+  const scopedContainers = useMemo(() => {
+    const allContainers = summary?.containers ?? [];
+    const matched = buildFallbackContainers(scopedServices, allContainers);
+    return matched;
+  }, [scopedServices, summary?.containers]);
+
+  const scopedSpikes = useMemo(() => {
+    if (!summary) return [];
+    if (view === "overview") return summary.activeSpikes;
+    return summary.activeSpikes.filter((s) => scopedServiceIds.has(s.serviceId));
+  }, [summary, view, scopedServiceIds]);
+
+  const latestDeploy = useMemo(() => {
+    const dep =
+      deployments.find((d) => !d.serviceId || scopedServiceIds.has(d.serviceId)) ?? deployments[0];
+    if (!dep) return null;
+    return {
+      sha: dep.commitSha ?? null,
+      status: dep.status,
+      message: dep.commitMessage ?? null,
+      relativeTime: formatRelative(dep.startedAt),
+    };
+  }, [deployments, scopedServiceIds]);
+
+  const totalRuntimeCount = useMemo(
+    () => services.filter((s) => s.kind !== "repo").length,
+    [services],
+  );
+
+  const trend = useMemo(
+    () => (summary ? computePrimaryTrend(view, summary, range) : null),
+    [view, summary, range],
+  );
+
+  // Build proportional breakdown rows per view ("Where traffic / resources / latency go")
+  const breakdownConfig = useMemo<{
+    title: string;
+    subtitle: string;
+    actionLabel?: string;
+    actionHref?: string;
+    rows: BreakdownRow[];
+    emptyMessage: string;
+  }>(() => {
+    if (!summary) {
+      return {
+        title: "Breakdown",
+        subtitle: "",
+        rows: [],
+        emptyMessage: "Loading…",
+      };
+    }
+
+    if (view === "api") {
+      const eps = summary.httpApi.endpoints;
+      if (eps.length > 0) {
+        return {
+          title: "Top endpoints",
+          subtitle: `Requests and p95 latency (${range})`,
+          actionLabel: "Logs",
+          actionHref: `${logsHref}?projectId=${encodeURIComponent(projectId)}`,
+          rows: eps.slice(0, 5).map((ep) => ({
+            id: `${ep.serviceId}:${ep.method}:${ep.routePattern}`,
+            label: `${ep.method} ${ep.routePattern}`,
+            secondary: ep.p95Ms !== null ? `p95 ${formatMs(ep.p95Ms)}` : undefined,
+            value: ep.requestCount,
+            valueLabel: formatCompactNumber(ep.requestCount),
+            href: `${logsHref}?route=${encodeURIComponent(ep.routePattern)}&projectId=${encodeURIComponent(projectId)}`,
+            mono: true,
+          })),
+          emptyMessage: "No endpoint route metrics captured yet.",
+        };
+      }
+      return {
+        title: "API services",
+        subtitle: "Mapped backend services",
+        actionLabel: "Board",
+        actionHref: boardHref,
+        rows: scopedContainers.map((c) => ({
+          id: c.serviceId,
+          label: c.serviceName,
+          secondary: c.provider,
+          value: c.cpuPct ?? (c.status === "healthy" ? 1 : 0.2),
+          valueLabel: c.cpuPct !== null ? `${c.cpuPct}%` : c.status === "healthy" ? "Online" : c.status,
+        })),
+        emptyMessage: "Map an API service on the Infra Board to track routes and latency.",
+      };
+    }
+
+    if (view === "frontend") {
+      const probes = summary.synthetic.probes.filter((p) => scopedServiceIds.has(p.serviceId));
+      const list = probes.length > 0 ? probes : summary.synthetic.probes;
+      return {
+        title: "Edge endpoints",
+        subtitle: "Measured response time (TTFB)",
+        actionLabel: "Board",
+        actionHref: boardHref,
+        rows: list.slice(0, 5).map((p) => ({
+          id: p.serviceId,
+          label: p.serviceName,
+          secondary: p.sslDaysRemaining !== null ? `TLS ${p.sslDaysRemaining}d` : p.provider,
+          value: p.ttfbMs ?? 10,
+          valueLabel: p.ttfbMs !== null ? formatMs(p.ttfbMs) : p.ok ? "OK" : "Down",
+        })),
+        emptyMessage: "Add a public URL to your frontend service to track edge TTFB and TLS.",
+      };
+    }
+
+    if (view === "database") {
+      return {
+        title: "Database instances",
+        subtitle: "Storage and active connections",
+        actionLabel: "Board",
+        actionHref: boardHref,
+        rows: summary.database.services.slice(0, 5).map((db) => ({
+          id: db.serviceId,
+          label: db.serviceName,
+          secondary:
+            db.activeConnections !== null ? `${db.activeConnections} conn` : db.provider,
+          value:
+            db.quotaPct ??
+            (db.storageBytes !== null ? db.storageBytes / (1024 * 1024) : null) ??
+            db.activeConnections ??
+            1,
+          valueLabel:
+            db.quotaPct !== null
+              ? `${db.quotaPct}%`
+              : db.storageBytes !== null
+                ? formatBytesCompact(db.storageBytes)
+                : db.status === "healthy"
+                  ? "Online"
+                  : db.status,
+        })),
+        emptyMessage: "No database services mapped to this project.",
+      };
+    }
+
+    if (view === "cache") {
+      return {
+        title: "Cache instances",
+        subtitle: "Hit ratio and throughput",
+        actionLabel: "Board",
+        actionHref: boardHref,
+        rows: summary.cache.services.slice(0, 5).map((cache) => ({
+          id: cache.serviceId,
+          label: cache.serviceName,
+          secondary:
+            cache.throughputOps !== null
+              ? `${formatCompactNumber(cache.throughputOps)} ops`
+              : cache.provider,
+          value: cache.hitRatioPct ?? cache.throughputOps ?? 1,
+          valueLabel:
+            cache.hitRatioPct !== null
+              ? `${cache.hitRatioPct}%`
+              : cache.status === "healthy"
+                ? "Online"
+                : cache.status,
+        })),
+        emptyMessage: "No cache services mapped to this project.",
+      };
+    }
+
+    if (view === "jobs") {
+      return {
+        title: "Job functions",
+        subtitle: `Runs over ${rangePhrase(range)}`,
+        actionLabel: "Board",
+        actionHref: boardHref,
+        rows: summary.jobs.functions.slice(0, 5).map((fn) => ({
+          id: fn.name,
+          label: fn.name,
+          secondary: fn.p95DurationMs !== null ? `p95 ${formatMs(fn.p95DurationMs)}` : undefined,
+          value: fn.runs,
+          valueLabel: formatCompactNumber(fn.runs),
+          mono: true,
+        })),
+        emptyMessage: "No job functions reported in this window.",
+      };
+    }
+
+    // Overview: show top routes when HTTP telemetry exists, else service health/CPU share
+    if (summary.httpApi.endpoints.length > 0) {
+      return {
+        title: "Where traffic goes",
+        subtitle: `Top endpoints (${range})`,
+        actionLabel: "Logs",
+        actionHref: `${logsHref}?projectId=${encodeURIComponent(projectId)}`,
+        rows: summary.httpApi.endpoints.slice(0, 5).map((ep) => ({
+          id: `${ep.serviceId}:${ep.method}:${ep.routePattern}`,
+          label: ep.routePattern,
+          secondary: `${formatCompactNumber(ep.requestCount)} req`,
+          value: ep.requestCount,
+          valueLabel: ep.p95Ms !== null ? formatMs(ep.p95Ms) : `${ep.errorRatePct}%`,
+          href: `${logsHref}?route=${encodeURIComponent(ep.routePattern)}&projectId=${encodeURIComponent(projectId)}`,
+          mono: true,
+        })),
+        emptyMessage: "No route traffic recorded yet.",
+      };
+    }
+
+    return {
+      title: "Stack distribution",
+      subtitle: "Mapped services by runtime layer",
+      actionLabel: "Board",
+      actionHref: boardHref,
+      rows: scopedContainers.slice(0, 5).map((c) => ({
+        id: c.serviceId,
+        label: c.serviceName,
+        secondary: c.kind,
+        value: c.cpuPct ?? (c.status === "healthy" ? 1 : 0.25),
+        valueLabel:
+          c.cpuPct !== null ? `${c.cpuPct}% CPU` : c.status === "healthy" ? "Online" : c.status,
+      })),
+      emptyMessage: "Map services on the Infra Board to see live distribution.",
+    };
+  }, [view, summary, range, logsHref, projectId, boardHref, scopedContainers, scopedServiceIds]);
+
+  // Compute 4 focused KPI cards tailored strictly to the active tab
+  const kpiSpec = useMemo(() => {
+    if (!summary) return null;
+
+    const onlineScoped = scopedServices.filter((s) => s.status === "healthy").length;
+    const totalScoped = scopedServices.length;
+    const depSpark = summary.series.deployments.map((p) => p.ready + p.error);
+    const reqSpark = summary.httpApi.series.map((p) => p.requests);
+    const cpuSpark = summary.compute.series
+      .map((p) => p.cpuPct)
+      .filter((v): v is number => v !== null);
+    const latSpark = summary.dailyLatency
+      .map((d) => d.p95Ms ?? d.p50Ms)
+      .filter((v): v is number => v !== null);
+
+    if (view === "api") {
+      const successRate =
+        summary.httpApi.errorRatePct !== null
+          ? Number((100 - summary.httpApi.errorRatePct).toFixed(1))
+          : totalScoped > 0
+            ? Math.round((onlineScoped / totalScoped) * 100)
+            : 100;
+      return {
+        hero: {
+          label: "API success rate",
+          value: `${successRate}`,
+          unit: "%",
+          badgeText:
+            summary.httpApi.count5xx > 0 ? `${summary.httpApi.count5xx} 5xx` : "Healthy",
+          note: `${onlineScoped}/${totalScoped} online`,
+          icon: <ShieldCheck className="size-4" aria-hidden />,
+        },
+        cards: [
+          {
+            label: "Total requests",
+            value: formatCompactNumber(summary.httpApi.totalRequests),
+            unit: "req",
+            deltaText:
+              summary.httpApi.requestsPerMin !== null
+                ? `${summary.httpApi.requestsPerMin}/min`
+                : "No traffic yet",
+            deltaTone: "neutral" as const,
+            note: rangePhrase(range),
+            icon: <Server className="size-4" aria-hidden />,
+            sparkline: reqSpark,
+          },
+          {
+            label: "Tail latency (p95)",
+            value:
+              summary.httpApi.p95Ms !== null
+                ? String(Math.round(summary.httpApi.p95Ms))
+                : summary.synthetic.avgTtfbMs !== null
+                  ? String(Math.round(summary.synthetic.avgTtfbMs))
+                  : "—",
+            unit: summary.httpApi.p95Ms !== null || summary.synthetic.avgTtfbMs !== null ? "ms" : undefined,
+            deltaText:
+              summary.httpApi.p50Ms !== null ? `p50 ${formatMs(summary.httpApi.p50Ms)}` : "Edge TTFB",
+            deltaTone:
+              (summary.httpApi.p95Ms ?? 0) >= 800 ? ("negative" as const) : ("positive" as const),
+            note: summary.httpApi.p99Ms !== null ? `p99 ${formatMs(summary.httpApi.p99Ms)}` : undefined,
+            icon: <Gauge className="size-4" aria-hidden />,
+            sparkline: latSpark,
+          },
+          {
+            label: "Peak CPU",
+            value: summary.compute.peakCpuPct !== null ? `${summary.compute.peakCpuPct}` : "—",
+            unit: summary.compute.peakCpuPct !== null ? "%" : undefined,
+            deltaText:
+              summary.compute.avgCpuPct !== null
+                ? `avg ${summary.compute.avgCpuPct}%`
+                : "Awaiting metrics",
+            deltaTone:
+              (summary.compute.peakCpuPct ?? 0) >= 85 ? ("negative" as const) : ("neutral" as const),
+            note:
+              summary.compute.avgMemoryMb !== null
+                ? `${summary.compute.avgMemoryMb} MB RAM`
+                : undefined,
+            icon: <Cpu className="size-4" aria-hidden />,
+            sparkline: cpuSpark,
+          },
+        ],
+      };
+    }
+
+    if (view === "frontend") {
+      const avail = summary.synthetic.availabilityPct ?? summary.kpis.uptimePct;
+      return {
+        hero: {
+          label: "Availability",
+          value: avail !== null ? `${avail}` : "100",
+          unit: "%",
+          badgeText: `${onlineScoped}/${totalScoped} online`,
+          note: rangePhrase(range),
+          icon: <Globe className="size-4" aria-hidden />,
+        },
+        cards: [
+          {
+            label: summary.kpis.pageviews !== null ? "Pageviews" : "Edge requests",
+            value: formatCompactNumber(
+              summary.kpis.pageviews ?? summary.httpApi.totalRequests,
+            ),
+            unit: summary.kpis.pageviews !== null ? "views" : "req",
+            deltaText:
+              summary.kpis.uniqueVisitors !== null
+                ? `${formatCompactNumber(summary.kpis.uniqueVisitors)} unique`
+                : "Live edge",
+            deltaTone: "neutral" as const,
+            note: rangePhrase(range),
+            icon: <Activity className="size-4" aria-hidden />,
+            sparkline:
+              summary.series.traffic.length > 1
+                ? summary.series.traffic.map((p) => p.pageviews)
+                : reqSpark,
+          },
+          {
+            label: "Avg. TTFB",
+            value:
+              summary.synthetic.avgTtfbMs !== null
+                ? String(Math.round(summary.synthetic.avgTtfbMs))
+                : "—",
+            unit: summary.synthetic.avgTtfbMs !== null ? "ms" : undefined,
+            deltaText:
+              summary.httpApi.cacheHitRatioPct !== null
+                ? `${summary.httpApi.cacheHitRatioPct}% cache hit`
+                : "Synthetic probe",
+            deltaTone:
+              (summary.synthetic.avgTtfbMs ?? 0) >= 600
+                ? ("negative" as const)
+                : ("positive" as const),
+            icon: <Gauge className="size-4" aria-hidden />,
+            sparkline: latSpark,
+          },
+          {
+            label: "TLS certificate",
+            value:
+              summary.synthetic.lowestSslDays !== null
+                ? String(summary.synthetic.lowestSslDays)
+                : "—",
+            unit: summary.synthetic.lowestSslDays !== null ? "days" : undefined,
+            deltaText:
+              summary.synthetic.lowestSslDays !== null && summary.synthetic.lowestSslDays <= 14
+                ? "Renewing soon"
+                : "Valid",
+            deltaTone:
+              summary.synthetic.lowestSslDays !== null && summary.synthetic.lowestSslDays <= 14
+                ? ("negative" as const)
+                : ("positive" as const),
+            note: "Nearest expiry",
+            icon: <ShieldCheck className="size-4" aria-hidden />,
+          },
+        ],
+      };
+    }
+
+    if (view === "database") {
+      const dbs = summary.database.services;
+      const hottest = [...dbs].sort((a, b) => (b.quotaPct ?? -1) - (a.quotaPct ?? -1))[0];
+      const totalConns = dbs.reduce((s, d) => s + (d.activeConnections ?? 0), 0);
+      const hasConns = dbs.some((d) => d.activeConnections !== null);
+      const cacheHits = dbs.map((d) => d.cacheHitRatioPct).filter((v): v is number => v !== null);
+      const avgHit =
+        cacheHits.length > 0
+          ? Number((cacheHits.reduce((a, b) => a + b, 0) / cacheHits.length).toFixed(1))
+          : null;
+      const deadlocks = dbs.reduce((s, d) => s + (d.deadlocks ?? 0), 0);
+      const dbConnSpark = summary.database.series
+        .map((p) => p.activeConnections)
+        .filter((v): v is number => v !== null);
+
+      return {
+        hero: {
+          label: hottest?.quotaPct !== null && hottest?.quotaPct !== undefined ? "Peak quota" : "Database status",
+          value:
+            hottest?.quotaPct !== null && hottest?.quotaPct !== undefined
+              ? `${hottest.quotaPct}`
+              : `${onlineScoped}/${totalScoped}`,
+          unit: hottest?.quotaPct !== null && hottest?.quotaPct !== undefined ? "%" : "online",
+          badgeText: hottest?.serviceName ?? "Synced",
+          note:
+            hottest?.projectedDaysToLimit !== null && hottest?.projectedDaysToLimit !== undefined
+              ? `~${hottest.projectedDaysToLimit}d runway`
+              : `${dbs.length} instance${dbs.length === 1 ? "" : "s"}`,
+          icon: <Database className="size-4" aria-hidden />,
+        },
+        cards: [
+          {
+            label: "Active connections",
+            value: hasConns ? String(totalConns) : "—",
+            unit: hasConns ? "conn" : undefined,
+            deltaText:
+              hottest?.maxConnections !== null && hottest?.maxConnections !== undefined
+                ? `of ${hottest.maxConnections} max`
+                : "Pool telemetry",
+            deltaTone: "neutral" as const,
+            icon: <Activity className="size-4" aria-hidden />,
+            sparkline: dbConnSpark,
+          },
+          {
+            label: "Buffer cache hit",
+            value: avgHit !== null ? `${avgHit}` : "—",
+            unit: avgHit !== null ? "%" : undefined,
+            deltaText:
+              avgHit !== null ? (avgHit >= 95 ? "Optimal" : "Low cache hit") : "Awaiting stats",
+            deltaTone: avgHit !== null && avgHit < 90 ? ("negative" as const) : ("positive" as const),
+            icon: <Zap className="size-4" aria-hidden />,
+          },
+          {
+            label: "Storage & locks",
+            value:
+              hottest?.storageBytes !== null && hottest?.storageBytes !== undefined
+                ? formatBytesCompact(hottest.storageBytes)
+                : String(deadlocks),
+            unit:
+              hottest?.storageBytes !== null && hottest?.storageBytes !== undefined
+                ? undefined
+                : "deadlocks",
+            deltaText: deadlocks > 0 ? `${deadlocks} deadlocks` : "0 deadlocks",
+            deltaTone: deadlocks > 0 ? ("negative" as const) : ("positive" as const),
+            icon: <HardDrive className="size-4" aria-hidden />,
+          },
+        ],
+      };
+    }
+
+    if (view === "cache") {
+      const primary = summary.cache.services[0];
+      const opsSpark = summary.cache.series.map((p) => p.throughput);
+      return {
+        hero: {
+          label: "Cache hit ratio",
+          value:
+            primary?.hitRatioPct !== null && primary?.hitRatioPct !== undefined
+              ? `${primary.hitRatioPct}`
+              : `${onlineScoped}/${totalScoped}`,
+          unit:
+            primary?.hitRatioPct !== null && primary?.hitRatioPct !== undefined ? "%" : "online",
+          badgeText: primary?.serviceName ?? "Redis",
+          note: rangePhrase(range),
+          icon: <Zap className="size-4" aria-hidden />,
+        },
+        cards: [
+          {
+            label: "Throughput",
+            value:
+              primary?.throughputOps !== null && primary?.throughputOps !== undefined
+                ? formatCompactNumber(primary.throughputOps)
+                : "—",
+            unit: primary?.throughputOps !== null && primary?.throughputOps !== undefined ? "ops" : undefined,
+            deltaText:
+              primary?.activeConnections !== null && primary?.activeConnections !== undefined
+                ? `${primary.activeConnections} clients`
+                : "Commands",
+            deltaTone: "neutral" as const,
+            icon: <Activity className="size-4" aria-hidden />,
+            sparkline: opsSpark,
+          },
+          {
+            label: "Tail latency (p99)",
+            value:
+              primary?.latencyP99Ms !== null && primary?.latencyP99Ms !== undefined
+                ? String(primary.latencyP99Ms)
+                : "—",
+            unit:
+              primary?.latencyP99Ms !== null && primary?.latencyP99Ms !== undefined
+                ? "ms"
+                : undefined,
+            deltaText:
+              primary?.latencyP50Ms !== null && primary?.latencyP50Ms !== undefined
+                ? `p50 ${primary.latencyP50Ms}ms`
+                : "Response time",
+            deltaTone:
+              (primary?.latencyP99Ms ?? 0) >= 50 ? ("negative" as const) : ("positive" as const),
+            icon: <Gauge className="size-4" aria-hidden />,
+          },
+          {
+            label: "Memory used",
+            value: formatBytesCompact(primary?.memoryBytes),
+            deltaText:
+              primary?.maxMemoryBytes !== null && primary?.maxMemoryBytes !== undefined
+                ? `of ${formatBytesCompact(primary.maxMemoryBytes)}`
+                : "Instance RAM",
+            deltaTone: "neutral" as const,
+            icon: <HardDrive className="size-4" aria-hidden />,
+          },
+        ],
+      };
+    }
+
+    if (view === "jobs") {
+      const successRate =
+        summary.jobs.failureRatePct !== null
+          ? Number((100 - summary.jobs.failureRatePct).toFixed(1))
+          : 100;
+      const runSpark = summary.jobs.series.map((p) => p.completed + p.failed);
+      return {
+        hero: {
+          label: "Completion rate",
+          value: `${successRate}`,
+          unit: "%",
+          badgeText: `${summary.jobs.failedRuns} failed`,
+          note: rangePhrase(range),
+          icon: <Workflow className="size-4" aria-hidden />,
+        },
+        cards: [
+          {
+            label: "Total runs",
+            value: formatCompactNumber(summary.jobs.totalRuns),
+            unit: "runs",
+            deltaText: `${summary.jobs.functions.length} functions`,
+            deltaTone: "neutral" as const,
+            icon: <Activity className="size-4" aria-hidden />,
+            sparkline: runSpark,
+          },
+          {
+            label: "Duration (p95)",
+            value:
+              summary.jobs.p95DurationMs !== null ? String(summary.jobs.p95DurationMs) : "—",
+            unit: summary.jobs.p95DurationMs !== null ? "ms" : undefined,
+            deltaText: "Execution tail",
+            deltaTone: "neutral" as const,
+            icon: <Gauge className="size-4" aria-hidden />,
+          },
+          {
+            label: "Retries",
+            value: formatCompactNumber(summary.jobs.retriedRuns),
+            unit: "retried",
+            deltaText: summary.jobs.failedRuns > 0 ? `${summary.jobs.failedRuns} errors` : "Clean",
+            deltaTone: summary.jobs.failedRuns > 0 ? ("negative" as const) : ("positive" as const),
+            icon: <AlertTriangle className="size-4" aria-hidden />,
+          },
+        ],
+      };
+    }
+
+    // Default: Project Overview
+    const uptimeVal = summary.kpis.uptimePct ?? summary.synthetic.availabilityPct;
+    return {
+      hero: {
+        label: "Services online",
+        value: `${summary.kpis.onlineServices}/${summary.kpis.totalServices}`,
+        badgeText: uptimeVal !== null ? `${uptimeVal}% uptime` : "Healthy",
+        note:
+          summary.kpis.openIncidents > 0
+            ? `${summary.kpis.openIncidents} open alert${summary.kpis.openIncidents === 1 ? "" : "s"}`
+            : "All tracked healthy",
+        icon: <Server className="size-4" aria-hidden />,
+      },
+      cards: [
+        {
+          label: summary.httpApi.totalRequests > 0 ? "Total requests" : "Deployments",
+          value:
+            summary.httpApi.totalRequests > 0
+              ? formatCompactNumber(summary.httpApi.totalRequests)
+              : String(summary.kpis.totalDeployments),
+          unit: summary.httpApi.totalRequests > 0 ? "req" : "runs",
+          deltaText:
+            summary.httpApi.totalRequests > 0
+              ? `${summary.httpApi.errorRatePct ?? 0}% err`
+              : summary.kpis.deploySuccessRate !== null
+                ? `${summary.kpis.deploySuccessRate}% ready`
+                : `${summary.dora.deployFrequencyPerDay}/day`,
+          deltaTone:
+            (summary.httpApi.errorRatePct ?? 0) >= 2 ? ("negative" as const) : ("positive" as const),
+          note: rangePhrase(range),
+          icon:
+            summary.httpApi.totalRequests > 0 ? (
+              <Globe className="size-4" aria-hidden />
+            ) : (
+              <Rocket className="size-4" aria-hidden />
+            ),
+          sparkline: summary.httpApi.totalRequests > 0 ? reqSpark : depSpark,
+        },
+        {
+          label: summary.httpApi.p95Ms !== null ? "Avg. latency (p95)" : "Edge TTFB",
+          value:
+            summary.httpApi.p95Ms !== null
+              ? String(Math.round(summary.httpApi.p95Ms))
+              : summary.synthetic.avgTtfbMs !== null
+                ? String(Math.round(summary.synthetic.avgTtfbMs))
+                : "—",
+          unit:
+            summary.httpApi.p95Ms !== null || summary.synthetic.avgTtfbMs !== null
+              ? "ms"
+              : undefined,
+          deltaText:
+            summary.httpApi.p50Ms !== null
+              ? `p50 ${formatMs(summary.httpApi.p50Ms)}`
+              : "Synthetic check",
+          deltaTone:
+            (summary.httpApi.p95Ms ?? summary.synthetic.avgTtfbMs ?? 0) >= 800
+              ? ("negative" as const)
+              : ("positive" as const),
+          icon: <Gauge className="size-4" aria-hidden />,
+          sparkline: latSpark,
+        },
+        {
+          label: "Peak CPU",
+          value: summary.compute.peakCpuPct !== null ? `${summary.compute.peakCpuPct}` : "—",
+          unit: summary.compute.peakCpuPct !== null ? "%" : undefined,
+          deltaText:
+            summary.compute.avgCpuPct !== null
+              ? `avg ${summary.compute.avgCpuPct}%`
+              : summary.kpis.openIncidents > 0
+                ? `${summary.kpis.openIncidents} incidents`
+                : "No spikes",
+          deltaTone:
+            (summary.compute.peakCpuPct ?? 0) >= 85
+              ? ("negative" as const)
+              : summary.compute.avgCpuPct !== null
+                ? ("positive" as const)
+                : ("neutral" as const),
+          note:
+            summary.compute.avgMemoryMb !== null
+              ? `${summary.compute.avgMemoryMb} MB avg RAM`
+              : undefined,
+          icon: <Cpu className="size-4" aria-hidden />,
+          sparkline: cpuSpark,
+        },
+      ],
+    };
+  }, [summary, view, scopedServices, range]);
+
   return (
-    <div className="space-y-5">
-      {/* Adaptive Stack Header + Range Switcher */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="@container space-y-4">
+      {/* Single-Row Header: Static Heading Left, Static Tabs + Pill Actions Pinned Right */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[15px] font-medium text-foreground">
-              {projectName} intelligence
-            </h2>
-            {summary ? (
-              <Badge variant="accent" size="sm">
-                {summary.stackProfile.archetypeLabel}
-              </Badge>
-            ) : null}
-            {summary?.stackProfile.frameworks.slice(0, 3).map((fw) => (
-              <Badge key={fw} variant="neutral" size="sm">
-                {fw}
-              </Badge>
-            ))}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Adaptive observability tailored to your mapped services, runtime logs, edge probes, and provider telemetry.
+          <h1 className="truncate text-[18px]/tight font-semibold tracking-[-0.02em] text-foreground">
+            {projectName}
+          </h1>
+          <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
+            {totalRuntimeCount} service{totalRuntimeCount === 1 ? "" : "s"}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div
-            role="group"
-            aria-label="Analytics time range"
-            className="inline-flex rounded-lg border border-sf-line bg-sf-inset p-0.5"
-          >
-            {(["24h", "7d", "30d"] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setRange(r)}
-                className={`h-7 cursor-pointer rounded-md px-2.5 font-mono text-xs font-medium transition-colors ${
-                  range === r
-                    ? "bg-sf-elevated text-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {r}
-              </button>
-            ))}
-          </div>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={refreshMutation.isPending}
-            onClick={() => refreshMutation.mutate()}
-          >
-            <RefreshCw
-              className={`size-3.5 ${refreshMutation.isPending ? "animate-spin" : ""}`}
-              aria-hidden
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
+          {stackTabs.length > 1 ? (
+            <SegmentedTabs
+              ariaLabel="Detected stack layers"
+              size="sm"
+              items={stackTabs}
+              value={view}
+              onValueChange={onChangeView}
             />
-            {refreshMutation.isPending ? "Syncing…" : "Refresh"}
-          </Button>
+          ) : null}
+
+          <div className="flex shrink-0 items-center gap-2">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="secondary"
+                  size="icon-sm"
+                  pill
+                  aria-label="Refresh telemetry"
+                  disabled={refreshMutation.isPending}
+                  onClick={() => refreshMutation.mutate()}
+                  className="border-sf-line bg-sf-control hover:border-sf-line-strong hover:bg-sf-hover"
+                >
+                  <RefreshCw
+                    className={`size-3.5 ${refreshMutation.isPending ? "animate-spin" : ""}`}
+                    aria-hidden
+                  />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">Refresh telemetry</TooltipContent>
+            </Tooltip>
+
+            <Button variant="primary" size="sm" pill onClick={onOpenAddService}>
+              <Plus className="size-3.5" aria-hidden />
+              Map service
+            </Button>
+          </div>
         </div>
       </div>
 
-      {analyticsQuery.isLoading || !summary ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div
-              key={i}
-              className="sf-skeleton-soft h-24 rounded-xl border border-sf-line bg-sf-panel"
-            />
-          ))}
-        </div>
-      ) : (
-        <>
-          {/* Adaptive Mission KPI Strip */}
-          <div
-            className={`grid gap-3 sm:grid-cols-2 ${
-              kpiCards.length >= 6
-                ? "lg:grid-cols-3 xl:grid-cols-6"
-                : kpiCards.length === 5
-                  ? "lg:grid-cols-5"
-                  : "lg:grid-cols-4"
-            }`}
-          >
-            {kpiCards.map((card) => (
-              <KpiMetricCard
-                key={card.id}
-                label={card.label}
-                value={card.value}
-                sublabel={card.sublabel}
-                icon={card.icon}
+      {/* Slim Single-Line Provider Notice (only when a provider is blocked) */}
+      {summary?.providerNotices && summary.providerNotices.length > 0 ? (
+        <ProviderNoticeStrip
+          notices={summary.providerNotices}
+          connectionsHref={connectionsHref}
+        />
+      ) : null}
+
+      {analyticsQuery.isLoading || !summary || !kpiSpec || !trend ? (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div
+                key={i}
+                className="sf-skeleton-soft h-28 rounded-xl border border-sf-line bg-sf-panel"
               />
             ))}
           </div>
+          <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-12">
+            <div className="sf-skeleton-soft h-76 rounded-xl border border-sf-line bg-sf-panel @3xl:col-span-8" />
+            <div className="sf-skeleton-soft h-76 rounded-xl border border-sf-line bg-sf-panel @3xl:col-span-4" />
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Row 1: Domain-Tailored 4-Card Hero KPI Strip */}
+          <section
+            aria-label="Key metrics"
+            className="grid grid-cols-2 items-stretch gap-3 @3xl:grid-cols-4"
+          >
+            <BentoKpiHeroCard {...kpiSpec.hero} />
+            {kpiSpec.cards.map((card) => (
+              <BentoKpiCard key={card.label} {...card} />
+            ))}
+          </section>
 
-          {/* Real Operational Risk Radar (hidden automatically when zero risks!) */}
-          <RiskRadarStrip
-            items={summary.riskRadar}
-            title={`${projectName} risk radar`}
-          />
-
-          {/* Adaptive Domain Workbench */}
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sf-line pb-2.5">
-              <div
-                role="tablist"
-                aria-label="Project telemetry domains"
-                className="flex flex-wrap items-center gap-1"
-              >
-                {domainTabs.map((tab) => {
-                  const active = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setSelectedDomainTab(tab.id)}
-                      className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors ${
-                        active
-                          ? "bg-sf-elevated text-foreground ring-1 ring-sf-line"
-                          : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                      }`}
-                    >
-                      <span>{tab.label}</span>
-                      {tab.count ? (
-                        <span className="rounded-md bg-sf-inset px-1.5 py-0.5 font-mono text-xs/none tabular-nums text-muted-foreground">
-                          {tab.count}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <Button variant="secondary" size="xs" onClick={onOpenAddService}>
-                Map live service
-              </Button>
-            </div>
-
-            {activeTab === "api" ? (
-              <div className="space-y-4">
-                <DeployAnnotatedHttpChart
-                  httpApi={summary.httpApi}
-                  title={`${projectName} requests, status codes & latency`}
-                />
-                <EndpointPerformanceTable endpoints={summary.httpApi.endpoints} />
-              </div>
-            ) : activeTab === "database" ? (
-              <DatabaseTelemetryCard database={summary.database} />
-            ) : activeTab === "cache" ? (
-              <CacheTelemetryCard cache={summary.cache} />
-            ) : activeTab === "jobs" ? (
-              <JobsTelemetryCard jobs={summary.jobs} />
-            ) : activeTab === "compute" ? (
-              <ComputeTelemetryCard compute={summary.compute} />
-            ) : (
-              <div className={`grid gap-4 ${hasExternalSignals ? "lg:grid-cols-2" : ""}`}>
-                <DeploymentsAnalyticsCard
-                  summary={summary}
-                  title="Project deployment velocity"
-                />
-                {hasExternalSignals ? (
-                  <SignalsAnalyticsCard
-                    summary={summary}
-                    connectionsHref={connectionsHref}
-                    onLinkService={onOpenAddService}
+          {/* Specialized Per-Layer Visualizations (distinct per domain, zero cookie-cutter cloning) */}
+          {view === "api" ? (
+            <>
+              <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+                <div className="@3xl:col-span-7">
+                  <ApiTrafficStatusCard
+                    httpApi={summary.httpApi}
+                    range={range}
+                    onRangeChange={setRange}
                   />
-                ) : null}
-              </div>
-            )}
-          </div>
+                </div>
+                <div className="flex flex-col gap-3 @3xl:col-span-5">
+                  <HatchedLatencyBarCard
+                    title="Tail latency"
+                    subtitle="p50 / p95 per day (ms)"
+                    bars={summary.dailyLatency}
+                  />
+                  <ServicesAnchorCard
+                    title="API services"
+                    actionHref={boardHref}
+                    containers={scopedContainers}
+                    latestDeploy={latestDeploy}
+                  />
+                </div>
+              </section>
 
-          {/* Asymmetric 2-Column Operational Deep Dive: Reliability Heatmap + Intelligence Brief */}
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-            <ReliabilityHeatmapCard
-              synthetic={summary.synthetic}
-              dora={summary.dora}
-            />
-            <ProductionInsightsCard
-              summary={summary}
-              scope="project"
-              projectName={projectName}
-              connectionsHref={connectionsHref}
-              onLinkService={onOpenAddService}
-            />
-          </div>
+              {summary.httpApi.endpoints.length > 0 ? (
+                <EndpointPerformanceTable
+                  endpoints={summary.httpApi.endpoints}
+                  logsHref={logsHref}
+                  projectId={projectId}
+                />
+              ) : (
+                <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-2">
+                  <ProportionalBreakdownCard
+                    title={breakdownConfig.title}
+                    subtitle={breakdownConfig.subtitle}
+                    actionLabel={breakdownConfig.actionLabel}
+                    actionHref={breakdownConfig.actionHref}
+                    rows={breakdownConfig.rows}
+                    emptyMessage={breakdownConfig.emptyMessage}
+                  />
+                  <FocusRailCard
+                    spikes={scopedSpikes}
+                    logsHref={logsHref}
+                    mcpHref={mcpHref}
+                    projectId={projectId}
+                    mcpUrl={CONSOLE_CONFIG.mcpUrl}
+                  />
+                </section>
+              )}
+            </>
+          ) : view === "frontend" ? (
+            <>
+              <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+                <div className="@3xl:col-span-8">
+                  <PrimaryTrendCard
+                    title={trend.title}
+                    subtitle={trend.subtitle}
+                    headlineValue={trend.headlineValue}
+                    headlineUnit={trend.headlineUnit}
+                    deltaText={trend.deltaText}
+                    deltaTone={trend.deltaTone}
+                    series={trend.series}
+                    valueFormatter={trend.valueFormatter}
+                    range={range}
+                    onRangeChange={setRange}
+                    emptyMessage={trend.emptyMessage}
+                  />
+                </div>
+                <div className="flex flex-col gap-3 @3xl:col-span-4">
+                  <ServicesAnchorCard
+                    title="Frontend services"
+                    actionHref={boardHref}
+                    containers={scopedContainers}
+                    latestDeploy={latestDeploy}
+                  />
+                  <EdgeCacheSslCard
+                    cacheHitRatioPct={summary.httpApi.cacheHitRatioPct}
+                    synthetic={summary.synthetic}
+                  />
+                </div>
+              </section>
 
-          {/* Quick-Glance Secondary Infrastructure Cards (show DB/Cache/Jobs inline when viewing API tab) */}
-          {activeTab === "api" &&
-          (summary.database.services.length > 0 ||
-            summary.cache.services.length > 0 ||
-            summary.jobs.hasData) ? (
-            <div className="grid gap-4 lg:grid-cols-2">
-              {summary.database.services.length > 0 ? (
-                <DatabaseTelemetryCard database={summary.database} />
-              ) : null}
-              {summary.cache.services.length > 0 ? (
-                <CacheTelemetryCard cache={summary.cache} />
-              ) : null}
-              {summary.jobs.hasData ? (
-                <JobsTelemetryCard jobs={summary.jobs} />
-              ) : null}
-              {summary.compute.hasData ? (
-                <ComputeTelemetryCard compute={summary.compute} />
-              ) : null}
-            </div>
-          ) : null}
+              <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+                <div className="@3xl:col-span-7">
+                  <UptimeStripCard synthetic={summary.synthetic} />
+                </div>
+                <div className="@3xl:col-span-5">
+                  <ProportionalBreakdownCard
+                    title={breakdownConfig.title}
+                    subtitle={breakdownConfig.subtitle}
+                    actionLabel={breakdownConfig.actionLabel}
+                    actionHref={breakdownConfig.actionHref}
+                    rows={breakdownConfig.rows}
+                    emptyMessage={breakdownConfig.emptyMessage}
+                  />
+                </div>
+              </section>
+            </>
+          ) : view === "database" ? (
+            <>
+              <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+                <div className="@3xl:col-span-7">
+                  <PrimaryTrendCard
+                    title={trend.title}
+                    subtitle={trend.subtitle}
+                    headlineValue={trend.headlineValue}
+                    headlineUnit={trend.headlineUnit}
+                    deltaText={trend.deltaText}
+                    deltaTone={trend.deltaTone}
+                    series={trend.series}
+                    valueFormatter={trend.valueFormatter}
+                    range={range}
+                    onRangeChange={setRange}
+                    emptyMessage={trend.emptyMessage}
+                  />
+                </div>
+                <div className="@3xl:col-span-5">
+                  <DatabaseCapacityCard database={summary.database} />
+                </div>
+              </section>
 
-          {/* Tracked Stack Resources Table */}
-          <Card padding="none" className="overflow-hidden border-sf-line bg-sf-panel">
-            <div className="flex items-center justify-between border-b border-sf-line px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Activity className="size-4 text-accent" aria-hidden />
-                <h3 className="text-[13px] font-medium text-foreground">
-                  Tracked stack resources ({services.length})
-                </h3>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Cpu className="size-3.5" aria-hidden />
-                Strictly read-only
-              </span>
-            </div>
-            {services.length === 0 ? (
-              <p className="px-4 py-6 text-center text-xs text-muted-foreground">
-                Map live services on the Infra Board to activate adaptive analytics and live probes.
-              </p>
-            ) : (
-              <div className="divide-y divide-sf-line">
-                {services.map((svc) => {
-                  const meta = (svc.metadata ?? {}) as Record<string, unknown>;
-                  const healthReason =
-                    typeof meta.healthReason === "string" ? meta.healthReason : null;
-                  return (
-                    <div
-                      key={svc.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <BrandMark
-                          id={svc.provider as BrandMarkId}
-                          className="size-4 shrink-0 text-foreground"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate font-medium text-foreground">
-                              {svc.name}
-                            </span>
-                            <span className="font-mono text-muted-foreground">
-                              {svc.provider} · {svc.kind}
-                            </span>
-                          </div>
-                          {healthReason ? (
-                            <p className="mt-0.5 truncate text-status-alert">{healthReason}</p>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        {svc.region ? (
-                          <span className="font-mono text-muted-foreground">{svc.region}</span>
-                        ) : null}
-                        <StatusPill status={svc.status} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Card>
+              <DatabaseInstancesTable database={summary.database} boardHref={boardHref} />
+            </>
+          ) : view === "cache" ? (
+            <>
+              <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+                <div className="@3xl:col-span-7">
+                  <CacheHitMissCard
+                    cache={summary.cache}
+                    range={range}
+                    onRangeChange={setRange}
+                  />
+                </div>
+                <div className="flex flex-col gap-3 @3xl:col-span-5">
+                  <CacheResourcesCard cache={summary.cache} />
+                  <ServicesAnchorCard
+                    title="Cache instances"
+                    actionHref={boardHref}
+                    containers={scopedContainers}
+                    latestDeploy={null}
+                  />
+                </div>
+              </section>
+            </>
+          ) : view === "jobs" ? (
+            <>
+              <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+                <div className="@3xl:col-span-7">
+                  <JobsOutcomeCard
+                    jobs={summary.jobs}
+                    range={range}
+                    onRangeChange={setRange}
+                  />
+                </div>
+                <div className="flex flex-col gap-3 @3xl:col-span-5">
+                  <ServicesAnchorCard
+                    title="Worker & queue services"
+                    actionHref={boardHref}
+                    containers={scopedContainers}
+                    latestDeploy={latestDeploy}
+                  />
+                  <ProportionalBreakdownCard
+                    title={breakdownConfig.title}
+                    subtitle={breakdownConfig.subtitle}
+                    actionLabel={breakdownConfig.actionLabel}
+                    actionHref={breakdownConfig.actionHref}
+                    rows={breakdownConfig.rows}
+                    emptyMessage={breakdownConfig.emptyMessage}
+                  />
+                </div>
+              </section>
+
+              <JobsFunctionsTable jobs={summary.jobs} />
+            </>
+          ) : (
+            /* Executive Project Overview Bento */
+            <>
+              <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+                <div className="@3xl:col-span-8">
+                  <PrimaryTrendCard
+                    title={trend.title}
+                    subtitle={trend.subtitle}
+                    headlineValue={trend.headlineValue}
+                    headlineUnit={trend.headlineUnit}
+                    deltaText={trend.deltaText}
+                    deltaTone={trend.deltaTone}
+                    series={trend.series}
+                    valueFormatter={trend.valueFormatter}
+                    range={range}
+                    onRangeChange={setRange}
+                    emptyMessage={trend.emptyMessage}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-3 @3xl:col-span-4">
+                  <ServicesAnchorCard
+                    title="Live stack"
+                    actionHref={boardHref}
+                    containers={scopedContainers}
+                    latestDeploy={latestDeploy}
+                  />
+                  <FocusRailCard
+                    spikes={scopedSpikes}
+                    logsHref={logsHref}
+                    mcpHref={mcpHref}
+                    projectId={projectId}
+                    mcpUrl={CONSOLE_CONFIG.mcpUrl}
+                  />
+                </div>
+              </section>
+
+              <section className="grid grid-cols-1 items-stretch gap-3 @2xl:grid-cols-2 @4xl:grid-cols-3">
+                <ProportionalBreakdownCard
+                  title={breakdownConfig.title}
+                  subtitle={breakdownConfig.subtitle}
+                  actionLabel={breakdownConfig.actionLabel}
+                  actionHref={breakdownConfig.actionHref}
+                  rows={breakdownConfig.rows}
+                  emptyMessage={breakdownConfig.emptyMessage}
+                />
+                <ActivityHeatmapCard
+                  title="Activity"
+                  heatmap={summary.activityHeatmap}
+                  rangeLabel={
+                    range === "24h" ? "Last 24h" : range === "7d" ? "This week" : "Last 30d"
+                  }
+                />
+                <HatchedLatencyBarCard
+                  title="Latency"
+                  subtitle="p50 / p95 per day (ms)"
+                  bars={summary.dailyLatency}
+                />
+              </section>
+            </>
+          )}
         </>
       )}
     </div>

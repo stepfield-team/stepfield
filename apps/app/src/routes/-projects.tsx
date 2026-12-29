@@ -1,5 +1,5 @@
 import { GitBranch } from "@stepfield/icons/GitBranch";
-import { Badge, Button, Card } from "@stepfield/ui";
+import { Badge, Button, Card, Input, SegmentedTabs } from "@stepfield/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -192,7 +192,7 @@ export function ProjectsPage() {
         </div>
       </div>
 
-      {/* Toolbar: Search + Environment filter pills */}
+      {/* Toolbar: Search + Environment filter tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative w-full sm:w-64">
           <Search
@@ -201,54 +201,29 @@ export function ProjectsPage() {
             className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
             aria-hidden
           />
-          <input
+          <Input
             type="search"
+            size="sm"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search projects"
             aria-label="Search projects"
-            className="h-8 w-full rounded-lg border border-sf-line bg-sf-control pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-sf-line-strong focus:bg-sf-panel focus:outline-none"
+            className="pl-8"
           />
         </div>
 
-        <div
-          role="group"
-          aria-label="Filter by environment"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {(
-            [
-              { id: "all" as const, label: "All", count: counts.all },
-              { id: "production" as const, label: "Production", count: counts.production },
-              { id: "staging" as const, label: "Staging", count: counts.staging },
-              { id: "preview" as const, label: "Preview", count: counts.preview },
-            ] as const
-          ).map((pill) => {
-            const active = envFilter === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setEnvFilter(pill.id)}
-                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? "bg-foreground text-background"
-                    : "border border-sf-line bg-transparent text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
-                }`}
-              >
-                <span>{pill.label}</span>
-                <span
-                  className={`font-mono tabular-nums ${
-                    active ? "text-background/75" : "text-muted-foreground/80"
-                  }`}
-                >
-                  {pill.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedTabs
+          ariaLabel="Filter by environment"
+          size="sm"
+          value={envFilter}
+          onValueChange={setEnvFilter}
+          items={[
+            { id: "all", label: "All", count: counts.all },
+            { id: "production", label: "Production", count: counts.production },
+            { id: "staging", label: "Staging", count: counts.staging },
+            { id: "preview", label: "Preview", count: counts.preview },
+          ]}
+        />
       </div>
 
       <p className="max-w-[78ch] text-[13px]/relaxed text-muted-foreground">

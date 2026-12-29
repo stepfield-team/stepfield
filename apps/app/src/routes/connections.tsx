@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG, type ProviderCatalogEntry } from "@stepfield/connectors/catalog";
 import type { ConnectionSummary, ProviderCategory, ProviderId } from "@stepfield/contracts";
-import { Badge, Button, Card, toast } from "@stepfield/ui";
+import { Badge, Button, Card, Input, SegmentedTabs, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -292,41 +292,21 @@ export function ConnectionsPage() {
         ) : null}
       </div>
 
-      {/* Toolbar: Segmented tabs on left, Search + count filter pills on right */}
+      {/* Toolbar: Segmented tabs on left, Search + count filter tabs on right */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Connection type"
-          className="inline-flex items-center rounded-xl border border-sf-line bg-sf-inset p-0.5"
-        >
-          {(
-            [
-              { id: "providers" as const, label: "Providers" },
-              { id: "mcp" as const, label: "MCP connectors" },
-            ] as const
-          ).map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setTab(t.id);
-                  setSearchQuery("");
-                }}
-                className={`h-8 cursor-pointer rounded-[10px] px-3 text-xs font-medium transition-colors ${
-                  active
-                    ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedTabs
+          ariaLabel="Connection type"
+          size="sm"
+          value={tab}
+          onValueChange={(next) => {
+            setTab(next);
+            setSearchQuery("");
+          }}
+          items={[
+            { id: "providers", label: "Providers" },
+            { id: "mcp", label: "MCP connectors" },
+          ]}
+        />
 
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <div className="relative min-w-44 flex-1 sm:w-56 sm:flex-none">
@@ -336,8 +316,9 @@ export function ConnectionsPage() {
               className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden
             />
-            <input
+            <Input
               type="search"
+              size="sm"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={
@@ -346,56 +327,26 @@ export function ConnectionsPage() {
               aria-label={
                 tab === "providers" ? "Search connections" : "Search MCP connectors"
               }
-              className="h-8 w-full rounded-lg border border-sf-line bg-sf-control pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground/80 transition-colors focus:border-sf-line-strong focus:bg-sf-panel focus:outline-none"
+              className="pl-8"
             />
           </div>
 
           {tab === "providers" ? (
-            <div
-              role="group"
-              aria-label="Filter by connection status"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {(
-                [
-                  { id: "all" as const, label: "All", count: providerCounts.all },
-                  {
-                    id: "connected" as const,
-                    label: "Connected",
-                    count: providerCounts.connected,
-                  },
-                  {
-                    id: "not_connected" as const,
-                    label: "Not connected",
-                    count: providerCounts.notConnected,
-                  },
-                ] as const
-              ).map((pill) => {
-                const active = statusFilter === pill.id;
-                return (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setStatusFilter(pill.id)}
-                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors ${
-                      active
-                        ? "bg-foreground text-background"
-                        : "border border-sf-line bg-transparent text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
-                    }`}
-                  >
-                    <span>{pill.label}</span>
-                    <span
-                      className={`font-mono tabular-nums ${
-                        active ? "text-background/75" : "text-muted-foreground/80"
-                      }`}
-                    >
-                      {pill.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedTabs
+              ariaLabel="Filter by connection status"
+              size="sm"
+              value={statusFilter}
+              onValueChange={setStatusFilter}
+              items={[
+                { id: "all", label: "All", count: providerCounts.all },
+                { id: "connected", label: "Connected", count: providerCounts.connected },
+                {
+                  id: "not_connected",
+                  label: "Not connected",
+                  count: providerCounts.notConnected,
+                },
+              ]}
+            />
           ) : null}
         </div>
       </div>
