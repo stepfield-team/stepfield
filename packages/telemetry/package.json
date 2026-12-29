@@ -1,0 +1,26 @@
+{
+  "name": "@stepfield/telemetry",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts",
+    "./log-parser": "./src/log-parser.ts",
+    "./normalizers": "./src/normalizers.ts",
+    "./stores": "./src/stores/index.ts",
+    "./detector": "./src/detector.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@stepfield/contracts": "workspace:*",
+    "@stepfield/crypto": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^7.1.2"
+  }
+}

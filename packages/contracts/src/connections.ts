@@ -83,6 +83,9 @@ export const CreateConnectionSchema = z.object({
     orgSlug: z.string().trim().min(1).max(120).optional(),
     /** Optional regional base URL for PostHog (US/EU/self-hosted) or Sentry EU. */
     regionUrl: z.string().trim().url().max(240).optional(),
+    /** Optional Cloudflare Access Service Token headers for self-hosted Coolify behind Zero Trust. */
+    cfAccessClientId: z.string().trim().min(4).max(256).optional(),
+    cfAccessClientSecret: z.string().trim().min(4).max(512).optional(),
   }),
 });
 export type CreateConnectionInput = z.infer<typeof CreateConnectionSchema>;

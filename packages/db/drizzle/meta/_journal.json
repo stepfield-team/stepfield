@@ -78,6 +78,13 @@
       "when": 1798310000000,
       "tag": "0010_shared_project_services",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798350000000,
+      "tag": "0011_drop_legacy_postgres_metrics",
+      "breakpoints": true
     }
   ]
 }

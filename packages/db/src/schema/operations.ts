@@ -7,7 +7,6 @@ import {
   pgTable,
   text,
   timestamp,
-  unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { projects } from "./governance";
@@ -195,47 +194,6 @@ export const spendSnapshots = pgTable(
   ],
 );
 
-export const analyticsSnapshots = pgTable(
-  "analytics_snapshots",
-  {
-    id: text("id").primaryKey(),
-    organizationId: text("organization_id").notNull(),
-    projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
-    serviceId: text("service_id").references(() => services.id, { onDelete: "set null" }),
-    providerConnectionId: text("provider_connection_id").references(
-      () => providerConnections.id,
-      { onDelete: "set null" },
-    ),
-    provider: text("provider").notNull(),
-    category: text("category").notNull(), // traffic | errors | uptime | email | database | cache | jobs
-    bucketStart: timestamp("bucket_start", { withTimezone: true }).notNull(),
-    bucketEnd: timestamp("bucket_end", { withTimezone: true }).notNull(),
-    metrics: jsonb("metrics").$type<Record<string, number>>().notNull().default({}),
-    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    index("analytics_snapshots_org_cat_bucket_idx").on(
-      table.organizationId,
-      table.category,
-      table.bucketStart,
-    ),
-    index("analytics_snapshots_project_cat_bucket_idx").on(
-      table.projectId,
-      table.category,
-      table.bucketStart,
-    ),
-    unique("analytics_snapshots_unique_bucket")
-      .on(
-        table.organizationId,
-        table.provider,
-        table.serviceId,
-        table.category,
-        table.bucketStart,
-      )
-      .nullsNotDistinct(),
-  ],
-);
-
 export const connectorWebhooks = pgTable(
   "connector_webhooks",
   {
@@ -258,42 +216,6 @@ export const connectorWebhooks = pgTable(
     uniqueIndex("connector_webhooks_provider_delivery_uidx").on(
       table.provider,
       table.deliveryId,
-    ),
-  ],
-);
-
-export const endpointMetricsBuckets = pgTable(
-  "endpoint_metrics_buckets",
-  {
-    id: text("id").primaryKey(),
-    organizationId: text("organization_id").notNull(),
-    projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
-    serviceId: text("service_id")
-      .notNull()
-      .references(() => services.id, { onDelete: "cascade" }),
-    provider: text("provider").notNull(),
-    method: text("method").notNull().default("GET"),
-    routePattern: text("route_pattern").notNull(),
-    repoFilePath: text("repo_file_path"),
-    bucketStart: timestamp("bucket_start", { withTimezone: true }).notNull(),
-    requestCount: integer("request_count").notNull().default(0),
-    count2xx: integer("count_2xx").notNull().default(0),
-    count4xx: integer("count_4xx").notNull().default(0),
-    count5xx: integer("count_5xx").notNull().default(0),
-    p50Ms: doublePrecision("p50_ms"),
-    p95Ms: doublePrecision("p95_ms"),
-    p99Ms: doublePrecision("p99_ms"),
-    source: text("source").notNull().default("log_apm"),
-    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    index("endpoint_metrics_org_bucket_idx").on(table.organizationId, table.bucketStart),
-    index("endpoint_metrics_project_bucket_idx").on(table.projectId, table.bucketStart),
-    uniqueIndex("endpoint_metrics_svc_route_bucket_uidx").on(
-      table.serviceId,
-      table.method,
-      table.routePattern,
-      table.bucketStart,
     ),
   ],
 );
@@ -328,7 +250,5 @@ export type ServiceEdgeRow = typeof serviceEdges.$inferSelect;
 export type DeploymentRow = typeof deployments.$inferSelect;
 export type IncidentRow = typeof incidents.$inferSelect;
 export type SpendSnapshotRow = typeof spendSnapshots.$inferSelect;
-export type AnalyticsSnapshotRow = typeof analyticsSnapshots.$inferSelect;
 export type ConnectorWebhookRow = typeof connectorWebhooks.$inferSelect;
-export type EndpointMetricBucketRow = typeof endpointMetricsBuckets.$inferSelect;
 export type SyntheticProbeRow = typeof syntheticProbes.$inferSelect;

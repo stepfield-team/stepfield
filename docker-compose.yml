@@ -60,3 +60,43 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+
+  stepfield-vm:
+    image: victoriametrics/victoria-metrics:v1.115.0
+    container_name: stepfield-vm
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: host
+    command:
+      - "-retentionPeriod=365d"
+      - "-storageDataPath=/victoria-metrics-data"
+      - "-httpListenAddr=127.0.0.1:8428"
+    volumes:
+      - stepfield_vmdata:/victoria-metrics-data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8428/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  stepfield-clickhouse:
+    image: clickhouse/clickhouse-server:25.3-alpine
+    container_name: stepfield-clickhouse
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: host
+    env_file:
+      - ${SECRETS_DIR:-../secrets}/api.env
+    volumes:
+      - stepfield_chdata:/var/lib/clickhouse
+      - ./dockerfiles/clickhouse/config.d/stepfield-low-mem.xml:/etc/clickhouse-server/config.d/stepfield-low-mem.xml:ro
+      - ./dockerfiles/clickhouse/config.d/listen-localhost.xml:/etc/clickhouse-server/config.d/listen-localhost.xml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  stepfield_vmdata:
+  stepfield_chdata:

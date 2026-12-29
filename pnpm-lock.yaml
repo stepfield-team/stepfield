@@ -217,6 +217,9 @@ importers:
       '@stepfield/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@stepfield/telemetry':
+        specifier: workspace:*
+        version: link:../../packages/telemetry
       hono:
         specifier: 5.0.5
         version: 5.0.5
@@ -495,6 +498,25 @@ importers:
       '@types/react':
         specifier: ^19.2.0
         version: 19.3.4
+      typescript:
+        specifier: ^7.1.2
+        version: 7.1.2
+
+  packages/telemetry:
+    dependencies:
+      '@stepfield/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@stepfield/crypto':
+        specifier: workspace:*
+        version: link:../crypto
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.8
       typescript:
         specifier: ^7.1.2
         version: 7.1.2

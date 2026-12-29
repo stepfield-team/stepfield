@@ -29,6 +29,9 @@ export interface PlanEntitlements {
   /** `null` means unlimited. */
   maxMembersPerOrg: number | null;
   logRetentionDays: number;
+  metricRetentionDays: number;
+  telemetryPollIntervalMinutes: number;
+  maxLogLinesPerPoll: number;
   auditRetentionDays: number;
   aiInsightsEnabled: boolean;
   customMcpPoliciesEnabled: boolean;
@@ -51,6 +54,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     maxServicesPerOrg: 10,
     maxMembersPerOrg: 2,
     logRetentionDays: 7,
+    metricRetentionDays: 7,
+    telemetryPollIntervalMinutes: 10,
+    maxLogLinesPerPoll: 150,
     auditRetentionDays: 7,
     aiInsightsEnabled: false,
     customMcpPoliciesEnabled: false,
@@ -67,6 +73,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     maxServicesPerOrg: null,
     maxMembersPerOrg: 10,
     logRetentionDays: 30,
+    metricRetentionDays: 30,
+    telemetryPollIntervalMinutes: 5,
+    maxLogLinesPerPoll: 400,
     auditRetentionDays: 90,
     aiInsightsEnabled: true,
     customMcpPoliciesEnabled: false,
@@ -83,6 +92,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     maxServicesPerOrg: null,
     maxMembersPerOrg: null,
     logRetentionDays: 365,
+    metricRetentionDays: 365,
+    telemetryPollIntervalMinutes: 2,
+    maxLogLinesPerPoll: 1000,
     auditRetentionDays: 365,
     aiInsightsEnabled: true,
     customMcpPoliciesEnabled: true,
@@ -134,6 +146,9 @@ export const BillingSummarySchema = z.object({
     maxServicesPerOrg: z.number().int().nullable(),
     maxMembersPerOrg: z.number().int().nullable(),
     logRetentionDays: z.number().int(),
+    metricRetentionDays: z.number().int(),
+    telemetryPollIntervalMinutes: z.number().int(),
+    maxLogLinesPerPoll: z.number().int(),
     auditRetentionDays: z.number().int(),
     aiInsightsEnabled: z.boolean(),
     customMcpPoliciesEnabled: z.boolean(),

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PlanTierSchema } from "./billing";
 import { ProviderIdSchema } from "./connections";
 
 export const AnalyticsRangeSchema = z.enum(["24h", "7d", "30d"]);
@@ -137,6 +138,9 @@ export const EndpointMetricRowSchema = z.object({
   p50Ms: z.number().nullable(),
   p95Ms: z.number().nullable(),
   p99Ms: z.number().nullable(),
+  baselineP95Ms: z.number().nullable().optional(),
+  p95DeltaPct: z.number().nullable().optional(),
+  isRegressed: z.boolean().optional(),
   source: z.string(),
 });
 export type EndpointMetricRow = z.infer<typeof EndpointMetricRowSchema>;
@@ -209,6 +213,13 @@ export const DatabaseServiceTelemetrySchema = z.object({
   activeConnections: z.number().nullable(),
   maxConnections: z.number().nullable(),
   cacheHitRatioPct: z.number().nullable(),
+  cpuPct: z.number().nullable().optional(),
+  memoryPct: z.number().nullable().optional(),
+  deadlocks: z.number().nullable().optional(),
+  seqScans: z.number().nullable().optional(),
+  txidExhaustionPct: z.number().nullable().optional(),
+  replicationLagBytes: z.number().nullable().optional(),
+  advisorsCount: z.number().int().nullable().optional(),
   quotaPct: z.number().nullable(),
   projectedDaysToLimit: z.number().nullable(),
 });
@@ -248,6 +259,10 @@ export const CacheServiceTelemetrySchema = z.object({
   monthlyRequests: z.number().nullable(),
   monthlyBudgetUsd: z.number().nullable(),
   monthlyBillingUsd: z.number().nullable(),
+  readOps: z.number().nullable().optional(),
+  writeOps: z.number().nullable().optional(),
+  activeConnections: z.number().nullable().optional(),
+  keysTotal: z.number().nullable().optional(),
 });
 export type CacheServiceTelemetry = z.infer<typeof CacheServiceTelemetrySchema>;
 
@@ -309,6 +324,11 @@ export const ComputeSeriesPointSchema = z.object({
   label: z.string(),
   cpuPct: z.number().nullable(),
   memoryMb: z.number().nullable(),
+  memoryPct: z.number().nullable().optional(),
+  diskPct: z.number().nullable().optional(),
+  networkTxKbps: z.number().nullable().optional(),
+  deployMarkers: z.array(DeployMarkerSchema).optional(),
+  hasSpike: z.boolean().optional(),
 });
 export type ComputeSeriesPoint = z.infer<typeof ComputeSeriesPointSchema>;
 
@@ -318,9 +338,93 @@ export const ComputeAnalyticsSchema = z.object({
   peakCpuPct: z.number().nullable(),
   avgMemoryMb: z.number().nullable(),
   peakMemoryMb: z.number().nullable(),
+  avgMemoryPct: z.number().nullable().optional(),
+  peakDiskPct: z.number().nullable().optional(),
   series: z.array(ComputeSeriesPointSchema),
 });
 export type ComputeAnalytics = z.infer<typeof ComputeAnalyticsSchema>;
+
+export const TelemetryEngineStatusSchema = z.object({
+  metricsOnline: z.boolean(),
+  logsOnline: z.boolean(),
+  planTier: PlanTierSchema,
+  logRetentionDays: z.number().int(),
+  metricRetentionDays: z.number().int(),
+  pollIntervalMinutes: z.number().int(),
+});
+export type TelemetryEngineStatus = z.infer<typeof TelemetryEngineStatusSchema>;
+
+export const ActiveSpikeSchema = z.object({
+  id: z.string(),
+  severity: z.enum(["critical", "warning"]),
+  category: z.enum(["compute", "database", "cache", "http_route", "http_errors"]),
+  serviceId: z.string(),
+  serviceName: z.string(),
+  provider: ProviderIdSchema,
+  projectId: z.string().nullable(),
+  title: z.string(),
+  summary: z.string(),
+  metricBadge: z.string(),
+  routePattern: z.string().nullable(),
+  suspectedCommitSha: z.string().nullable(),
+  detectedAt: z.string(),
+});
+export type ActiveSpike = z.infer<typeof ActiveSpikeSchema>;
+
+export const ContainerTelemetryRowSchema = z.object({
+  serviceId: z.string(),
+  serviceName: z.string(),
+  provider: ProviderIdSchema,
+  kind: z.string(),
+  region: z.string().nullable(),
+  status: z.string(),
+  statusReason: z.string().nullable(),
+  cpuPct: z.number().nullable(),
+  peakCpuPct: z.number().nullable(),
+  memoryBytes: z.number().nullable(),
+  memoryLimitBytes: z.number().nullable(),
+  memoryPct: z.number().nullable(),
+  diskPct: z.number().nullable(),
+  networkRxBps: z.number().nullable(),
+  networkTxBps: z.number().nullable(),
+  load1m: z.number().nullable(),
+  activeConnections: z.number().nullable(),
+  maxConnections: z.number().nullable(),
+  cpuSparkline: z.array(z.number()),
+  memorySparkline: z.array(z.number()),
+  activeSpikeCount: z.number().int(),
+});
+export type ContainerTelemetryRow = z.infer<typeof ContainerTelemetryRowSchema>;
+
+export const ServiceMetricsSeriesPointSchema = z.object({
+  bucket: z.string(),
+  label: z.string(),
+  cpuPct: z.number().nullable(),
+  memoryMb: z.number().nullable(),
+  memoryPct: z.number().nullable(),
+  diskPct: z.number().nullable(),
+  networkTxKbps: z.number().nullable(),
+  activeConnections: z.number().nullable(),
+  latencyP95Ms: z.number().nullable(),
+  requests: z.number(),
+  errors5xx: z.number(),
+});
+export type ServiceMetricsSeriesPoint = z.infer<typeof ServiceMetricsSeriesPointSchema>;
+
+export const ServiceMetricsDetailSchema = z.object({
+  serviceId: z.string(),
+  serviceName: z.string(),
+  provider: ProviderIdSchema,
+  kind: z.string(),
+  range: AnalyticsRangeSchema,
+  generatedAt: z.string(),
+  telemetryEngine: TelemetryEngineStatusSchema,
+  latest: ContainerTelemetryRowSchema,
+  series: z.array(ServiceMetricsSeriesPointSchema),
+  endpoints: z.array(EndpointMetricRowSchema),
+  spikes: z.array(ActiveSpikeSchema),
+});
+export type ServiceMetricsDetail = z.infer<typeof ServiceMetricsDetailSchema>;
 
 export const RiskRadarItemSchema = z.object({
   id: z.string(),
@@ -361,6 +465,40 @@ export const ProjectAnalyticsRowSchema = z.object({
   quotaRiskPct: z.number().nullable().optional(),
 });
 export type ProjectAnalyticsRow = z.infer<typeof ProjectAnalyticsRowSchema>;
+
+export const ProviderTelemetryNoticeSchema = z.object({
+  provider: ProviderIdSchema,
+  displayName: z.string(),
+  message: z.string(),
+  detectedAt: z.string().nullable(),
+});
+export type ProviderTelemetryNotice = z.infer<typeof ProviderTelemetryNoticeSchema>;
+
+export const ActivityHeatmapCellSchema = z.object({
+  /** 0 = Mon .. 6 = Sun */
+  day: z.number().int().min(0).max(6),
+  /** 0..23 UTC */
+  hour: z.number().int().min(0).max(23),
+  count: z.number().int(),
+  level: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+});
+export type ActivityHeatmapCell = z.infer<typeof ActivityHeatmapCellSchema>;
+
+export const ActivityHeatmapSchema = z.object({
+  cells: z.array(ActivityHeatmapCellSchema),
+  busiestLabel: z.string().nullable(),
+  totalEvents: z.number().int(),
+  source: z.enum(["http", "probes", "deploys"]),
+});
+export type ActivityHeatmap = z.infer<typeof ActivityHeatmapSchema>;
+
+export const DailyLatencyBarSchema = z.object({
+  label: z.string(),
+  p50Ms: z.number().nullable(),
+  p95Ms: z.number().nullable(),
+  isPeak: z.boolean(),
+});
+export type DailyLatencyBar = z.infer<typeof DailyLatencyBarSchema>;
 
 export const AnalyticsSummarySchema = z.object({
   scope: z.enum(["organization", "project"]),
@@ -413,6 +551,12 @@ export const AnalyticsSummarySchema = z.object({
   cache: CacheAnalyticsSchema,
   jobs: JobsAnalyticsSchema,
   compute: ComputeAnalyticsSchema,
+  telemetryEngine: TelemetryEngineStatusSchema,
+  activeSpikes: z.array(ActiveSpikeSchema),
+  containers: z.array(ContainerTelemetryRowSchema),
+  providerNotices: z.array(ProviderTelemetryNoticeSchema),
+  activityHeatmap: ActivityHeatmapSchema,
+  dailyLatency: z.array(DailyLatencyBarSchema),
   riskRadar: z.array(RiskRadarItemSchema),
   projectBreakdown: z.array(ProjectAnalyticsRowSchema),
 });

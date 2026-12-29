@@ -1,0 +1,17 @@
+<clickhouse>
+  <!-- Lean single-VPS telemetry profile for Stepfield logs & HTTP route events -->
+  <max_server_memory_usage_to_ram_ratio>0.35</max_server_memory_usage_to_ram_ratio>
+  <mark_cache_size>134217728</mark_cache_size>
+  <uncompressed_cache_size>67108864</uncompressed_cache_size>
+  <max_concurrent_queries>40</max_concurrent_queries>
+
+  <!-- Disable verbose internal ClickHouse system logs that consume disk on small VPS instances -->
+  <query_log remove="1" />
+  <query_thread_log remove="1" />
+  <part_log remove="1" />
+  <metric_log remove="1" />
+  <asynchronous_metric_log remove="1" />
+  <trace_log remove="1" />
+  <processors_profile_log remove="1" />
+  <text_log remove="1" />
+</clickhouse>

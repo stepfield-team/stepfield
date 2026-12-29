@@ -82,3 +82,14 @@ test("migration 0010 uses idempotent DDL and ON CONFLICT DO NOTHING backfill", (
   assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0010 must use IF NOT EXISTS");
   assert.match(sql, /ON CONFLICT\s*\("project_id",\s*"service_id"\)\s*DO NOTHING/i);
 });
+
+test("migration 0011 uses idempotent DROP TABLE IF EXISTS for legacy metric tables", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0011_drop_legacy_postgres_metrics.sql"),
+    "utf8",
+  );
+  const dropTables = sql.match(/DROP TABLE\s+(?!IF EXISTS)/gi) ?? [];
+  assert.equal(dropTables.length, 0, "all DROP TABLE statements in 0011 must use IF EXISTS");
+  assert.match(sql, /analytics_snapshots/i);
+  assert.match(sql, /endpoint_metrics_buckets/i);
+});
