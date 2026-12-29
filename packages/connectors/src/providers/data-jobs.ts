@@ -2,6 +2,7 @@ import { basicAuthHeaders, bearerHeaders, providerFetch, safeIsoDate } from "../
 import type {
   ConnectorAnalyticsSample,
   ConnectorCredentials,
+  ConnectorLogEntry,
   ConnectorSpendSample,
   ConnectorVerifyResult,
   ProviderConnector,
@@ -24,6 +25,7 @@ export function createSupabaseConnector(
     capabilities: {
       canFetchAnalytics: true,
       canFetchSpend: false,
+      canTailLogs: true,
     },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
@@ -141,8 +143,51 @@ export function createSupabaseConnector(
     async listDeployments() {
       return [];
     },
-    async tailLogs() {
-      return [];
+    async tailLogs(creds, options): Promise<ConnectorLogEntry[]> {
+      const ref = options?.resourceId ?? creds.projectRef;
+      if (!ref) return [];
+      const limit = Math.min(options?.limit ?? 60, 150);
+      try {
+        const sql = `SELECT id, timestamp, event_message, metadata FROM logs WHERE source_name IN ('postgres_logs', 'edge_logs') ORDER BY timestamp DESC LIMIT ${limit}`;
+        const qs = new URLSearchParams({ sql });
+        const res = await providerFetch(
+          fetchImpl,
+          `${SUPABASE_API}/projects/${encodeURIComponent(ref)}/analytics/endpoints/logs?${qs.toString()}`,
+          { headers: bearerHeaders(creds.token) },
+        );
+        if (!res.ok) return [];
+        const body = (await res.json().catch(() => null)) as {
+          result?: Array<{
+            id?: string;
+            timestamp?: number | string;
+            event_message?: string;
+          }>;
+        } | null;
+        return (body?.result ?? []).map((row, idx) => {
+          const msg = row.event_message ?? "";
+          const lower = msg.toLowerCase();
+          const tsVal =
+            typeof row.timestamp === "number"
+              ? new Date(row.timestamp > 1e15 ? row.timestamp / 1000 : row.timestamp)
+              : row.timestamp
+                ? new Date(row.timestamp)
+                : new Date();
+          return {
+            id: row.id ?? `supa-log-${ref}-${idx}`,
+            timestamp: Number.isNaN(tsVal.getTime()) ? new Date().toISOString() : tsVal.toISOString(),
+            level: /\b(error|fatal|panic)\b/.test(lower)
+              ? "error"
+              : /\bwarn/.test(lower)
+                ? "warn"
+                : "info",
+            serviceName: ref,
+            deploymentId: null,
+            message: msg,
+          };
+        });
+      } catch {
+        return [];
+      }
     },
 
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
@@ -150,64 +195,112 @@ export function createSupabaseConnector(
       if (refs.length === 0) return [];
       const out: ConnectorAnalyticsSample[] = [];
       const now = new Date();
-      const hourStart = new Date(
-        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()),
-      );
-      const hourEnd = new Date(hourStart.getTime() + 3_600_000);
+      const bucketStart = new Date(Math.floor(now.getTime() / 300_000) * 300_000);
+      const bucketEnd = new Date(bucketStart.getTime() + 300_000);
 
       for (const ref of refs) {
         try {
-          const res = await providerFetch(
-            fetchImpl,
-            `${SUPABASE_API}/projects/${encodeURIComponent(ref)}/analytics/metrics`,
-            { headers: bearerHeaders(creds.token) },
-          );
-          if (!res.ok) continue;
-          const text = await res.text();
-          if (!text) continue;
-
-          const readMetricSum = (name: string): number | null => {
-            const re = new RegExp(`^${name}(?:\\{[^}]*\\})?\\s+([0-9eE.+\\-]+)`, "gm");
-            let total = 0;
-            let hits = 0;
-            let m: RegExpExecArray | null;
-            while ((m = re.exec(text)) !== null) {
-              const v = Number(m[1]);
-              if (Number.isFinite(v)) {
-                total += v;
-                hits++;
-              }
-            }
-            return hits > 0 ? total : null;
-          };
-
-          const activeConnections = readMetricSum("pg_stat_database_numbackends");
-          const maxConnections = readMetricSum("pg_settings_max_connections");
-          const blksHit = readMetricSum("pg_stat_database_blks_hit");
-          const blksRead = readMetricSum("pg_stat_database_blks_read");
-          const dbSizeBytes = readMetricSum("pg_database_size_bytes");
-          const cacheHitRatioPct =
-            blksHit !== null && blksRead !== null && blksHit + blksRead > 0
-              ? Number(((blksHit / (blksHit + blksRead)) * 100).toFixed(1))
-              : null;
+          const [promRes, advRes] = await Promise.allSettled([
+            providerFetch(
+              fetchImpl,
+              `${SUPABASE_API}/projects/${encodeURIComponent(ref)}/analytics/metrics`,
+              { headers: bearerHeaders(creds.token) },
+            ),
+            providerFetch(
+              fetchImpl,
+              `${SUPABASE_API}/projects/${encodeURIComponent(ref)}/advisors/performance`,
+              { headers: bearerHeaders(creds.token) },
+            ),
+          ]);
 
           const metrics: Record<string, number> = {};
-          if (activeConnections !== null) metrics.activeConnections = Math.round(activeConnections);
-          if (maxConnections !== null && maxConnections > 0) metrics.maxConnections = Math.round(maxConnections);
-          if (cacheHitRatioPct !== null) metrics.cacheHitRatioPct = cacheHitRatioPct;
-          if (dbSizeBytes !== null) metrics.storageMb = Math.round(dbSizeBytes / (1024 * 1024));
+
+          if (promRes.status === "fulfilled" && promRes.value.ok) {
+            const text = await promRes.value.text();
+            if (text) {
+              const readMetricSum = (name: string, labelFilter?: string): number | null => {
+                const re = new RegExp(`^${name}(?:\\{([^}]*)\\})?\\s+([0-9eE.+\\-]+)`, "gm");
+                let total = 0;
+                let hits = 0;
+                let m: RegExpExecArray | null;
+                while ((m = re.exec(text)) !== null) {
+                  if (labelFilter && !(m[1] ?? "").includes(labelFilter)) continue;
+                  const v = Number(m[2]);
+                  if (Number.isFinite(v)) {
+                    total += v;
+                    hits++;
+                  }
+                }
+                return hits > 0 ? total : null;
+              };
+
+              const activeConnections = readMetricSum("pg_stat_database_numbackends");
+              const maxConnections = readMetricSum("pg_settings_max_connections");
+              const blksHit = readMetricSum("pg_stat_database_blks_hit");
+              const blksRead = readMetricSum("pg_stat_database_blks_read");
+              const dbSizeBytes = readMetricSum("pg_database_size_bytes");
+              const deadlocks = readMetricSum("pg_stat_database_deadlocks");
+              const seqScans = readMetricSum("pg_stat_user_tables_seq_scan");
+              const memTotal = readMetricSum("node_memory_MemTotal_bytes");
+              const memAvail = readMetricSum("node_memory_MemAvailable_bytes");
+              const fsTotal = readMetricSum("node_filesystem_size_bytes");
+              const fsAvail = readMetricSum("node_filesystem_avail_bytes");
+              const cpuIdle = readMetricSum("node_cpu_seconds_total", 'mode="idle"');
+              const cpuAll = readMetricSum("node_cpu_seconds_total");
+              const diskIops =
+                (readMetricSum("node_disk_reads_completed_total") ?? 0) +
+                (readMetricSum("node_disk_writes_completed_total") ?? 0);
+
+              const cacheHitRatioPct =
+                blksHit !== null && blksRead !== null && blksHit + blksRead > 0
+                  ? Number(((blksHit / (blksHit + blksRead)) * 100).toFixed(1))
+                  : null;
+
+              if (activeConnections !== null) metrics.activeConnections = Math.round(activeConnections);
+              if (maxConnections !== null && maxConnections > 0) metrics.maxConnections = Math.round(maxConnections);
+              if (cacheHitRatioPct !== null) metrics.cacheHitRatioPct = cacheHitRatioPct;
+              if (dbSizeBytes !== null) {
+                metrics.storageBytes = Math.round(dbSizeBytes);
+                metrics.storageMb = Math.round(dbSizeBytes / (1024 * 1024));
+              }
+              if (deadlocks !== null) metrics.deadlocks = Math.round(deadlocks);
+              if (seqScans !== null) metrics.seqScans = Math.round(seqScans);
+              if (memTotal !== null && memTotal > 0 && memAvail !== null) {
+                metrics.memoryPct = Number((((memTotal - memAvail) / memTotal) * 100).toFixed(1));
+                metrics.memoryBytes = Math.round(memTotal - memAvail);
+              }
+              if (fsTotal !== null && fsTotal > 0 && fsAvail !== null) {
+                metrics.diskPct = Number((((fsTotal - fsAvail) / fsTotal) * 100).toFixed(1));
+              }
+              if (cpuAll !== null && cpuAll > 0 && cpuIdle !== null) {
+                metrics.cpuPct = Number(
+                  Math.max(0, Math.min(100, ((cpuAll - cpuIdle) / cpuAll) * 100)).toFixed(1),
+                );
+              }
+              if (diskIops > 0) metrics.diskIops = Math.round(diskIops);
+            }
+          }
+
+          if (advRes.status === "fulfilled" && advRes.value.ok) {
+            const advBody = (await advRes.value.json().catch(() => null)) as {
+              lints?: unknown[];
+            } | null;
+            if (Array.isArray(advBody?.lints)) {
+              metrics.advisorsCount = advBody.lints.length;
+            }
+          }
 
           if (Object.keys(metrics).length > 0) {
             out.push({
               serviceExternalId: ref,
               category: "database",
-              bucketStart: hourStart,
-              bucketEnd: hourEnd,
+              bucketStart,
+              bucketEnd,
               metrics,
             });
           }
         } catch {
-          // Gracefully skip if token lacks Prometheus metrics access.
+          // Gracefully skip if token lacks Prometheus/advisor access.
         }
       }
       return out;
@@ -699,7 +792,7 @@ export function createUpstashConnector(
       if (!creds.email?.trim()) return [];
       const ids = options.resourceIds ?? [];
       const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
-      const period = spanHours <= 24 ? "1d" : "7d";
+      const period = spanHours <= 3 ? "1h" : spanHours <= 24 ? "1d" : "7d";
       const out: ConnectorAnalyticsSample[] = [];
 
       type XYPoint = { x?: string; y?: number };
@@ -716,6 +809,9 @@ export function createUpstashConnector(
           total_monthly_write_requests?: number;
           hit_rate?: number;
           current_storage?: number;
+          keyspace?: number;
+          total_keys?: number;
+          connections?: number;
           throughput?: XYPoint[];
           hits?: XYPoint[];
           misses?: XYPoint[];
@@ -819,6 +915,18 @@ export function createUpstashConnector(
                 latencyP99Ms: Number(b.latP99Max.toFixed(2)),
                 storageBytes: b.storageBytes || (stats.current_storage ?? 0),
                 monthlyRequests: stats.total_monthly_requests ?? 0,
+                ...(typeof stats.total_monthly_read_requests === "number"
+                  ? { readRequests: stats.total_monthly_read_requests }
+                  : {}),
+                ...(typeof stats.total_monthly_write_requests === "number"
+                  ? { writeRequests: stats.total_monthly_write_requests }
+                  : {}),
+                ...(typeof stats.connections === "number"
+                  ? { activeConnections: stats.connections }
+                  : {}),
+                ...(typeof (stats.keyspace ?? stats.total_keys) === "number"
+                  ? { keysTotal: (stats.keyspace ?? stats.total_keys)! }
+                  : {}),
               },
             });
           }
@@ -834,11 +942,17 @@ export function createUpstashConnector(
             bucketEnd: new Date(dayStart.getTime() + 86_400_000),
             metrics: {
               commands: stats.total_monthly_requests ?? 0,
-              readCommands: stats.total_monthly_read_requests ?? 0,
-              writeCommands: stats.total_monthly_write_requests ?? 0,
+              readRequests: stats.total_monthly_read_requests ?? 0,
+              writeRequests: stats.total_monthly_write_requests ?? 0,
               hitRatePct: Number(((stats.hit_rate ?? 0) * 100).toFixed(1)),
               storageBytes: stats.current_storage ?? 0,
               monthlyRequests: stats.total_monthly_requests ?? 0,
+              ...(typeof stats.connections === "number"
+                ? { activeConnections: stats.connections }
+                : {}),
+              ...(typeof (stats.keyspace ?? stats.total_keys) === "number"
+                ? { keysTotal: (stats.keyspace ?? stats.total_keys)! }
+                : {}),
             },
           });
         }
@@ -963,6 +1077,7 @@ export function createInngestConnector(
     capabilities: {
       canFetchAnalytics: true,
       canFetchSpend: false,
+      canTailLogs: true,
     },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {
@@ -1243,6 +1358,7 @@ export function createTriggerDevConnector(
     capabilities: {
       canFetchAnalytics: true,
       canFetchSpend: false,
+      canTailLogs: true,
     },
 
     async verify(creds: ConnectorCredentials): Promise<ConnectorVerifyResult> {

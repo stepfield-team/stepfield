@@ -8,6 +8,7 @@ import { createAuth } from "@stepfield/auth/server";
 import { createStepfieldMcpGuard } from "@stepfield/auth/verify";
 import { parseKekRing } from "@stepfield/crypto";
 import { createDb } from "@stepfield/db/client";
+import { createTelemetryEngine } from "@stepfield/telemetry";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ApiEnvVariables, ApiServices } from "./context";
@@ -15,6 +16,7 @@ import { createResendEmailSender } from "./email";
 import { loadEnv } from "./env";
 import { StepfieldEventBus } from "./events";
 import { createStepfieldInngest } from "./jobs/inngest";
+import { pollDueOrganizationsTelemetry } from "./jobs/analytics-sync";
 import { handleProtectedMcpRequest } from "./mcp/server";
 import { createApiV1Router } from "./routes/index";
 
@@ -40,6 +42,13 @@ const trustedOrigins = Array.from(
 
 const dbBundle = createDb({ connectionString: env.DATABASE_URL });
 const redis = createStepfieldRedis(env.REDIS_URL);
+const telemetry = createTelemetryEngine({
+  victoriaMetricsUrl: env.VICTORIA_METRICS_URL,
+  clickhouseUrl: env.CLICKHOUSE_URL,
+  clickhouseUser: env.CLICKHOUSE_USER,
+  clickhousePassword: env.CLICKHOUSE_PASSWORD,
+  clickhouseDatabase: env.CLICKHOUSE_DATABASE,
+});
 const events = new StepfieldEventBus();
 
 const kekRing = env.STEPFIELD_KEK_BASE64
@@ -119,6 +128,7 @@ const auth = createAuth({
 const services: ApiServices = {
   db: dbBundle.db,
   redis,
+  telemetry,
   auth,
   kekRing,
   kekVersion: env.STEPFIELD_KEK_VERSION,
@@ -280,12 +290,25 @@ function isApiFace(hostHeader: string | undefined): boolean {
 app.get("/health", async (c) => {
   try {
     await dbBundle.ping();
-    const redisPong = await redis.ping();
+    const [redisPong, telemetryHealth] = await Promise.all([
+      redis.ping(),
+      telemetry.checkHealth(),
+    ]);
     return c.json({
       ok: true,
       service: "stepfield-api",
       postgres: "ok",
       redis: redisPong === "PONG" ? "ok" : redisPong,
+      victoriaMetrics: telemetryHealth.metricsOnline
+        ? "ok"
+        : telemetry.vm.isConfigured()
+          ? "unreachable"
+          : "unconfigured",
+      clickhouse: telemetryHealth.logsOnline
+        ? "ok"
+        : telemetry.clickhouse.isConfigured()
+          ? "unreachable"
+          : "unconfigured",
       emailConfigured: Boolean(emailSender),
       vaultConfigured: Boolean(kekRing),
       inngestConfigured: services.inngestEnabled,
@@ -417,6 +440,34 @@ if (env.STEPFIELD_AUTO_MIGRATE) {
   }
 }
 
+if (telemetry.clickhouse.isConfigured()) {
+  try {
+    const chReady = await telemetry.clickhouse.ensureSchema();
+    logJson(chReady ? "info" : "warn", {
+      msg: chReady ? "clickhouse_schema_ready" : "clickhouse_schema_unavailable",
+    });
+  } catch (err) {
+    logJson("warn", {
+      msg: "clickhouse_schema_init_skipped",
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+// Self-hosted background polling loop when Inngest cron isn't configured (Redis-locked across replicas)
+let backgroundTelemetryTimer: ReturnType<typeof setInterval> | null = null;
+if (!services.inngestEnabled && (telemetry.vm.isConfigured() || telemetry.clickhouse.isConfigured())) {
+  backgroundTelemetryTimer = setInterval(() => {
+    void pollDueOrganizationsTelemetry(services).catch((err) => {
+      logJson("warn", {
+        msg: "background_telemetry_poll_error",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }, 120_000);
+  backgroundTelemetryTimer.unref();
+}
+
 const server = serve(
   {
     fetch: app.fetch,
@@ -448,6 +499,11 @@ async function shutdown(signal: string) {
     process.exit(1);
   }, 10_000);
   forceExit.unref();
+
+  if (backgroundTelemetryTimer) {
+    clearInterval(backgroundTelemetryTimer);
+    backgroundTelemetryTimer = null;
+  }
 
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await Promise.allSettled([dbBundle.close(), redis.quit()]);

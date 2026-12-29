@@ -1315,4 +1315,170 @@ describe("Phase 1 zero-extra-analytics telemetry & log-derived endpoint APM", ()
     assert.equal(upSamples[0]?.metrics.latencyP50Ms, 1.4);
     assert.equal(upSamples[0]?.metrics.latencyP99Ms, 6.2);
   });
+
+  it("pulls container CPU/RAM/disk/HTTP metrics from Coolify Sentinel, Fly.io Prometheus, Railway, and Vercel Observability", async () => {
+    const coolify = getConnector("coolify", async (url) => {
+      const target = String(url);
+      if (target.includes("/applications/app_1/metrics")) {
+        return new Response(
+          JSON.stringify({
+            cpu: [{ timestamp_ms: 1766700000000, value: 64.5 }],
+            memory: [{ timestamp_ms: 1766700000000, value: 71.2 }],
+            disk: [{ timestamp_ms: 1766700000000, value: 44.0 }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    const coolSamples = await coolify.fetchAnalytics!(
+      { token: "1|tok", regionUrl: "https://coolify.example.com" },
+      {
+        resourceIds: ["app_1"],
+        since: new Date("2026-12-25T20:00:00Z"),
+        until: new Date("2026-12-25T21:00:00Z"),
+      },
+    );
+    assert.equal(coolSamples.length, 1);
+    assert.equal(coolSamples[0]?.category, "compute");
+    assert.equal(coolSamples[0]?.metrics.cpuPct, 64.5);
+    assert.equal(coolSamples[0]?.metrics.memoryPct, 71.2);
+    assert.equal(coolSamples[0]?.metrics.diskPct, 44);
+
+    const fly = getConnector("fly", async (url) => {
+      const target = String(url);
+      if (target.includes("cpu_seconds")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: { result: [{ metric: { app: "api-prod" }, values: [[1766700000, "48.2"]] }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("memory_rss")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: { result: [{ metric: { app: "api-prod" }, values: [[1766700000, "536870912"]] }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("memory_mem_total")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: { result: [{ metric: { app: "api-prod" }, values: [[1766700000, "1073741824"]] }] },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ status: "success", data: { result: [] } }), {
+        status: 200,
+      });
+    });
+    const flySamples = await fly.fetchAnalytics!(
+      { token: "FlyV1 test", orgSlug: "acme" },
+      {
+        resourceIds: ["api-prod"],
+        since: new Date("2026-12-25T20:00:00Z"),
+        until: new Date("2026-12-25T21:00:00Z"),
+      },
+    );
+    assert.equal(flySamples.length, 1);
+    assert.equal(flySamples[0]?.metrics.cpuPct, 48.2);
+    assert.equal(flySamples[0]?.metrics.memoryPct, 50);
+
+    const vercel = getConnector("vercel", async (url) => {
+      if (String(url).includes("/v1/observability/metrics")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                timestamp: "2026-12-25T20:05:00Z",
+                dimensions: { requestPath: "/filter", requestMethod: "GET" },
+                requests: 85,
+                p95_ms: 1420,
+                active_cpu_ms: 910,
+                peak_mem_mb: 768,
+                prov_mem_mb: 1024,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    const vSamples = await vercel.fetchAnalytics!(
+      { token: "vcp_tok", teamId: "team_1" },
+      {
+        resourceIds: ["prj_1"],
+        since: new Date("2026-12-25T20:00:00Z"),
+        until: new Date("2026-12-25T21:00:00Z"),
+      },
+    );
+    assert.equal(vSamples.length, 2);
+    const httpSample = vSamples.find((s) => s.category === "http");
+    const compSample = vSamples.find((s) => s.category === "compute");
+    assert.equal(httpSample?.routePattern, "/filter");
+    assert.equal(httpSample?.metrics.p95Ms, 1420);
+    assert.equal(compSample?.metrics.memoryPct, 75);
+  });
+
+  it("Coolify detects Cloudflare Access HTML gate on first call and forwards Service Token headers", async () => {
+    let blockedCalls = 0;
+    const blockedCoolify = getConnector("coolify", async () => {
+      blockedCalls++;
+      return new Response(
+        "<!DOCTYPE html><html><head><title>Sign in ・ Cloudflare Access</title></head></html>",
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
+    });
+    const verifyRes = await blockedCoolify.verify({
+      token: "1|tok",
+      regionUrl: "https://ops.anilight.live",
+    });
+    assert.equal(verifyRes.ok, false);
+    assert.match(verifyRes.message ?? "", /Cloudflare Access/i);
+
+    blockedCalls = 0;
+    await assert.rejects(
+      () =>
+        blockedCoolify.fetchAnalytics!(
+          { token: "1|tok", regionUrl: "https://ops.anilight.live" },
+          {
+            resourceIds: ["a1", "a2", "a3", "a4", "a5"],
+            since: new Date("2026-12-25T20:00:00Z"),
+            until: new Date("2026-12-25T21:00:00Z"),
+          },
+        ),
+      /Cloudflare Access/i,
+    );
+    // Must fail fast on the very first preflight call instead of hammering every resource
+    assert.equal(blockedCalls, 1);
+
+    // Service Token headers are forwarded cleanly when provided
+    let seenClientId: string | null = null;
+    let seenClientSecret: string | null = null;
+    const cfCoolify = getConnector("coolify", async (_url, init) => {
+      const h = new Headers(init?.headers);
+      seenClientId = h.get("CF-Access-Client-Id");
+      seenClientSecret = h.get("CF-Access-Client-Secret");
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const okRes = await cfCoolify.verify({
+      token: "1|tok",
+      regionUrl: "https://ops.anilight.live",
+      cfAccessClientId: "abc123.access",
+      cfAccessClientSecret: "secret-val",
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(seenClientId, "abc123.access");
+    assert.equal(seenClientSecret, "secret-val");
+  });
 });

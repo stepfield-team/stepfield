@@ -2,12 +2,14 @@ import type { StepfieldAuth } from "@stepfield/auth/server";
 import type { ProviderOAuthEnv } from "@stepfield/connectors/oauth";
 import type { KekRing } from "@stepfield/crypto";
 import type { StepfieldDb } from "@stepfield/db/client";
+import type { StepfieldTelemetryEngine } from "@stepfield/telemetry";
 import type { Redis } from "ioredis";
 import type { StepfieldEventBus } from "./events";
 
 export interface ApiServices {
   db: StepfieldDb;
   redis: Redis;
+  telemetry: StepfieldTelemetryEngine;
   auth: StepfieldAuth;
   kekRing: KekRing | null;
   kekVersion: number;

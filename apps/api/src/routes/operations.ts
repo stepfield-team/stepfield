@@ -21,6 +21,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
+import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials } from "../lib/credentials";
 import {
   linkServicesToProject,
@@ -761,7 +762,50 @@ export function createOperationsRouter(api: ApiServices) {
     const deploymentId = c.req.query("deploymentId")?.trim() || undefined;
     const projectId = c.req.query("projectId")?.trim() || null;
     const serviceId = c.req.query("serviceId")?.trim() || null;
-    const limit = Math.min(Number(c.req.query("limit") ?? 60), 200);
+    const routePattern = c.req.query("routePattern")?.trim() || null;
+    const search = c.req.query("search")?.trim() || null;
+    const rawLevel = c.req.query("level")?.trim() || null;
+    const level =
+      rawLevel === "info" || rawLevel === "warn" || rawLevel === "error" ? rawLevel : null;
+    const limit = Math.min(Number(c.req.query("limit") ?? 150), 500);
+
+    const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
+    const retentionDays = planCtx.entitlements.logRetentionDays;
+    const retentionSince = new Date(Date.now() - retentionDays * 86_400_000);
+
+    // 1. Prefer ClickHouse persistent plan-retained redacted logs (enforces org plan retentionDays)
+    if (api.telemetry.clickhouse.isConfigured() && !deploymentId) {
+      try {
+        const chLogs = await api.telemetry.clickhouse.queryLogs({
+          orgId: actor.organizationId,
+          projectId,
+          serviceId,
+          level,
+          routePattern,
+          search,
+          since: retentionSince,
+          limit,
+        });
+        if (chLogs.length > 0) {
+          return c.json({
+            items: chLogs.map((row) => ({
+              id: row.id,
+              timestamp: row.timestamp,
+              level: row.level,
+              provider: row.provider,
+              serviceName: row.serviceName,
+              deploymentId: row.deploymentId,
+              message: row.message,
+            })),
+            retentionDays,
+            planTier: planCtx.plan,
+            source: "clickhouse" as const,
+          });
+        }
+      } catch {
+        // Gracefully fall through to live provider tailing when ClickHouse is unreachable.
+      }
+    }
 
     const entries: LogEntry[] = [];
 
@@ -830,7 +874,12 @@ export function createOperationsRouter(api: ApiServices) {
         }
       }
       entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
-      return c.json({ items: entries.slice(0, limit) });
+      return c.json({
+        items: entries.slice(0, limit),
+        retentionDays,
+        planTier: planCtx.plan,
+        source: "live_tail" as const,
+      });
     }
 
     if (projectId) {
@@ -843,7 +892,7 @@ export function createOperationsRouter(api: ApiServices) {
           const batch = await connector.tailLogs(creds, {
             resourceId: svc.externalId,
             deploymentId,
-            limit: Math.min(25, limit),
+            limit: Math.min(40, limit),
           });
           for (const item of batch) {
             entries.push({
@@ -861,7 +910,12 @@ export function createOperationsRouter(api: ApiServices) {
         }
       }
       entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
-      return c.json({ items: entries.slice(0, limit) });
+      return c.json({
+        items: entries.slice(0, limit),
+        retentionDays,
+        planTier: planCtx.plan,
+        source: "live_tail" as const,
+      });
     }
 
     for (const conn of conns) {
@@ -887,7 +941,12 @@ export function createOperationsRouter(api: ApiServices) {
     }
 
     entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
-    return c.json({ items: entries.slice(0, limit) });
+    return c.json({
+      items: entries.slice(0, limit),
+      retentionDays,
+      planTier: planCtx.plan,
+      source: "live_tail" as const,
+    });
   });
 
   return router;

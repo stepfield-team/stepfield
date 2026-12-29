@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "start": "node --env-file-if-exists=../../.env.local dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/email.test.ts ../../packages/auth/src/auth.test.ts ../../packages/crypto/src/crypto.test.ts ../../packages/connectors/src/connectors.test.ts ../../packages/connectors/src/repo-detector.test.ts ../../packages/db/src/migrations.test.ts"
+    "test": "tsx --test src/email.test.ts ../../packages/auth/src/auth.test.ts ../../packages/crypto/src/crypto.test.ts ../../packages/telemetry/src/telemetry.test.ts ../../packages/connectors/src/connectors.test.ts ../../packages/connectors/src/repo-detector.test.ts ../../packages/db/src/migrations.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.13",
@@ -18,6 +18,7 @@
     "@stepfield/contracts": "workspace:*",
     "@stepfield/crypto": "workspace:*",
     "@stepfield/db": "workspace:*",
+    "@stepfield/telemetry": "workspace:*",
     "hono": "5.0.5",
     "inngest": "4.28.1",
     "ioredis": "6.2.0",

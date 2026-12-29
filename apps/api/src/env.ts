@@ -8,6 +8,11 @@ const envSchema = z.object({
 
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
+  VICTORIA_METRICS_URL: z.string().optional(),
+  CLICKHOUSE_URL: z.string().optional(),
+  CLICKHOUSE_USER: z.string().default("stepfield"),
+  CLICKHOUSE_PASSWORD: z.string().default(""),
+  CLICKHOUSE_DATABASE: z.string().default("stepfield_telemetry"),
   STEPFIELD_AUTO_MIGRATE: z
     .string()
     .optional()

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import tls from "node:tls";
-import { analyticsSnapshots, projectServices, services, syntheticProbes } from "@stepfield/db/schema";
+import type { ProviderId } from "@stepfield/contracts";
+import { projectServices, services, syntheticProbes } from "@stepfield/db/schema";
 import { and, eq, inArray } from "@stepfield/db/operators";
+import type { NormalizedMetricPoint } from "@stepfield/telemetry";
 import type { ApiServices } from "../context";
 
 const SKIP_PROBE_HOSTS = new Set([
@@ -190,10 +192,8 @@ export async function runOrganizationSyntheticProbes(
   let probed = 0;
   let failures = 0;
   const now = new Date();
-  const hourStart = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()),
-  );
-  const hourEnd = new Date(hourStart.getTime() + 3_600_000);
+  const nowMs = now.getTime();
+  const vmPoints: NormalizedMetricPoint[] = [];
 
   // Bounded concurrency of 5 so probes never spike outbound sockets
   for (let i = 0; i < targets.length; i += 5) {
@@ -220,52 +220,41 @@ export async function runOrganizationSyntheticProbes(
           checkedAt: now,
         });
 
-        await api.db
-          .insert(analyticsSnapshots)
-          .values({
-            id: randomUUID(),
-            organizationId,
-            projectId: svc.projectId,
-            serviceId: svc.id,
-            providerConnectionId: svc.providerConnectionId,
-            provider: svc.provider,
-            category: "synthetic",
-            bucketStart: hourStart,
-            bucketEnd: hourEnd,
-            metrics: {
-              checks: 1,
-              okChecks: result.ok ? 1 : 0,
-              uptimePct: result.ok ? 100 : 0,
-              ttfbMs: result.ttfbMs ?? 0,
-              ...(result.sslDaysRemaining !== null
-                ? { sslDaysRemaining: result.sslDaysRemaining }
-                : {}),
-            },
-          })
-          .onConflictDoUpdate({
-            target: [
-              analyticsSnapshots.organizationId,
-              analyticsSnapshots.provider,
-              analyticsSnapshots.serviceId,
-              analyticsSnapshots.category,
-              analyticsSnapshots.bucketStart,
-            ],
-            set: {
-              projectId: svc.projectId,
-              metrics: {
-                checks: 1,
-                okChecks: result.ok ? 1 : 0,
-                uptimePct: result.ok ? 100 : 0,
-                ttfbMs: result.ttfbMs ?? 0,
-                ...(result.sslDaysRemaining !== null
-                  ? { sslDaysRemaining: result.sslDaysRemaining }
-                  : {}),
-              },
-              recordedAt: now,
-            },
+        const labels = {
+          org_id: organizationId,
+          project_id: svc.projectId ?? "",
+          service_id: svc.id,
+          provider: svc.provider as ProviderId,
+          service_kind: svc.kind,
+        };
+        vmPoints.push({
+          metric: "sf_synthetic_ok",
+          value: result.ok ? 1 : 0,
+          timestampMs: nowMs,
+          labels,
+        });
+        if (result.ttfbMs !== null) {
+          vmPoints.push({
+            metric: "sf_synthetic_ttfb_ms",
+            value: result.ttfbMs,
+            timestampMs: nowMs,
+            labels,
           });
+        }
+        if (result.sslDaysRemaining !== null) {
+          vmPoints.push({
+            metric: "sf_synthetic_ssl_days",
+            value: result.sslDaysRemaining,
+            timestampMs: nowMs,
+            labels,
+          });
+        }
       }),
     );
+  }
+
+  if (vmPoints.length > 0 && api.telemetry.vm.isConfigured()) {
+    await api.telemetry.vm.writeMetrics(vmPoints).catch(() => 0);
   }
 
   return { probed, failures };

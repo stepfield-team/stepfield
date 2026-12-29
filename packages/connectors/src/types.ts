@@ -8,6 +8,9 @@ export interface ConnectorCredentials {
   projectRef?: string;
   orgSlug?: string;
   regionUrl?: string;
+  /** Optional Cloudflare Zero Trust Access Service Token headers for self-hosted Coolify. */
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
   /** Internal vault fields populated strictly by server-side OAuth / GitHub App exchanges. */
   refreshToken?: string;
   expiresAt?: string;
@@ -90,6 +93,9 @@ export interface ConnectorAnalyticsSample {
   bucketStart: Date;
   bucketEnd: Date;
   metrics: Record<string, number>;
+  /** Optional normalized HTTP route/method dimensions for per-route provider metrics. */
+  routePattern?: string | null;
+  method?: string | null;
 }
 
 export interface ConnectorSpendSample {

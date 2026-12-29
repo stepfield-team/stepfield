@@ -1,7 +1,10 @@
 import { Inngest } from "inngest";
 import { serve as serveInngest } from "inngest/hono";
 import type { ApiServices } from "../context";
-import { syncOrganizationAnalytics } from "./analytics-sync";
+import {
+  pollDueOrganizationsTelemetry,
+  syncOrganizationAnalytics,
+} from "./analytics-sync";
 import { syncConnection } from "./processor";
 
 export function createStepfieldInngest(
@@ -42,9 +45,22 @@ export function createStepfieldInngest(
     },
   );
 
+  const pollAllOrgsTelemetryFn = client.createFunction(
+    {
+      id: "poll-all-orgs-telemetry",
+      retries: 1,
+      triggers: [{ cron: "*/2 * * * *" }],
+    },
+    async ({ step }) => {
+      return await step.run("poll-due-orgs", () =>
+        pollDueOrganizationsTelemetry(api),
+      );
+    },
+  );
+
   const handler = serveInngest({
     client,
-    functions: [syncConnectionFn, syncAnalyticsFn],
+    functions: [syncConnectionFn, syncAnalyticsFn, pollAllOrgsTelemetryFn],
     ...(signingKey ? { signingKey } : {}),
   });
 

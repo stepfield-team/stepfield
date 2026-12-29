@@ -22,6 +22,7 @@ const external = Array.from(
     ...readDeps(resolve(rootDir, "packages/crypto/package.json")),
     ...readDeps(resolve(rootDir, "packages/contracts/package.json")),
     ...readDeps(resolve(rootDir, "packages/connectors/package.json")),
+    ...readDeps(resolve(rootDir, "packages/telemetry/package.json")),
     "@better-auth/cimd/node",
     "better-auth/plugins",
     "better-auth/plugins/access",

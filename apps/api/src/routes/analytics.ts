@@ -1,17 +1,18 @@
 import {
   AnalyticsRangeSchema,
+  type ActiveSpike,
   type AnalyticsModuleId,
   type AnalyticsRange,
   type AnalyticsSummary,
+  type ContainerTelemetryRow,
   type ProjectStackProfile,
   type ProviderId,
   type RiskRadarItem,
+  type ServiceMetricsDetail,
   type StackArchetype,
 } from "@stepfield/contracts";
 import {
-  analyticsSnapshots,
   deployments,
-  endpointMetricsBuckets,
   incidents,
   projectServices,
   projects,
@@ -21,9 +22,11 @@ import {
   syntheticProbes,
 } from "@stepfield/db/schema";
 import { and, desc, eq, gte, inArray, isNotNull, ne, or } from "@stepfield/db/operators";
+import type { TelemetryMetricName, VmSeriesResult } from "@stepfield/telemetry";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { syncOrganizationAnalytics } from "../jobs/analytics-sync";
+import { getOrgPlanContext } from "../lib/billing";
 import { requireOrgAuth } from "../middleware/auth";
 
 const TRAFFIC_PROVIDERS: readonly ProviderId[] = ["posthog", "google_analytics"];
@@ -43,17 +46,14 @@ const SPEND_PROVIDERS: readonly ProviderId[] = [
   "supabase",
 ];
 
-function rangeStart(range: AnalyticsRange): Date {
-  const now = Date.now();
-  const hours = range === "24h" ? 24 : range === "7d" ? 7 * 24 : 30 * 24;
-  return new Date(now - hours * 60 * 60 * 1000);
-}
-
-function rangeDays(range: AnalyticsRange): number {
+function requestedDays(range: AnalyticsRange): number {
   return range === "24h" ? 1 : range === "7d" ? 7 : 30;
 }
 
-function buildBuckets(range: AnalyticsRange): Array<{ key: string; label: string; start: Date }> {
+function buildBuckets(
+  range: AnalyticsRange,
+  maxDays: number,
+): Array<{ key: string; label: string; start: Date }> {
   const now = new Date();
   const buckets: Array<{ key: string; label: string; start: Date }> = [];
 
@@ -63,26 +63,30 @@ function buildBuckets(range: AnalyticsRange): Array<{ key: string; label: string
     );
     for (let i = 23; i >= 0; i--) {
       const dt = new Date(endHour.getTime() - i * 3_600_000);
-      const key = dt.toISOString().slice(0, 13);
-      const label = `${String(dt.getUTCHours()).padStart(2, "0")}:00`;
-      buckets.push({ key, label, start: dt });
+      buckets.push({
+        key: dt.toISOString().slice(0, 13),
+        label: `${String(dt.getUTCHours()).padStart(2, "0")}:00`,
+        start: dt,
+      });
     }
     return buckets;
   }
 
-  const days = range === "7d" ? 7 : 30;
+  const days = Math.min(maxDays, range === "7d" ? 7 : 30);
   const endDay = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
   );
   for (let i = days - 1; i >= 0; i--) {
     const dt = new Date(endDay.getTime() - i * 86_400_000);
-    const key = dt.toISOString().slice(0, 10);
-    const label = dt.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      timeZone: "UTC",
+    buckets.push({
+      key: dt.toISOString().slice(0, 10),
+      label: dt.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        timeZone: "UTC",
+      }),
+      start: dt,
     });
-    buckets.push({ key, label, start: dt });
   }
   return buckets;
 }
@@ -116,7 +120,10 @@ function classifyStackProfile(
     counts[s.kind] = (counts[s.kind] ?? 0) + 1;
     const cfg = (s.config ?? {}) as Record<string, unknown>;
     const meta = (s.metadata ?? {}) as Record<string, unknown>;
-    const fw = strOrNull(cfg.frameworkLabel) ?? strOrNull(meta.frameworkLabel) ?? strOrNull(cfg.framework);
+    const fw =
+      strOrNull(cfg.frameworkLabel) ??
+      strOrNull(meta.frameworkLabel) ??
+      strOrNull(cfg.framework);
     if (fw) frameworks.add(fw);
   }
 
@@ -155,7 +162,9 @@ function classifyStackProfile(
   if (dbCount > 0) activeModules.push("database");
   if (cacheCount > 0) activeModules.push("cache");
   if (jobCount > 0) activeModules.push("jobs");
-  if (hasComputeData) activeModules.push("compute");
+  if (hasComputeData || apiCount > 0 || fsCount > 0 || jobCount > 0 || dbCount > 0) {
+    activeModules.push("compute");
+  }
   if (dnsCount > 0) activeModules.push("edge_dns");
   activeModules.push("deployments");
   if (hasTraffic) activeModules.push("product_analytics");
@@ -172,16 +181,64 @@ function classifyStackProfile(
   };
 }
 
+function buildActiveSpikesFromIncidents(
+  incRows: ReadonlyArray<typeof incidents.$inferSelect>,
+  svcById: ReadonlyMap<string, typeof services.$inferSelect>,
+): ActiveSpike[] {
+  const out: ActiveSpike[] = [];
+  for (const inc of incRows) {
+    if (inc.status === "resolved" || inc.source !== "telemetry_spike") continue;
+    const meta = (inc.metadata ?? {}) as Record<string, unknown>;
+    const svc = inc.serviceId ? svcById.get(inc.serviceId) : undefined;
+    const rawCat = String(meta.category ?? "compute");
+    const category: ActiveSpike["category"] =
+      rawCat === "database" ||
+      rawCat === "cache" ||
+      rawCat === "http_route" ||
+      rawCat === "http_errors"
+        ? rawCat
+        : "compute";
+
+    out.push({
+      id: inc.id,
+      severity: inc.severity === "critical" ? "critical" : "warning",
+      category,
+      serviceId: inc.serviceId ?? "unknown",
+      serviceName: svc?.name ?? strOrNull(meta.provider) ?? "service",
+      provider: (svc?.provider ?? strOrNull(meta.provider) ?? "coolify") as ProviderId,
+      projectId: inc.projectId,
+      title: inc.title,
+      summary: inc.summary,
+      metricBadge: strOrNull(meta.badge) ?? (inc.severity === "critical" ? "Critical" : "Spike"),
+      routePattern: strOrNull(meta.routePattern),
+      suspectedCommitSha: inc.rootCauseCommitSha ? inc.rootCauseCommitSha.slice(0, 7) : null,
+      detectedAt: inc.detectedAt.toISOString(),
+    });
+  }
+  return out;
+}
+
 export async function computeAnalyticsSummary(
   api: ApiServices,
   organizationId: string,
   range: AnalyticsRange,
   projectId: string | null,
 ): Promise<AnalyticsSummary> {
-  const since = rangeStart(range);
-  const daysInRange = rangeDays(range);
-  const buckets = buildBuckets(range);
-  const heatmapSince = new Date(Date.now() - 28 * 86_400_000);
+  const [planCtx, engineHealth] = await Promise.all([
+    getOrgPlanContext(api.db, organizationId),
+    api.telemetry.checkHealth(),
+  ]);
+  const entitlements = planCtx.entitlements;
+  const effectiveMetricDays = Math.min(requestedDays(range), entitlements.metricRetentionDays);
+  const effectiveLogDays = Math.min(requestedDays(range), entitlements.logRetentionDays);
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const since = new Date(nowMs - effectiveMetricDays * 86_400_000);
+  const logSince = new Date(nowMs - effectiveLogDays * 86_400_000);
+  const buckets = buildBuckets(range, entitlements.metricRetentionDays);
+  const stepSec = range === "24h" ? 3600 : 86400;
+  const heatmapSince = new Date(nowMs - 28 * 86_400_000);
 
   const psRows = await api.db
     .select({
@@ -211,10 +268,7 @@ export async function computeAnalyticsSummary(
   }
   const mappedServiceIds = Array.from(mappedServiceIdSet);
 
-  const projectScopeFilter = <TCol, TCol2>(
-    projCol: TCol,
-    svcCol: TCol2,
-  ) => {
+  const projectScopeFilter = <TCol, TCol2>(projCol: TCol, svcCol: TCol2) => {
     if (!projectId) return undefined;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const pEq = eq(projCol as any, projectId);
@@ -243,9 +297,7 @@ export async function computeAnalyticsSummary(
     svcRows,
     depRows,
     recentIncRows,
-    snapRows,
     spendRows,
-    endpointRows,
     probeRows,
   ] = await Promise.all([
     api.db
@@ -298,23 +350,6 @@ export async function computeAnalyticsSummary(
       .limit(500),
     api.db
       .select()
-      .from(analyticsSnapshots)
-      .where(
-        projectId
-          ? and(
-              eq(analyticsSnapshots.organizationId, organizationId),
-              projectScopeFilter(analyticsSnapshots.projectId, analyticsSnapshots.serviceId),
-              gte(analyticsSnapshots.bucketStart, since),
-            )
-          : and(
-              eq(analyticsSnapshots.organizationId, organizationId),
-              gte(analyticsSnapshots.bucketStart, since),
-            ),
-      )
-      .orderBy(desc(analyticsSnapshots.bucketStart))
-      .limit(2500),
-    api.db
-      .select()
       .from(spendSnapshots)
       .where(
         projectId
@@ -330,26 +365,6 @@ export async function computeAnalyticsSummary(
       )
       .orderBy(desc(spendSnapshots.recordedAt))
       .limit(400),
-    api.db
-      .select()
-      .from(endpointMetricsBuckets)
-      .where(
-        projectId
-          ? and(
-              eq(endpointMetricsBuckets.organizationId, organizationId),
-              projectScopeFilter(
-                endpointMetricsBuckets.projectId,
-                endpointMetricsBuckets.serviceId,
-              ),
-              gte(endpointMetricsBuckets.bucketStart, since),
-            )
-          : and(
-              eq(endpointMetricsBuckets.organizationId, organizationId),
-              gte(endpointMetricsBuckets.bucketStart, since),
-            ),
-      )
-      .orderBy(desc(endpointMetricsBuckets.bucketStart))
-      .limit(2500),
     api.db
       .select()
       .from(syntheticProbes)
@@ -372,14 +387,201 @@ export async function computeAnalyticsSummary(
   const openIncRows = recentIncRows.filter((i) => i.status !== "resolved");
   const svcById = new Map(svcRows.map((s) => [s.id, s]));
   const projectById = new Map(activeProjects.map((p) => [p.id, p]));
+  const scopedServiceIds = svcRows.map((s) => s.id);
+  const vmServiceScope = projectId ? scopedServiceIds : undefined;
 
-  // Determine connected providers in the active scope
+  // Query VictoriaMetrics + ClickHouse in parallel (gracefully returns empty when stores offline)
+  const qVm = async (
+    metric: TelemetryMetricName,
+    startMs = since.getTime(),
+    step = stepSec,
+  ): Promise<VmSeriesResult[]> => {
+    if (!engineHealth.metricsOnline) return [];
+    if (projectId && scopedServiceIds.length === 0) return [];
+    const sel = api.telemetry.vm.buildScopedSelector(metric, organizationId, vmServiceScope);
+    return api.telemetry.vm.queryRange(sel, startMs, nowMs, step).catch(() => []);
+  };
+
+  const sparkStartMs = nowMs - Math.min(effectiveMetricDays, 1) * 6 * 3_600_000;
+  const sparkStepSec = 1800; // 12 sparkline points across last 6h
+
+  const [
+    vmCpu,
+    vmMemBytes,
+    vmMemLimit,
+    vmMemPct,
+    vmDiskPct,
+    vmNetRx,
+    vmNetTx,
+    vmLoad1m,
+    vmCpuSpark,
+    vmMemSpark,
+    vmHttpReq,
+    vmHttp2xx,
+    vmHttp4xx,
+    vmHttp5xx,
+    vmHttpP50,
+    vmHttpP95,
+    vmHttpP99,
+    vmHttpCached,
+    vmDbCpu,
+    vmDbMemPct,
+    vmDbConn,
+    vmDbConnMax,
+    vmDbCacheHit,
+    vmDbStorage,
+    vmDbComputeSec,
+    vmDbTransfer,
+    vmDbDeadlocks,
+    vmDbSeqScans,
+    vmDbTxid,
+    vmDbReplLag,
+    vmDbAdvisors,
+    vmCacheHit,
+    vmCacheOps,
+    vmCacheHits,
+    vmCacheMisses,
+    vmCacheReads,
+    vmCacheWrites,
+    vmCacheP50,
+    vmCacheP99,
+    vmCacheMem,
+    vmCacheMemLimit,
+    vmCacheConns,
+    vmCacheKeys,
+    vmJobsComp,
+    vmJobsFail,
+    vmJobsRetry,
+    vmJobsP95,
+    vmTrafficPv,
+    vmTrafficVis,
+    vmTrafficSes,
+    vmErrorsCnt,
+    vmErrorsUnres,
+    vmUptime,
+    vmEmailDel,
+    vmEmailBnc,
+    chRouteStats,
+    chHttpBuckets,
+  ] = await Promise.all([
+    qVm("sf_compute_cpu_pct"),
+    qVm("sf_compute_memory_bytes"),
+    qVm("sf_compute_memory_limit_bytes"),
+    qVm("sf_compute_memory_pct"),
+    qVm("sf_compute_disk_pct"),
+    qVm("sf_compute_network_rx_bps"),
+    qVm("sf_compute_network_tx_bps"),
+    qVm("sf_compute_load_1m"),
+    qVm("sf_compute_cpu_pct", sparkStartMs, sparkStepSec),
+    qVm("sf_compute_memory_pct", sparkStartMs, sparkStepSec),
+    qVm("sf_http_requests"),
+    qVm("sf_http_2xx"),
+    qVm("sf_http_4xx"),
+    qVm("sf_http_5xx"),
+    qVm("sf_http_latency_p50_ms"),
+    qVm("sf_http_latency_p95_ms"),
+    qVm("sf_http_latency_p99_ms"),
+    qVm("sf_http_cached_requests"),
+    qVm("sf_db_cpu_pct"),
+    qVm("sf_db_memory_pct"),
+    qVm("sf_db_connections_active"),
+    qVm("sf_db_connections_max"),
+    qVm("sf_db_cache_hit_pct"),
+    qVm("sf_db_storage_bytes"),
+    qVm("sf_db_compute_seconds"),
+    qVm("sf_db_transfer_bytes"),
+    qVm("sf_db_deadlocks"),
+    qVm("sf_db_seq_scans"),
+    qVm("sf_db_txid_exhaustion_pct"),
+    qVm("sf_db_replication_lag_bytes"),
+    qVm("sf_db_advisors_count"),
+    qVm("sf_cache_hit_pct"),
+    qVm("sf_cache_ops"),
+    qVm("sf_cache_hits"),
+    qVm("sf_cache_misses"),
+    qVm("sf_cache_reads"),
+    qVm("sf_cache_writes"),
+    qVm("sf_cache_latency_p50_ms"),
+    qVm("sf_cache_latency_p99_ms"),
+    qVm("sf_cache_memory_bytes"),
+    qVm("sf_cache_memory_limit_bytes"),
+    qVm("sf_cache_connections_active"),
+    qVm("sf_cache_keys_total"),
+    qVm("sf_jobs_completed"),
+    qVm("sf_jobs_failed"),
+    qVm("sf_jobs_retried"),
+    qVm("sf_jobs_p95_ms"),
+    qVm("sf_traffic_pageviews"),
+    qVm("sf_traffic_visitors"),
+    qVm("sf_traffic_sessions"),
+    qVm("sf_errors_count"),
+    qVm("sf_errors_unresolved"),
+    qVm("sf_uptime_pct"),
+    qVm("sf_email_delivered"),
+    qVm("sf_email_bounced"),
+    engineHealth.logsOnline
+      ? api.telemetry.clickhouse
+          .queryRouteStats({
+            orgId: organizationId,
+            serviceIds: vmServiceScope,
+            since: logSince,
+            until: now,
+            baselineSince: new Date(logSince.getTime() - 24 * 3_600_000),
+            limit: 30,
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+    engineHealth.logsOnline
+      ? api.telemetry.clickhouse
+          .queryHttpBuckets({
+            orgId: organizationId,
+            serviceIds: vmServiceScope,
+            since: logSince,
+            until: now,
+            bucketSeconds: stepSec,
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  // Helper extractors on VictoriaMetrics series
+  const latestBySvc = (list: readonly VmSeriesResult[]): Map<string, number> => {
+    const m = new Map<string, number>();
+    for (const s of list) {
+      const sid = s.metric.service_id;
+      const last = s.values[s.values.length - 1];
+      if (sid && last) m.set(sid, last[1]);
+    }
+    return m;
+  };
+  const peakBySvc = (list: readonly VmSeriesResult[]): Map<string, number> => {
+    const m = new Map<string, number>();
+    for (const s of list) {
+      const sid = s.metric.service_id;
+      if (!sid || s.values.length === 0) continue;
+      m.set(sid, Math.max(...s.values.map(([, v]) => v)));
+    }
+    return m;
+  };
+  const sparkBySvc = (list: readonly VmSeriesResult[]): Map<string, number[]> => {
+    const m = new Map<string, number[]>();
+    for (const s of list) {
+      const sid = s.metric.service_id;
+      if (!sid) continue;
+      m.set(
+        sid,
+        s.values.slice(-14).map(([, v]) => Number(v.toFixed(1))),
+      );
+    }
+    return m;
+  };
+
+  // Connected provider inventories
   const scopedProviders = new Set<ProviderId>(
     projectId
       ? svcRows.map((s) => s.provider as ProviderId)
       : activeConns.map((c) => c.provider as ProviderId),
   );
-
   const connectedTraffic = TRAFFIC_PROVIDERS.filter((p) => scopedProviders.has(p));
   const connectedErrors = ERROR_PROVIDERS.filter((p) => scopedProviders.has(p));
   const connectedUptime = UPTIME_PROVIDERS.filter((p) => scopedProviders.has(p));
@@ -432,7 +634,6 @@ export async function computeAnalyticsSummary(
   let durationSamples = 0;
 
   for (const dep of depRows) {
-    // Separate job runs (Inngest / Trigger.dev) from deployment velocity when computing DORA
     const isJobRun = dep.provider === "inngest" || dep.provider === "trigger_dev";
     if (!isJobRun) {
       if (dep.status === "ready") {
@@ -442,12 +643,10 @@ export async function computeAnalyticsSummary(
         failedDepCount++;
         terminalCount++;
       }
-
       if (typeof dep.durationMs === "number" && dep.durationMs >= 0) {
         durationSumMs += dep.durationMs;
         durationSamples++;
       }
-
       const key = bucketKeyForDate(dep.startedAt, range);
       const pt = depBuckets.get(key);
       if (pt) {
@@ -467,7 +666,6 @@ export async function computeAnalyticsSummary(
     }
   }
 
-  // MTTR from resolved incidents in range
   const resolvedIncs = recentIncRows.filter(
     (i) => i.status === "resolved" && i.resolvedAt && i.detectedAt >= since,
   );
@@ -486,7 +684,7 @@ export async function computeAnalyticsSummary(
     (d) => d.provider !== "inngest" && d.provider !== "trigger_dev",
   ).length;
   const dora = {
-    deployFrequencyPerDay: Number((nonJobDeployCount / daysInRange).toFixed(2)),
+    deployFrequencyPerDay: Number((nonJobDeployCount / Math.max(1, effectiveMetricDays)).toFixed(2)),
     changeFailureRatePct:
       terminalCount > 0 ? Number(((failedDepCount / terminalCount) * 100).toFixed(1)) : null,
     avgBuildSeconds:
@@ -494,25 +692,163 @@ export async function computeAnalyticsSummary(
     mttrMinutes,
   };
 
-  // External & native telemetry series accumulators
-  const trafficBuckets = new Map(
+  // Active spikes from `telemetry_spike` incidents
+  const activeSpikes = buildActiveSpikesFromIncidents(openIncRows, svcById);
+  const spikeCountBySvc = new Map<string, number>();
+  const spikeBuckets = new Set<string>();
+  for (const sp of activeSpikes) {
+    spikeCountBySvc.set(sp.serviceId, (spikeCountBySvc.get(sp.serviceId) ?? 0) + 1);
+    spikeBuckets.add(bucketKeyForDate(new Date(sp.detectedAt), range));
+  }
+
+  // Per-container / service fleet telemetry rows (covers compute, database, cache, workers)
+  const cpuLatest = latestBySvc(vmCpu);
+  const cpuPeak = peakBySvc(vmCpu);
+  const dbCpuLatest = latestBySvc(vmDbCpu);
+  const dbCpuPeak = peakBySvc(vmDbCpu);
+  const memBytesLatest = latestBySvc(vmMemBytes);
+  const memLimitLatest = latestBySvc(vmMemLimit);
+  const memPctLatest = latestBySvc(vmMemPct);
+  const dbMemPctLatest = latestBySvc(vmDbMemPct);
+  const diskLatest = latestBySvc(vmDiskPct);
+  const netRxLatest = latestBySvc(vmNetRx);
+  const netTxLatest = latestBySvc(vmNetTx);
+  const loadLatest = latestBySvc(vmLoad1m);
+  const dbConnLatest = latestBySvc(vmDbConn);
+  const dbConnMaxLatest = latestBySvc(vmDbConnMax);
+  const cacheConnLatest = latestBySvc(vmCacheConns);
+  const cacheMemLatest = latestBySvc(vmCacheMem);
+  const cacheLimitLatest = latestBySvc(vmCacheMemLimit);
+  const cpuSparks = sparkBySvc(vmCpuSpark);
+  const memSparks = sparkBySvc(vmMemSpark);
+
+  const containers: ContainerTelemetryRow[] = svcRows
+    .filter((s) => s.kind !== "repo" && s.kind !== "dns" && s.kind !== "observability")
+    .map((s) => {
+      const meta = (s.metadata ?? {}) as Record<string, unknown>;
+      const isDb = s.kind === "database";
+      const isCache = s.kind === "cache";
+      const cpu = cpuLatest.get(s.id) ?? (isDb ? dbCpuLatest.get(s.id) : undefined) ?? null;
+      const peakCpu = cpuPeak.get(s.id) ?? (isDb ? dbCpuPeak.get(s.id) : undefined) ?? null;
+      const memBytes =
+        memBytesLatest.get(s.id) ??
+        (isCache ? cacheMemLatest.get(s.id) ?? numOrNull(meta.currentStorage) : undefined) ??
+        null;
+      const memLim =
+        memLimitLatest.get(s.id) ??
+        (isCache ? cacheLimitLatest.get(s.id) ?? numOrNull(meta.maxDataSize) : undefined) ??
+        null;
+      let memPct = memPctLatest.get(s.id) ?? (isDb ? dbMemPctLatest.get(s.id) : undefined) ?? null;
+      if (memPct === null && memBytes !== null && memLim !== null && memLim > 0) {
+        memPct = Number(Math.min(100, (memBytes / memLim) * 100).toFixed(1));
+      }
+      return {
+        serviceId: s.id,
+        serviceName: s.name,
+        provider: s.provider as ProviderId,
+        kind: s.kind,
+        region: s.region,
+        status: s.status,
+        statusReason: strOrNull(meta.healthReason),
+        cpuPct: cpu !== null ? Number(cpu.toFixed(1)) : null,
+        peakCpuPct: peakCpu !== null ? Number(peakCpu.toFixed(1)) : null,
+        memoryBytes: memBytes !== null ? Math.round(memBytes) : null,
+        memoryLimitBytes: memLim !== null ? Math.round(memLim) : null,
+        memoryPct: memPct !== null ? Number(memPct.toFixed(1)) : null,
+        diskPct: diskLatest.has(s.id) ? Number(diskLatest.get(s.id)!.toFixed(1)) : null,
+        networkRxBps: netRxLatest.has(s.id) ? Math.round(netRxLatest.get(s.id)!) : null,
+        networkTxBps: netTxLatest.has(s.id) ? Math.round(netTxLatest.get(s.id)!) : null,
+        load1m: loadLatest.has(s.id) ? Number(loadLatest.get(s.id)!.toFixed(2)) : null,
+        activeConnections:
+          dbConnLatest.get(s.id) ?? (isCache ? cacheConnLatest.get(s.id) : undefined) ?? null,
+        maxConnections: dbConnMaxLatest.get(s.id) ?? null,
+        cpuSparkline: cpuSparks.get(s.id) ?? [],
+        memorySparkline: memSparks.get(s.id) ?? [],
+        activeSpikeCount: spikeCountBySvc.get(s.id) ?? 0,
+      };
+    })
+    .sort((a, b) => b.activeSpikeCount - a.activeSpikeCount || (b.cpuPct ?? -1) - (a.cpuPct ?? -1));
+
+  // Bucketed Compute Series (CPU %, RAM MB, RAM %, Disk %, Net TX KB/s)
+  const computeBuckets = new Map(
     buckets.map((b) => [
       b.key,
-      { bucket: b.key, label: b.label, pageviews: 0, visitors: 0, sessions: 0 },
+      {
+        bucket: b.key,
+        label: b.label,
+        cpuSum: 0,
+        cpuCount: 0,
+        memMbSum: 0,
+        memMbCount: 0,
+        memPctSum: 0,
+        memPctCount: 0,
+        diskSum: 0,
+        diskCount: 0,
+        netTxSum: 0,
+        netTxCount: 0,
+      },
     ]),
   );
-  const errorBuckets = new Map(
-    buckets.map((b) => [
-      b.key,
-      { bucket: b.key, label: b.label, errors: 0, uptimeSum: 0, uptimeCount: 0 },
-    ]),
-  );
-  const emailBuckets = new Map(
-    buckets.map((b) => [
-      b.key,
-      { bucket: b.key, label: b.label, delivered: 0, bounced: 0 },
-    ]),
-  );
+
+  const cpuValues: number[] = [];
+  const memMbValues: number[] = [];
+  const memPctValues: number[] = [];
+  const diskPctValues: number[] = [];
+
+  for (const s of [...vmCpu, ...vmDbCpu]) {
+    for (const [tsMs, val] of s.values) {
+      cpuValues.push(val);
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.cpuSum += val;
+        pt.cpuCount++;
+      }
+    }
+  }
+  for (const s of vmMemBytes) {
+    for (const [tsMs, val] of s.values) {
+      const mb = val / (1024 * 1024);
+      memMbValues.push(mb);
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.memMbSum += mb;
+        pt.memMbCount++;
+      }
+    }
+  }
+  for (const s of [...vmMemPct, ...vmDbMemPct]) {
+    for (const [tsMs, val] of s.values) {
+      memPctValues.push(val);
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.memPctSum += val;
+        pt.memPctCount++;
+      }
+    }
+  }
+  for (const s of vmDiskPct) {
+    for (const [tsMs, val] of s.values) {
+      diskPctValues.push(val);
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.diskSum += val;
+        pt.diskCount++;
+      }
+    }
+  }
+  for (const s of vmNetTx) {
+    for (const [tsMs, val] of s.values) {
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.netTxSum += val / 1024;
+        pt.netTxCount++;
+      }
+    }
+  }
+  const hasComputeData =
+    cpuValues.length > 0 || memMbValues.length > 0 || memPctValues.length > 0 || diskPctValues.length > 0;
+
+  // Bucketed HTTP Series (merging ClickHouse route events + VictoriaMetrics provider HTTP metrics)
   const httpBuckets = new Map(
     buckets.map((b) => [
       b.key,
@@ -532,70 +868,6 @@ export async function computeAnalyticsSummary(
       },
     ]),
   );
-  const dbBuckets = new Map(
-    buckets.map((b) => [
-      b.key,
-      {
-        bucket: b.key,
-        label: b.label,
-        computeSeconds: 0,
-        storageMbMax: 0,
-        storageHas: false,
-        transferMb: 0,
-        connMax: 0,
-        connHas: false,
-      },
-    ]),
-  );
-  const cacheBuckets = new Map(
-    buckets.map((b) => [
-      b.key,
-      {
-        bucket: b.key,
-        label: b.label,
-        throughput: 0,
-        hits: 0,
-        misses: 0,
-        hitPctSum: 0,
-        hitPctCount: 0,
-        p50Sum: 0,
-        p50Count: 0,
-        p99Max: 0,
-        p99Has: false,
-      },
-    ]),
-  );
-  const jobBuckets = new Map(
-    buckets.map((b) => [
-      b.key,
-      { bucket: b.key, label: b.label, completed: 0, failed: 0, retried: 0 },
-    ]),
-  );
-  const computeBuckets = new Map(
-    buckets.map((b) => [
-      b.key,
-      {
-        bucket: b.key,
-        label: b.label,
-        cpuSum: 0,
-        cpuCount: 0,
-        memSum: 0,
-        memCount: 0,
-      },
-    ]),
-  );
-
-  let totalPageviews = 0;
-  let totalVisitors = 0;
-  let hasTrafficData = false;
-  let totalErrors = 0;
-  let totalUnresolvedIssues = 0;
-  let hasErrorData = false;
-  let uptimeSum = 0;
-  let uptimeSamples = 0;
-  let totalDelivered = 0;
-  let totalBounced = 0;
-  let hasEmailData = false;
 
   const httpSources = new Set<string>();
   let httpTotalReq = 0;
@@ -603,280 +875,138 @@ export async function computeAnalyticsSummary(
   let http4xx = 0;
   let http5xx = 0;
   let httpCachedReq = 0;
-  let httpCachedBase = 0;
   const httpP50Values: number[] = [];
   const httpP95Values: number[] = [];
   const httpP99Values: number[] = [];
 
-  const dbSnapByServiceId = new Map<string, Record<string, number>>();
-  const cacheSnapByServiceId = new Map<string, Record<string, number>>();
-  let hasDbSnapData = false;
-  let hasCacheSnapData = false;
-  let hasJobsData = false;
-  let jobsCompletedTotal = 0;
-  let jobsFailedTotal = 0;
-  let jobsRetriedTotal = 0;
-  const jobP95Values: number[] = [];
-  let hasComputeData = false;
-  const cpuValues: number[] = [];
-  const memValues: number[] = [];
-
-  for (const snap of snapRows) {
-    const m = snap.metrics ?? {};
-    const key = bucketKeyForDate(snap.bucketStart, range);
-
-    if (snap.category === "traffic") {
-      hasTrafficData = true;
-      const pv = Number(m.pageviews ?? 0);
-      const vis = Number(m.visitors ?? 0);
-      const ses = Number(m.sessions ?? vis);
-      totalPageviews += pv;
-      totalVisitors += vis;
-      const pt = trafficBuckets.get(key);
-      if (pt) {
-        pt.pageviews += pv;
-        pt.visitors += vis;
-        pt.sessions += ses;
-      }
-    } else if (snap.category === "errors") {
-      hasErrorData = true;
-      const errs = Number(m.errorCount ?? 0);
-      totalErrors += errs;
-      totalUnresolvedIssues += Number(m.unresolvedIssues ?? 0);
-      const pt = errorBuckets.get(key);
-      if (pt) pt.errors += errs;
-    } else if (snap.category === "uptime") {
-      const pct = Number(m.uptimePct ?? 0);
-      if (pct > 0) {
-        uptimeSum += pct;
-        uptimeSamples++;
-        const pt = errorBuckets.get(key);
-        if (pt) {
-          pt.uptimeSum += pct;
-          pt.uptimeCount++;
-        }
-      }
-    } else if (snap.category === "email") {
-      hasEmailData = true;
-      const del = Number(m.delivered ?? 0);
-      const bnc = Number(m.bounced ?? 0);
-      totalDelivered += del;
-      totalBounced += bnc;
-      const pt = emailBuckets.get(key);
-      if (pt) {
-        pt.delivered += del;
-        pt.bounced += bnc;
-      }
-    } else if (snap.category === "http") {
-      const reqs = Number(m.requests ?? 0);
-      const c2 = Number(m.count2xx ?? 0);
-      const c4 = Number(m.count4xx ?? 0);
-      const c5 = Number(m.count5xx ?? 0);
-      const p50 = numOrNull(m.p50Ms);
-      const p95 = numOrNull(m.p95Ms);
-      const p99 = numOrNull(m.p99Ms);
-      if (reqs > 0 || p95 !== null) {
-        httpSources.add(snap.provider === "cloudflare_dns" ? "cloudflare" : snap.provider);
-      }
-      httpTotalReq += reqs;
-      http2xx += c2;
-      http4xx += c4;
-      http5xx += c5;
-      if (typeof m.cachedRequests === "number" && reqs > 0) {
-        httpCachedReq += m.cachedRequests;
-        httpCachedBase += reqs;
-      }
-      if (p50 !== null && p50 > 0) httpP50Values.push(p50);
-      if (p95 !== null && p95 > 0) httpP95Values.push(p95);
-      if (p99 !== null && p99 > 0) httpP99Values.push(p99);
-
+  if (chHttpBuckets.length > 0) {
+    httpSources.add("clickhouse_apm");
+    for (const b of chHttpBuckets) {
+      const key = bucketKeyForDate(new Date(b.bucketMs), range);
       const pt = httpBuckets.get(key);
+      httpTotalReq += b.requests;
+      http2xx += b.count2xx;
+      http4xx += b.count4xx;
+      http5xx += b.count5xx;
+      if (b.p50Ms !== null) httpP50Values.push(b.p50Ms);
+      if (b.p95Ms !== null) httpP95Values.push(b.p95Ms);
+      if (b.p99Ms !== null) httpP99Values.push(b.p99Ms);
       if (pt) {
-        pt.requests += reqs;
-        pt.count2xx += c2;
-        pt.count4xx += c4;
-        pt.count5xx += c5;
-        if (p50 !== null && p50 > 0) {
-          pt.p50Sum += p50;
+        pt.requests += b.requests;
+        pt.count2xx += b.count2xx;
+        pt.count4xx += b.count4xx;
+        pt.count5xx += b.count5xx;
+        if (b.p50Ms !== null) {
+          pt.p50Sum += b.p50Ms;
           pt.p50Count++;
         }
-        if (p95 !== null && p95 > 0) {
-          pt.p95Max = Math.max(pt.p95Max, p95);
+        if (b.p95Ms !== null) {
+          pt.p95Max = Math.max(pt.p95Max, b.p95Ms);
           pt.p95Has = true;
         }
-        if (p99 !== null && p99 > 0) {
-          pt.p99Max = Math.max(pt.p99Max, p99);
+        if (b.p99Ms !== null) {
+          pt.p99Max = Math.max(pt.p99Max, b.p99Ms);
           pt.p99Has = true;
         }
       }
-    } else if (snap.category === "database") {
-      hasDbSnapData = true;
-      if (snap.serviceId && !dbSnapByServiceId.has(snap.serviceId)) {
-        dbSnapByServiceId.set(snap.serviceId, m);
+    }
+  } else {
+    // Use VictoriaMetrics HTTP series when ClickHouse has no direct route events yet
+    for (const s of vmHttpReq) {
+      if (s.metric.provider) httpSources.add(s.metric.provider);
+      for (const [tsMs, val] of s.values) {
+        httpTotalReq += Math.round(val);
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) pt.requests += Math.round(val);
       }
-      const pt = dbBuckets.get(key);
-      if (pt) {
-        pt.computeSeconds += Number(m.computeSeconds ?? 0);
-        pt.transferMb += Number(m.transferMb ?? 0);
-        if (typeof m.storageMb === "number" && m.storageMb > 0) {
-          pt.storageMbMax = Math.max(pt.storageMbMax, m.storageMb);
-          pt.storageHas = true;
-        }
-        if (typeof m.activeConnections === "number") {
-          pt.connMax = Math.max(pt.connMax, m.activeConnections);
-          pt.connHas = true;
-        }
+    }
+    for (const s of vmHttp2xx) {
+      for (const [tsMs, val] of s.values) {
+        http2xx += Math.round(val);
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) pt.count2xx += Math.round(val);
       }
-    } else if (snap.category === "cache") {
-      hasCacheSnapData = true;
-      if (snap.serviceId && !cacheSnapByServiceId.has(snap.serviceId)) {
-        cacheSnapByServiceId.set(snap.serviceId, m);
+    }
+    for (const s of vmHttp4xx) {
+      for (const [tsMs, val] of s.values) {
+        http4xx += Math.round(val);
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) pt.count4xx += Math.round(val);
       }
-      const pt = cacheBuckets.get(key);
-      if (pt) {
-        pt.throughput += Number(m.commands ?? 0);
-        pt.hits += Number(m.hits ?? 0);
-        pt.misses += Number(m.misses ?? 0);
-        if (typeof m.hitRatePct === "number" && m.hitRatePct > 0) {
-          pt.hitPctSum += m.hitRatePct;
-          pt.hitPctCount++;
-        }
-        if (typeof m.latencyP50Ms === "number" && m.latencyP50Ms > 0) {
-          pt.p50Sum += m.latencyP50Ms;
+    }
+    for (const s of vmHttp5xx) {
+      for (const [tsMs, val] of s.values) {
+        http5xx += Math.round(val);
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) pt.count5xx += Math.round(val);
+      }
+    }
+    for (const s of vmHttpP50) {
+      for (const [tsMs, val] of s.values) {
+        httpP50Values.push(val);
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) {
+          pt.p50Sum += val;
           pt.p50Count++;
         }
-        if (typeof m.latencyP99Ms === "number" && m.latencyP99Ms > 0) {
-          pt.p99Max = Math.max(pt.p99Max, m.latencyP99Ms);
+      }
+    }
+    for (const s of vmHttpP95) {
+      for (const [tsMs, val] of s.values) {
+        httpP95Values.push(val);
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) {
+          pt.p95Max = Math.max(pt.p95Max, val);
+          pt.p95Has = true;
+        }
+      }
+    }
+    for (const s of vmHttpP99) {
+      for (const [tsMs, val] of s.values) {
+        httpP99Values.push(val);
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) {
+          pt.p99Max = Math.max(pt.p99Max, val);
           pt.p99Has = true;
         }
       }
-    } else if (snap.category === "jobs") {
-      hasJobsData = true;
-      const comp = Number(m.completed ?? 0);
-      const fail = Number(m.failed ?? 0);
-      const ret = Number(m.retried ?? 0);
-      jobsCompletedTotal += comp;
-      jobsFailedTotal += fail;
-      jobsRetriedTotal += ret;
-      if (typeof m.p95DurationMs === "number" && m.p95DurationMs > 0) {
-        jobP95Values.push(m.p95DurationMs);
-      }
-      const pt = jobBuckets.get(key);
-      if (pt) {
-        pt.completed += comp;
-        pt.failed += fail;
-        pt.retried += ret;
-      }
-    } else if (snap.category === "compute") {
-      hasComputeData = true;
-      const cpu = numOrNull(m.cpuPct);
-      const mem = numOrNull(m.memoryMb);
-      if (cpu !== null) cpuValues.push(cpu);
-      if (mem !== null) memValues.push(mem);
-      const pt = computeBuckets.get(key);
-      if (pt) {
-        if (cpu !== null) {
-          pt.cpuSum += cpu;
-          pt.cpuCount++;
-        }
-        if (mem !== null) {
-          pt.memSum += mem;
-          pt.memCount++;
-        }
-      }
     }
   }
-
-  // Aggregate per-endpoint APM table from endpoint_metrics_buckets
-  type EndpointAgg = {
-    serviceId: string;
-    serviceName: string;
-    provider: ProviderId;
-    method: string;
-    routePattern: string;
-    repoFilePath: string | null;
-    requestCount: number;
-    count2xx: number;
-    count4xx: number;
-    count5xx: number;
-    p50Sum: number;
-    p50Weight: number;
-    p95Max: number;
-    p95Has: boolean;
-    p99Max: number;
-    p99Has: boolean;
-    source: string;
-  };
-  const endpointAggMap = new Map<string, EndpointAgg>();
-  for (const row of endpointRows) {
-    httpSources.add(row.source);
-    const key = `${row.serviceId}|${row.method}|${row.routePattern}`;
-    const svc = svcById.get(row.serviceId);
-    let cur = endpointAggMap.get(key);
-    if (!cur) {
-      cur = {
-        serviceId: row.serviceId,
-        serviceName: svc?.name ?? row.provider,
-        provider: row.provider as ProviderId,
-        method: row.method,
-        routePattern: row.routePattern,
-        repoFilePath: row.repoFilePath,
-        requestCount: 0,
-        count2xx: 0,
-        count4xx: 0,
-        count5xx: 0,
-        p50Sum: 0,
-        p50Weight: 0,
-        p95Max: 0,
-        p95Has: false,
-        p99Max: 0,
-        p99Has: false,
-        source: row.source,
-      };
-      endpointAggMap.set(key, cur);
-    }
-    cur.requestCount += row.requestCount;
-    cur.count2xx += row.count2xx;
-    cur.count4xx += row.count4xx;
-    cur.count5xx += row.count5xx;
-    if (row.p50Ms !== null && row.p50Ms > 0) {
-      cur.p50Sum += row.p50Ms * Math.max(1, row.requestCount);
-      cur.p50Weight += Math.max(1, row.requestCount);
-    }
-    if (row.p95Ms !== null && row.p95Ms > 0) {
-      cur.p95Max = Math.max(cur.p95Max, row.p95Ms);
-      cur.p95Has = true;
-    }
-    if (row.p99Ms !== null && row.p99Ms > 0) {
-      cur.p99Max = Math.max(cur.p99Max, row.p99Ms);
-      cur.p99Has = true;
-    }
+  for (const s of vmHttpCached) {
+    for (const [, val] of s.values) httpCachedReq += Math.round(val);
   }
 
-  const endpoints = Array.from(endpointAggMap.values())
-    .map((e) => {
-      const errCount = e.count4xx + e.count5xx;
-      return {
-        serviceId: e.serviceId,
-        serviceName: e.serviceName,
-        provider: e.provider,
-        method: e.method,
-        routePattern: e.routePattern,
-        repoFilePath: e.repoFilePath,
-        requestCount: e.requestCount,
-        count2xx: e.count2xx,
-        count4xx: e.count4xx,
-        count5xx: e.count5xx,
-        errorRatePct:
-          e.requestCount > 0 ? Number(((errCount / e.requestCount) * 100).toFixed(1)) : 0,
-        p50Ms: e.p50Weight > 0 ? Number((e.p50Sum / e.p50Weight).toFixed(1)) : null,
-        p95Ms: e.p95Has ? Number(e.p95Max.toFixed(1)) : null,
-        p99Ms: e.p99Has ? Number(e.p99Max.toFixed(1)) : null,
-        source: e.source,
-      };
-    })
-    .sort((a, b) => b.count5xx - a.count5xx || (b.p95Ms ?? 0) - (a.p95Ms ?? 0) || b.requestCount - a.requestCount)
-    .slice(0, 30);
+  // Per-endpoint ranked rows from ClickHouse (with 24h baseline delta & regression flag!)
+  const endpoints = chRouteStats.map((r) => {
+    const svc = svcById.get(r.serviceId);
+    const cfg = (svc?.config ?? {}) as Record<string, unknown>;
+    const rootDir =
+      typeof cfg.rootDirectory === "string" && cfg.rootDirectory !== "."
+        ? cfg.rootDirectory
+        : null;
+    const errCount = r.count4xx + r.count5xx;
+    return {
+      serviceId: r.serviceId,
+      serviceName: svc?.name ?? r.provider,
+      provider: r.provider,
+      method: r.method,
+      routePattern: r.routePattern,
+      repoFilePath: rootDir,
+      requestCount: r.requestCount,
+      count2xx: r.count2xx,
+      count4xx: r.count4xx,
+      count5xx: r.count5xx,
+      errorRatePct:
+        r.requestCount > 0 ? Number(((errCount / r.requestCount) * 100).toFixed(1)) : 0,
+      p50Ms: r.p50Ms,
+      p95Ms: r.p95Ms,
+      p99Ms: r.p99Ms,
+      baselineP95Ms: r.baselineP95Ms,
+      p95DeltaPct: r.p95DeltaPct,
+      isRegressed: r.isRegressed,
+      source: "clickhouse_apm",
+    };
+  });
 
   // Synthetic probes & 28-day reliability heatmap
   const probesInRange = probeRows.filter((p) => p.checkedAt >= since);
@@ -885,9 +1015,7 @@ export async function computeAnalyticsSummary(
   const ttfbSamples: number[] = [];
 
   for (const p of probesInRange) {
-    if (!probeLatestBySvc.has(p.serviceId)) {
-      probeLatestBySvc.set(p.serviceId, p);
-    }
+    if (!probeLatestBySvc.has(p.serviceId)) probeLatestBySvc.set(p.serviceId, p);
     const c = probeCountsBySvc.get(p.serviceId) ?? { ok: 0, total: 0 };
     c.total++;
     if (p.ok) c.ok++;
@@ -927,44 +1055,35 @@ export async function computeAnalyticsSummary(
     ttfbSamples.length > 0
       ? Math.round(ttfbSamples.reduce((a, b) => a + b, 0) / ttfbSamples.length)
       : null;
-  if (probesInRange.length > 0) {
-    httpSources.add("synthetic");
-  }
+  if (probesInRange.length > 0) httpSources.add("synthetic");
 
-  // Build 28-day reliability heatmap
   const heatmapDays = new Map<
     string,
     { date: string; label: string; checks: number; failures: number; incidents: number }
   >();
   const todayUtc = new Date(
-    Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()),
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
   );
   for (let i = 27; i >= 0; i--) {
     const dt = new Date(todayUtc.getTime() - i * 86_400_000);
     const key = dt.toISOString().slice(0, 10);
     heatmapDays.set(key, {
       date: key,
-      label: dt.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        timeZone: "UTC",
-      }),
+      label: dt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }),
       checks: 0,
       failures: 0,
       incidents: 0,
     });
   }
   for (const p of probeRows) {
-    const dayKey = p.checkedAt.toISOString().slice(0, 10);
-    const cell = heatmapDays.get(dayKey);
+    const cell = heatmapDays.get(p.checkedAt.toISOString().slice(0, 10));
     if (cell) {
       cell.checks++;
       if (!p.ok) cell.failures++;
     }
   }
   for (const inc of recentIncRows) {
-    const dayKey = inc.detectedAt.toISOString().slice(0, 10);
-    const cell = heatmapDays.get(dayKey);
+    const cell = heatmapDays.get(inc.detectedAt.toISOString().slice(0, 10));
     if (cell) cell.incidents++;
   }
   const heatmap = Array.from(heatmapDays.values()).map((c) => ({
@@ -973,12 +1092,65 @@ export async function computeAnalyticsSummary(
       c.checks > 0 ? Number((((c.checks - c.failures) / c.checks) * 100).toFixed(1)) : null,
   }));
 
-  // Database telemetry & quota runway forecasting
+  // Database telemetry & series from VictoriaMetrics + service metadata
+  const dbCacheHitLatest = latestBySvc(vmDbCacheHit);
+  const dbStorageLatest = latestBySvc(vmDbStorage);
+  const dbDeadlockLatest = latestBySvc(vmDbDeadlocks);
+  const dbSeqScanLatest = latestBySvc(vmDbSeqScans);
+  const dbTxidLatest = latestBySvc(vmDbTxid);
+  const dbReplLagLatest = latestBySvc(vmDbReplLag);
+  const dbAdvisorsLatest = latestBySvc(vmDbAdvisors);
+
+  const dbBuckets = new Map(
+    buckets.map((b) => [
+      b.key,
+      {
+        bucket: b.key,
+        label: b.label,
+        computeSeconds: 0,
+        storageMbMax: 0,
+        storageHas: false,
+        transferMb: 0,
+        connMax: 0,
+        connHas: false,
+      },
+    ]),
+  );
+  for (const s of vmDbComputeSec) {
+    for (const [tsMs, val] of s.values) {
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.computeSeconds += val;
+    }
+  }
+  for (const s of vmDbStorage) {
+    for (const [tsMs, val] of s.values) {
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.storageMbMax = Math.max(pt.storageMbMax, Math.round(val / (1024 * 1024)));
+        pt.storageHas = true;
+      }
+    }
+  }
+  for (const s of vmDbTransfer) {
+    for (const [tsMs, val] of s.values) {
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.transferMb += val / (1024 * 1024);
+    }
+  }
+  for (const s of vmDbConn) {
+    for (const [tsMs, val] of s.values) {
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.connMax = Math.max(pt.connMax, Math.round(val));
+        pt.connHas = true;
+      }
+    }
+  }
+
   const dbServices = svcRows
     .filter((s) => s.kind === "database" || DATABASE_PROVIDERS.includes(s.provider as ProviderId))
     .map((s) => {
       const meta = (s.metadata ?? {}) as Record<string, unknown>;
-      const snap = dbSnapByServiceId.get(s.id) ?? {};
       const computeSecUsed = numOrNull(meta.computeTimeSeconds) ?? numOrNull(meta.activeTimeSeconds);
       const computeSecLimit = numOrNull(meta.computeLimitSeconds) ?? numOrNull(meta.activeTimeLimitSeconds);
       const computeHoursUsed =
@@ -987,15 +1159,15 @@ export async function computeAnalyticsSummary(
         computeSecLimit !== null && computeSecLimit > 0
           ? Number((computeSecLimit / 3600).toFixed(2))
           : null;
-      const storageBytes =
-        numOrNull(meta.storageBytes) ??
-        (typeof snap.storageMb === "number" ? snap.storageMb * 1024 * 1024 : null);
+      const storageBytes = dbStorageLatest.get(s.id) ?? numOrNull(meta.storageBytes);
       const storageLimitBytes = numOrNull(meta.storageLimitBytes);
       const transferBytes = numOrNull(meta.dataTransferBytes);
       const transferLimitBytes = numOrNull(meta.dataTransferLimitBytes);
-      const activeConnections = numOrNull(snap.activeConnections);
-      const maxConnections = numOrNull(snap.maxConnections);
-      const cacheHitRatioPct = numOrNull(snap.cacheHitRatioPct);
+      const activeConnections = dbConnLatest.has(s.id) ? Math.round(dbConnLatest.get(s.id)!) : null;
+      const maxConnections = dbConnMaxLatest.has(s.id) ? Math.round(dbConnMaxLatest.get(s.id)!) : null;
+      const cacheHitRatioPct = dbCacheHitLatest.has(s.id)
+        ? Number(dbCacheHitLatest.get(s.id)!.toFixed(1))
+        : null;
 
       const ratios: number[] = [];
       if (computeHoursUsed !== null && computeHoursLimit && computeHoursLimit > 0) {
@@ -1010,26 +1182,16 @@ export async function computeAnalyticsSummary(
       if (activeConnections !== null && maxConnections && maxConnections > 0) {
         ratios.push(activeConnections / maxConnections);
       }
-      const maxRatio = ratios.length > 0 ? Math.max(...ratios) : null;
-      const quotaPct = maxRatio !== null ? Math.min(100, Math.round(maxRatio * 100)) : null;
+      const quotaPct = ratios.length > 0 ? Math.min(100, Math.round(Math.max(...ratios) * 100)) : null;
 
-      // Project remaining days until compute limit using current billing-month pace
       let projectedDaysToLimit: number | null = null;
-      if (
-        computeHoursUsed !== null &&
-        computeHoursLimit &&
-        computeHoursLimit > 0 &&
-        computeHoursUsed > 0
-      ) {
+      if (computeHoursUsed !== null && computeHoursLimit && computeHoursLimit > 0 && computeHoursUsed > 0) {
         if (computeHoursUsed >= computeHoursLimit) {
           projectedDaysToLimit = 0;
         } else {
-          const dayOfMonth = Math.max(1, new Date().getUTCDate());
-          const dailyBurn = computeHoursUsed / dayOfMonth;
+          const dailyBurn = computeHoursUsed / Math.max(1, now.getUTCDate());
           if (dailyBurn > 0) {
-            projectedDaysToLimit = Number(
-              ((computeHoursLimit - computeHoursUsed) / dailyBurn).toFixed(1),
-            );
+            projectedDaysToLimit = Number(((computeHoursLimit - computeHoursUsed) / dailyBurn).toFixed(1));
           }
         }
       }
@@ -1043,24 +1205,102 @@ export async function computeAnalyticsSummary(
         statusReason: strOrNull(meta.healthReason),
         computeHoursUsed,
         computeHoursLimit,
-        storageBytes,
+        storageBytes: storageBytes !== null ? Math.round(storageBytes) : null,
         storageLimitBytes,
         transferBytes,
         transferLimitBytes,
         activeConnections,
         maxConnections,
         cacheHitRatioPct,
+        cpuPct: dbCpuLatest.has(s.id) ? Number(dbCpuLatest.get(s.id)!.toFixed(1)) : null,
+        memoryPct: dbMemPctLatest.has(s.id) ? Number(dbMemPctLatest.get(s.id)!.toFixed(1)) : null,
+        deadlocks: dbDeadlockLatest.has(s.id) ? Math.round(dbDeadlockLatest.get(s.id)!) : null,
+        seqScans: dbSeqScanLatest.has(s.id) ? Math.round(dbSeqScanLatest.get(s.id)!) : null,
+        txidExhaustionPct: dbTxidLatest.has(s.id) ? Number(dbTxidLatest.get(s.id)!.toFixed(1)) : null,
+        replicationLagBytes: dbReplLagLatest.has(s.id) ? Math.round(dbReplLagLatest.get(s.id)!) : null,
+        advisorsCount: dbAdvisorsLatest.has(s.id) ? Math.round(dbAdvisorsLatest.get(s.id)!) : null,
         quotaPct,
         projectedDaysToLimit,
       };
     });
 
-  // Cache / Redis telemetry
+  // Cache / Redis telemetry & series from VictoriaMetrics
+  const cacheHitLatest = latestBySvc(vmCacheHit);
+  const cacheOpsLatest = latestBySvc(vmCacheOps);
+  const cacheReadsLatest = latestBySvc(vmCacheReads);
+  const cacheWritesLatest = latestBySvc(vmCacheWrites);
+  const cacheP50Latest = latestBySvc(vmCacheP50);
+  const cacheP99Latest = latestBySvc(vmCacheP99);
+  const cacheKeysLatest = latestBySvc(vmCacheKeys);
+
+  const cacheBuckets = new Map(
+    buckets.map((b) => [
+      b.key,
+      {
+        bucket: b.key,
+        label: b.label,
+        throughput: 0,
+        hits: 0,
+        misses: 0,
+        hitPctSum: 0,
+        hitPctCount: 0,
+        p50Sum: 0,
+        p50Count: 0,
+        p99Max: 0,
+        p99Has: false,
+      },
+    ]),
+  );
+  for (const s of vmCacheOps) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.throughput += Math.round(val);
+    }
+  }
+  for (const s of vmCacheHits) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.hits += Math.round(val);
+    }
+  }
+  for (const s of vmCacheMisses) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.misses += Math.round(val);
+    }
+  }
+  for (const s of vmCacheHit) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.hitPctSum += val;
+        pt.hitPctCount++;
+      }
+    }
+  }
+  for (const s of vmCacheP50) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.p50Sum += val;
+        pt.p50Count++;
+      }
+    }
+  }
+  for (const s of vmCacheP99) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.p99Max = Math.max(pt.p99Max, val);
+        pt.p99Has = true;
+      }
+    }
+  }
+
   const cacheServices = svcRows
     .filter((s) => s.kind === "cache" || CACHE_PROVIDERS.includes(s.provider as ProviderId))
     .map((s) => {
       const meta = (s.metadata ?? {}) as Record<string, unknown>;
-      const snap = cacheSnapByServiceId.get(s.id) ?? {};
       return {
         serviceId: s.id,
         serviceName: s.name,
@@ -1068,27 +1308,144 @@ export async function computeAnalyticsSummary(
         status: s.status,
         statusCode: strOrNull(meta.healthCode),
         statusReason: strOrNull(meta.healthReason),
-        hitRatioPct: numOrNull(snap.hitRatePct),
-        throughputOps: numOrNull(snap.commands),
-        latencyP50Ms: numOrNull(snap.latencyP50Ms),
-        latencyP99Ms: numOrNull(snap.latencyP99Ms),
-        memoryBytes: numOrNull(snap.storageBytes) ?? numOrNull(meta.currentStorage),
-        maxMemoryBytes: numOrNull(meta.maxDataSize),
-        monthlyRequests: numOrNull(snap.monthlyRequests),
+        hitRatioPct: cacheHitLatest.has(s.id) ? Number(cacheHitLatest.get(s.id)!.toFixed(1)) : null,
+        throughputOps: cacheOpsLatest.has(s.id) ? Math.round(cacheOpsLatest.get(s.id)!) : null,
+        latencyP50Ms: cacheP50Latest.has(s.id) ? Number(cacheP50Latest.get(s.id)!.toFixed(2)) : null,
+        latencyP99Ms: cacheP99Latest.has(s.id) ? Number(cacheP99Latest.get(s.id)!.toFixed(2)) : null,
+        memoryBytes: cacheMemLatest.get(s.id) ?? numOrNull(meta.currentStorage),
+        maxMemoryBytes: cacheLimitLatest.get(s.id) ?? numOrNull(meta.maxDataSize),
+        monthlyRequests: null,
         monthlyBudgetUsd: numOrNull(meta.budget),
         monthlyBillingUsd: numOrNull(meta.monthlyBilling),
+        readOps: cacheReadsLatest.has(s.id) ? Math.round(cacheReadsLatest.get(s.id)!) : null,
+        writeOps: cacheWritesLatest.has(s.id) ? Math.round(cacheWritesLatest.get(s.id)!) : null,
+        activeConnections: cacheConnLatest.has(s.id) ? Math.round(cacheConnLatest.get(s.id)!) : null,
+        keysTotal: cacheKeysLatest.has(s.id) ? Math.round(cacheKeysLatest.get(s.id)!) : null,
       };
     });
 
-  // Jobs per-function breakdown (derived from Inngest / Trigger.dev synced run deployments)
-  type JobFnAcc = {
-    name: string;
-    provider: ProviderId;
-    runs: number;
-    failed: number;
-    retried: number;
-    durations: number[];
-  };
+  // Jobs, Traffic, Errors, Uptime, Email series from VictoriaMetrics
+  const trafficBuckets = new Map(
+    buckets.map((b) => [b.key, { bucket: b.key, label: b.label, pageviews: 0, visitors: 0, sessions: 0 }]),
+  );
+  let totalPageviews = 0;
+  let totalVisitors = 0;
+  let hasTrafficData = false;
+  for (const s of vmTrafficPv) {
+    hasTrafficData = true;
+    for (const [tsMs, val] of s.values) {
+      totalPageviews += Math.round(val);
+      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.pageviews += Math.round(val);
+    }
+  }
+  for (const s of vmTrafficVis) {
+    hasTrafficData = true;
+    for (const [tsMs, val] of s.values) {
+      totalVisitors += Math.round(val);
+      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.visitors += Math.round(val);
+    }
+  }
+  for (const s of vmTrafficSes) {
+    for (const [tsMs, val] of s.values) {
+      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.sessions += Math.round(val);
+    }
+  }
+
+  const errorBuckets = new Map(
+    buckets.map((b) => [b.key, { bucket: b.key, label: b.label, errors: 0, uptimeSum: 0, uptimeCount: 0 }]),
+  );
+  let totalErrors = 0;
+  let totalUnresolvedIssues = 0;
+  let hasErrorData = false;
+  let uptimeSum = 0;
+  let uptimeSamples = 0;
+  for (const s of vmErrorsCnt) {
+    hasErrorData = true;
+    for (const [tsMs, val] of s.values) {
+      totalErrors += Math.round(val);
+      const pt = errorBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.errors += Math.round(val);
+    }
+  }
+  for (const s of vmErrorsUnres) {
+    const last = s.values[s.values.length - 1];
+    if (last) totalUnresolvedIssues += Math.round(last[1]);
+  }
+  for (const s of vmUptime) {
+    for (const [tsMs, val] of s.values) {
+      uptimeSum += val;
+      uptimeSamples++;
+      const pt = errorBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) {
+        pt.uptimeSum += val;
+        pt.uptimeCount++;
+      }
+    }
+  }
+
+  const emailBuckets = new Map(
+    buckets.map((b) => [b.key, { bucket: b.key, label: b.label, delivered: 0, bounced: 0 }]),
+  );
+  let totalDelivered = 0;
+  let totalBounced = 0;
+  let hasEmailData = false;
+  for (const s of vmEmailDel) {
+    hasEmailData = true;
+    for (const [tsMs, val] of s.values) {
+      totalDelivered += Math.round(val);
+      const pt = emailBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.delivered += Math.round(val);
+    }
+  }
+  for (const s of vmEmailBnc) {
+    hasEmailData = true;
+    for (const [tsMs, val] of s.values) {
+      totalBounced += Math.round(val);
+      const pt = emailBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.bounced += Math.round(val);
+    }
+  }
+
+  const jobBuckets = new Map(
+    buckets.map((b) => [b.key, { bucket: b.key, label: b.label, completed: 0, failed: 0, retried: 0 }]),
+  );
+  let jobsCompletedTotal = 0;
+  let jobsFailedTotal = 0;
+  let jobsRetriedTotal = 0;
+  const jobP95Values: number[] = [];
+  let hasJobsData = false;
+
+  for (const s of vmJobsComp) {
+    hasJobsData = true;
+    for (const [tsMs, val] of s.values) {
+      jobsCompletedTotal += Math.round(val);
+      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.completed += Math.round(val);
+    }
+  }
+  for (const s of vmJobsFail) {
+    hasJobsData = true;
+    for (const [tsMs, val] of s.values) {
+      jobsFailedTotal += Math.round(val);
+      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.failed += Math.round(val);
+    }
+  }
+  for (const s of vmJobsRetry) {
+    for (const [tsMs, val] of s.values) {
+      jobsRetriedTotal += Math.round(val);
+      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      if (pt) pt.retried += Math.round(val);
+    }
+  }
+  for (const s of vmJobsP95) {
+    for (const [, val] of s.values) jobP95Values.push(val);
+  }
+
+  type JobFnAcc = { name: string; provider: ProviderId; runs: number; failed: number; retried: number; durations: number[] };
   const jobFnMap = new Map<string, JobFnAcc>();
   for (const dep of depRows) {
     if (dep.provider !== "inngest" && dep.provider !== "trigger_dev") continue;
@@ -1097,14 +1454,7 @@ export async function computeAnalyticsSummary(
     const key = `${dep.provider}:${fnName}`;
     let cur = jobFnMap.get(key);
     if (!cur) {
-      cur = {
-        name: fnName,
-        provider: dep.provider as ProviderId,
-        runs: 0,
-        failed: 0,
-        retried: 0,
-        durations: [],
-      };
+      cur = { name: fnName, provider: dep.provider as ProviderId, runs: 0, failed: 0, retried: 0, durations: [] };
       jobFnMap.set(key, cur);
     }
     cur.runs++;
@@ -1118,10 +1468,8 @@ export async function computeAnalyticsSummary(
           : null;
     if (dur !== null) cur.durations.push(dur);
 
-    // Also fill job buckets if analytics_snapshots didn't already populate them
     if (jobsCompletedTotal + jobsFailedTotal + jobsRetriedTotal === 0) {
-      const bKey = bucketKeyForDate(dep.startedAt, range);
-      const jb = jobBuckets.get(bKey);
+      const jb = jobBuckets.get(bucketKeyForDate(dep.startedAt, range));
       if (jb) {
         if (dep.status === "ready") jb.completed++;
         else if (dep.status === "error") jb.failed++;
@@ -1165,7 +1513,7 @@ export async function computeAnalyticsSummary(
       ? jobsRetriedTotal
       : jobFunctions.reduce((s, f) => s + f.retried, 0);
 
-  // Deduplicate latest spend snapshot per (provider, projectId)
+  // Spend snapshots
   const latestSpendByKey = new Map<string, typeof spendRows[number]>();
   for (const sp of spendRows) {
     const k = `${sp.provider}:${sp.projectId ?? "org"}`;
@@ -1183,26 +1531,25 @@ export async function computeAnalyticsSummary(
     spendByProviderMap.set(prov, cur);
   }
 
-  // Build deterministic Risk Radar (real evidence-backed alerts & burn forecasts)
+  // Build deterministic Risk Radar
   const riskRadar: RiskRadarItem[] = [];
-
   for (const inc of openIncRows.slice(0, 5)) {
     const svc = inc.serviceId ? svcById.get(inc.serviceId) : null;
     const proj = inc.projectId ? projectById.get(inc.projectId) : null;
+    const meta = (inc.metadata ?? {}) as Record<string, unknown>;
     riskRadar.push({
       id: `inc:${inc.id}`,
       severity: inc.severity === "critical" ? "critical" : "warning",
-      category: "incident",
+      category: inc.source === "telemetry_spike" ? "api" : "incident",
       projectId: inc.projectId,
       projectName: proj?.name ?? null,
       serviceId: inc.serviceId,
       serviceName: svc?.name ?? null,
       title: inc.title,
-      detail: inc.summary || "Open production incident detected across synced provider health.",
-      metricBadge: inc.severity === "critical" ? "Critical" : "Open",
+      detail: inc.summary || "Open production anomaly detected by Stepfield telemetry.",
+      metricBadge: strOrNull(meta.badge) ?? (inc.severity === "critical" ? "Critical" : "Open"),
     });
   }
-
   for (const db of dbServices) {
     const svc = svcById.get(db.serviceId);
     const proj = svc?.projectId ? projectById.get(svc.projectId) : null;
@@ -1218,8 +1565,8 @@ export async function computeAnalyticsSummary(
         title: `${db.serviceName} approaching quota limit`,
         detail:
           db.projectedDaysToLimit !== null && db.projectedDaysToLimit > 0
-            ? `Currently at ${db.quotaPct}% utilization — projected to exhaust in ~${db.projectedDaysToLimit} days at current burn rate.`
-            : `Database utilization reached ${db.quotaPct}% of its active plan quota.`,
+            ? `Currently at ${db.quotaPct}% utilization — projected to exhaust in ~${db.projectedDaysToLimit} days.`
+            : `Database utilization reached ${db.quotaPct}% of active plan quota.`,
         metricBadge:
           db.projectedDaysToLimit !== null && db.projectedDaysToLimit > 0
             ? `${db.quotaPct}% · ~${db.projectedDaysToLimit}d left`
@@ -1227,85 +1574,28 @@ export async function computeAnalyticsSummary(
       });
     }
   }
-
-  for (const cache of cacheServices) {
-    const svc = svcById.get(cache.serviceId);
-    const proj = svc?.projectId ? projectById.get(svc.projectId) : null;
-    if (
-      cache.monthlyBudgetUsd &&
-      cache.monthlyBudgetUsd > 0 &&
-      cache.monthlyBillingUsd !== null &&
-      cache.monthlyBillingUsd / cache.monthlyBudgetUsd >= 0.8
-    ) {
-      const pct = Math.round((cache.monthlyBillingUsd / cache.monthlyBudgetUsd) * 100);
-      riskRadar.push({
-        id: `cache-budget:${cache.serviceId}`,
-        severity: pct >= 100 ? "critical" : "warning",
-        category: "cache",
-        projectId: svc?.projectId ?? null,
-        projectName: proj?.name ?? null,
-        serviceId: cache.serviceId,
-        serviceName: cache.serviceName,
-        title: `${cache.serviceName} nearing monthly budget cap`,
-        detail: `Upstash Redis billing reached $${cache.monthlyBillingUsd.toFixed(2)} of $${cache.monthlyBudgetUsd.toFixed(2)} cap.`,
-        metricBadge: `${pct}% cap`,
-      });
-    } else if (cache.hitRatioPct !== null && cache.hitRatioPct < 65 && (cache.throughputOps ?? 0) > 50) {
-      riskRadar.push({
-        id: `cache-hit:${cache.serviceId}`,
-        severity: "warning",
-        category: "cache",
-        projectId: svc?.projectId ?? null,
-        projectName: proj?.name ?? null,
-        serviceId: cache.serviceId,
-        serviceName: cache.serviceName,
-        title: `Low cache hit ratio on ${cache.serviceName}`,
-        detail: `Hit ratio dropped to ${cache.hitRatioPct}% — inspect cache TTLs and key cardinality to reduce DB load.`,
-        metricBadge: `${cache.hitRatioPct}% hit`,
-      });
-    }
-  }
-
   for (const ep of endpoints) {
-    if (ep.count5xx > 0 && ep.errorRatePct >= 1) {
+    if (ep.isRegressed) {
       const svc = svcById.get(ep.serviceId);
       const proj = svc?.projectId ? projectById.get(svc.projectId) : null;
       riskRadar.push({
-        id: `ep-5xx:${ep.serviceId}:${ep.method}:${ep.routePattern}`,
-        severity: ep.errorRatePct >= 5 ? "critical" : "warning",
+        id: `ep-reg:${ep.serviceId}:${ep.method}:${ep.routePattern}`,
+        severity: (ep.p95Ms ?? 0) >= 2000 || ep.errorRatePct >= 10 ? "critical" : "warning",
         category: "api",
         projectId: svc?.projectId ?? null,
         projectName: proj?.name ?? null,
         serviceId: ep.serviceId,
         serviceName: ep.serviceName,
-        title: `5xx errors on ${ep.method} ${ep.routePattern}`,
-        detail: `${ep.count5xx} server error${ep.count5xx === 1 ? "" : "s"} (${ep.errorRatePct}% error rate across ${ep.requestCount} requests).`,
-        metricBadge: `${ep.errorRatePct}% err`,
+        title: `Latency or error spike on ${ep.method} ${ep.routePattern}`,
+        detail:
+          ep.p95DeltaPct !== null && ep.p95DeltaPct > 0
+            ? `p95 reached ${ep.p95Ms}ms (+${ep.p95DeltaPct}% vs 24h baseline) across ${ep.requestCount} calls.`
+            : `p95 ${ep.p95Ms ?? "—"}ms · ${ep.errorRatePct}% error rate across ${ep.requestCount} calls.`,
+        metricBadge: ep.p95Ms !== null ? `p95 ${Math.round(ep.p95Ms)}ms` : `${ep.errorRatePct}% err`,
       });
       break;
     }
   }
-
-  for (const ep of endpoints) {
-    if (ep.p95Ms !== null && ep.p95Ms >= 800 && ep.requestCount >= 3) {
-      const svc = svcById.get(ep.serviceId);
-      const proj = svc?.projectId ? projectById.get(svc.projectId) : null;
-      riskRadar.push({
-        id: `ep-slow:${ep.serviceId}:${ep.method}:${ep.routePattern}`,
-        severity: ep.p95Ms >= 2000 ? "critical" : "warning",
-        category: "api",
-        projectId: svc?.projectId ?? null,
-        projectName: proj?.name ?? null,
-        serviceId: ep.serviceId,
-        serviceName: ep.serviceName,
-        title: `High tail latency on ${ep.method} ${ep.routePattern}`,
-        detail: `p95 latency reached ${ep.p95Ms}ms across ${ep.requestCount} observed requests.`,
-        metricBadge: `p95 ${Math.round(ep.p95Ms)}ms`,
-      });
-      break;
-    }
-  }
-
   for (const probe of syntheticProbeList) {
     const svc = svcById.get(probe.serviceId);
     const proj = svc?.projectId ? projectById.get(svc.projectId) : null;
@@ -1341,10 +1631,7 @@ export async function computeAnalyticsSummary(
   const severityRank = { critical: 0, warning: 1, info: 2 };
   riskRadar.sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
 
-  // Services health
   const onlineServices = svcRows.filter((s) => s.status === "healthy").length;
-
-  // Compute aggregated HTTP KPIs
   const httpErrCount = http4xx + http5xx;
   const httpAvgP50 =
     httpP50Values.length > 0
@@ -1367,7 +1654,7 @@ export async function computeAnalyticsSummary(
     hasSpendData || connectedSpend.length > 0,
   );
 
-  // Per-project breakdown for the All-Projects Dashboard
+  // Per-project breakdown for All-Projects Dashboard
   const projectBreakdown: AnalyticsSummary["projectBreakdown"] = [];
   if (!projectId) {
     for (const proj of activeProjects) {
@@ -1382,29 +1669,16 @@ export async function computeAnalyticsSummary(
       const pIncs = openIncRows.filter(
         (i) => i.projectId === proj.id || (i.serviceId && pSvcIds.has(i.serviceId)),
       );
-      const pSnaps = snapRows.filter(
-        (s) => s.projectId === proj.id || (s.serviceId && pSvcIds.has(s.serviceId)),
-      );
       const pSpend = Array.from(latestSpendByKey.values()).filter((s) => s.projectId === proj.id);
       const pProbes = probesInRange.filter(
         (p) => p.projectId === proj.id || pSvcIds.has(p.serviceId),
       );
-      const pEndpoints = endpointRows.filter(
-        (e) => e.projectId === proj.id || pSvcIds.has(e.serviceId),
-      );
+      const pEndpoints = endpoints.filter((e) => pSvcIds.has(e.serviceId));
 
       const pReady = pDeps.filter((d) => d.status === "ready").length;
       const pTerm = pDeps.filter((d) => d.status === "ready" || d.status === "error").length;
-      const pTraffic = pSnaps.filter((s) => s.category === "traffic");
-      const pErrors = pSnaps.filter((s) => s.category === "errors");
-      const pUptime = pSnaps.filter((s) => s.category === "uptime");
-      const pHttp = pSnaps.filter((s) => s.category === "http");
-
-      const pReqTotal = pHttp.reduce((s, r) => s + Number((r.metrics ?? {}).requests ?? 0), 0);
-      const pHttpErrs = pHttp.reduce(
-        (s, r) => s + Number((r.metrics ?? {}).count4xx ?? 0) + Number((r.metrics ?? {}).count5xx ?? 0),
-        0,
-      );
+      const pReqTotal = pEndpoints.reduce((s, r) => s + r.requestCount, 0);
+      const pHttpErrs = pEndpoints.reduce((s, r) => s + r.count4xx + r.count5xx, 0);
       const pLatVals = [
         ...pEndpoints.map((e) => e.p95Ms).filter((v): v is number => typeof v === "number" && v > 0),
         ...pProbes.map((p) => p.ttfbMs).filter((v): v is number => typeof v === "number" && v > 0),
@@ -1412,15 +1686,6 @@ export async function computeAnalyticsSummary(
       const pSyntheticUptime =
         pProbes.length > 0
           ? Number(((pProbes.filter((p) => p.ok).length / pProbes.length) * 100).toFixed(2))
-          : null;
-      const pBetterStackUptime =
-        pUptime.length > 0
-          ? Number(
-              (
-                pUptime.reduce((s, r) => s + Number((r.metrics ?? {}).uptimePct ?? 0), 0) /
-                pUptime.length
-              ).toFixed(2),
-            )
           : null;
       const pDbQuotas = dbServices
         .filter((d) => pSvcIds.has(d.serviceId) && d.quotaPct !== null)
@@ -1442,37 +1707,188 @@ export async function computeAnalyticsSummary(
         latestDeploymentStatus: pDeps[0]?.status ?? null,
         latestDeploymentAt: pDeps[0]?.startedAt.toISOString() ?? null,
         openIncidents: pIncs.length,
-        pageviews:
-          pTraffic.length > 0
-            ? pTraffic.reduce((s, r) => s + Number((r.metrics ?? {}).pageviews ?? 0), 0)
-            : null,
-        errorEvents:
-          pErrors.length > 0
-            ? pErrors.reduce((s, r) => s + Number((r.metrics ?? {}).errorCount ?? 0), 0)
-            : null,
-        uptimePct: pBetterStackUptime ?? pSyntheticUptime,
-        spendCents:
-          pSpend.length > 0 ? pSpend.reduce((s, r) => s + r.amountCents, 0) : null,
+        pageviews: null,
+        errorEvents: null,
+        uptimePct: pSyntheticUptime,
+        spendCents: pSpend.length > 0 ? pSpend.reduce((s, r) => s + r.amountCents, 0) : null,
         requests: pReqTotal > 0 ? pReqTotal : null,
         p95Ms: pLatVals.length > 0 ? Math.round(Math.max(...pLatVals)) : null,
-        errorRatePct:
-          pReqTotal > 0 ? Number(((pHttpErrs / pReqTotal) * 100).toFixed(1)) : null,
+        errorRatePct: pReqTotal > 0 ? Number(((pHttpErrs / pReqTotal) * 100).toFixed(1)) : null,
         quotaRiskPct: pDbQuotas.length > 0 ? Math.max(...pDbQuotas) : null,
       });
     }
   }
 
   const effectiveUptimePct =
-    uptimeSamples > 0
-      ? Number((uptimeSum / uptimeSamples).toFixed(2))
-      : syntheticAvailabilityPct;
+    uptimeSamples > 0 ? Number((uptimeSum / uptimeSamples).toFixed(2)) : syntheticAvailabilityPct;
+
+  // Actionable provider telemetry notices (e.g. Cloudflare Access blocking Coolify /api/v1/*)
+  const scopedProviderSet = projectId
+    ? new Set(svcRows.map((s) => s.provider))
+    : null;
+  const candidateNoticeConns = activeConns.filter(
+    (conn) => !scopedProviderSet || scopedProviderSet.has(conn.provider),
+  );
+  const rawNotices = await Promise.all(
+    candidateNoticeConns.map(async (conn) => {
+      const raw = await api.redis
+        .get(`telemetry:provider-error:${conn.id}`)
+        .catch(() => null);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as { message?: string; detectedAt?: string };
+        const msg = typeof parsed.message === "string" ? parsed.message.trim() : "";
+        if (!msg) return null;
+        return {
+          provider: conn.provider as ProviderId,
+          displayName: conn.displayName || conn.provider,
+          message: msg,
+          detectedAt: typeof parsed.detectedAt === "string" ? parsed.detectedAt : null,
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const providerNotices = rawNotices.filter((n): n is NonNullable<typeof n> => n !== null);
+
+  // 7x24 UTC activity matrix (Mon=0..Sun=6, Hour=0..23) built from HTTP buckets, probes, or deploys
+  const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+  const matrixCounts = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+  let activitySource: "http" | "probes" | "deploys" = "probes";
+  let activityTotal = 0;
+
+  if (chHttpBuckets.length > 0 && range === "24h") {
+    activitySource = "http";
+    for (const b of chHttpBuckets) {
+      const dt = new Date(b.bucketMs);
+      if (Number.isNaN(dt.getTime())) continue;
+      const d = (dt.getUTCDay() + 6) % 7;
+      const h = dt.getUTCHours();
+      const cnt = Math.max(0, Math.round(b.requests));
+      matrixCounts[d]![h] = (matrixCounts[d]![h] ?? 0) + cnt;
+      activityTotal += cnt;
+    }
+  }
+  if (activityTotal === 0 && probeRows.length > 0) {
+    activitySource = "probes";
+    for (const p of probeRows) {
+      const d = (p.checkedAt.getUTCDay() + 6) % 7;
+      const h = p.checkedAt.getUTCHours();
+      matrixCounts[d]![h] = (matrixCounts[d]![h] ?? 0) + 1;
+      activityTotal += 1;
+    }
+  }
+  if (activityTotal === 0 && depRows.length > 0) {
+    activitySource = "deploys";
+    for (const dep of depRows) {
+      const d = (dep.startedAt.getUTCDay() + 6) % 7;
+      const h = dep.startedAt.getUTCHours();
+      matrixCounts[d]![h] = (matrixCounts[d]![h] ?? 0) + 1;
+      activityTotal += 1;
+    }
+  }
+
+  let maxCellCount = 0;
+  let busiestDay = -1;
+  let busiestHour = -1;
+  for (let d = 0; d < 7; d++) {
+    for (let h = 0; h < 24; h++) {
+      const v = matrixCounts[d]![h] ?? 0;
+      if (v > maxCellCount) {
+        maxCellCount = v;
+        busiestDay = d;
+        busiestHour = h;
+      }
+    }
+  }
+  const activityCells: Array<{
+    day: number;
+    hour: number;
+    count: number;
+    level: 0 | 1 | 2 | 3 | 4;
+  }> = [];
+  for (let d = 0; d < 7; d++) {
+    for (let h = 0; h < 24; h++) {
+      const count = matrixCounts[d]![h] ?? 0;
+      let level: 0 | 1 | 2 | 3 | 4 = 0;
+      if (count > 0 && maxCellCount > 0) {
+        const ratio = count / maxCellCount;
+        level = ratio >= 0.75 ? 4 : ratio >= 0.45 ? 3 : ratio >= 0.2 ? 2 : 1;
+      }
+      activityCells.push({ day: d, hour: h, count, level });
+    }
+  }
+  const busiestLabel =
+    busiestDay >= 0 && busiestHour >= 0 && maxCellCount > 0
+      ? `${DAY_NAMES[busiestDay]}, ${String(busiestHour).padStart(2, "0")}:00`
+      : null;
+
+  // Daily p50 / p95 latency bars (last 7 days from HTTP metrics, falling back to edge synthetic TTFB)
+  const dailyLatency: Array<{
+    label: string;
+    p50Ms: number | null;
+    p95Ms: number | null;
+    isPeak: boolean;
+  }> = [];
+  const sevenDayAnchor = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+  );
+  const probesByDay = new Map<string, number[]>();
+  for (const p of probeRows) {
+    if (typeof p.ttfbMs !== "number" || p.ttfbMs <= 0) continue;
+    const dk = p.checkedAt.toISOString().slice(0, 10);
+    const list = probesByDay.get(dk) ?? [];
+    list.push(p.ttfbMs);
+    probesByDay.set(dk, list);
+  }
+  const percentile = (sorted: number[], p: number): number => {
+    if (sorted.length === 0) return 0;
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return Math.round(sorted[idx]!);
+  };
+  for (let i = 6; i >= 0; i--) {
+    const dt = new Date(sevenDayAnchor.getTime() - i * 86_400_000);
+    const dk = dt.toISOString().slice(0, 10);
+    const dayLabel = DAY_NAMES[(dt.getUTCDay() + 6) % 7]!;
+    const hb = httpBuckets.get(dk);
+    if (hb && (hb.p50Count > 0 || hb.p95Has)) {
+      const p50 = hb.p50Count > 0 ? Math.round(hb.p50Sum / hb.p50Count) : null;
+      const p95 = hb.p95Has ? Math.round(hb.p95Max) : p50;
+      dailyLatency.push({ label: dayLabel, p50Ms: p50, p95Ms: p95, isPeak: false });
+    } else {
+      const samples = (probesByDay.get(dk) ?? []).slice().sort((a, b) => a - b);
+      if (samples.length > 0) {
+        dailyLatency.push({
+          label: dayLabel,
+          p50Ms: percentile(samples, 50),
+          p95Ms: percentile(samples, 95),
+          isPeak: false,
+        });
+      } else {
+        dailyLatency.push({ label: dayLabel, p50Ms: null, p95Ms: null, isPeak: false });
+      }
+    }
+  }
+  let peakLatencyIdx = -1;
+  let peakLatencyVal = -1;
+  dailyLatency.forEach((row, idx) => {
+    const val = row.p95Ms ?? row.p50Ms ?? -1;
+    if (val > peakLatencyVal) {
+      peakLatencyVal = val;
+      peakLatencyIdx = idx;
+    }
+  });
+  if (peakLatencyIdx >= 0 && peakLatencyVal > 0) {
+    dailyLatency[peakLatencyIdx]!.isPeak = true;
+  }
 
   return {
     scope: projectId ? "project" : "organization",
     organizationId,
     projectId,
     range,
-    generatedAt: new Date().toISOString(),
+    generatedAt: now.toISOString(),
     stackProfile,
     dora,
     kpis: {
@@ -1515,8 +1931,7 @@ export async function computeAnalyticsSummary(
         bucket: pt.bucket,
         label: pt.label,
         errors: pt.errors,
-        uptimePct:
-          pt.uptimeCount > 0 ? Number((pt.uptimeSum / pt.uptimeCount).toFixed(2)) : null,
+        uptimePct: pt.uptimeCount > 0 ? Number((pt.uptimeSum / pt.uptimeCount).toFixed(2)) : null,
       })),
       email: Array.from(emailBuckets.values()),
       spendByProvider: Array.from(spendByProviderMap.entries()).map(([provider, v]) => ({
@@ -1530,7 +1945,9 @@ export async function computeAnalyticsSummary(
       sources: Array.from(httpSources),
       totalRequests: httpTotalReq,
       requestsPerMin:
-        httpTotalReq > 0 ? Number((httpTotalReq / (daysInRange * 24 * 60)).toFixed(2)) : null,
+        httpTotalReq > 0
+          ? Number((httpTotalReq / (Math.max(1, effectiveMetricDays) * 24 * 60)).toFixed(2))
+          : null,
       errorRatePct:
         httpTotalReq > 0 ? Number(((httpErrCount / httpTotalReq) * 100).toFixed(2)) : null,
       count2xx: http2xx,
@@ -1540,7 +1957,9 @@ export async function computeAnalyticsSummary(
       p95Ms: httpPeakP95,
       p99Ms: httpPeakP99,
       cacheHitRatioPct:
-        httpCachedBase > 0 ? Number(((httpCachedReq / httpCachedBase) * 100).toFixed(1)) : null,
+        httpTotalReq > 0 && httpCachedReq > 0
+          ? Number(((httpCachedReq / httpTotalReq) * 100).toFixed(1))
+          : null,
       series: Array.from(httpBuckets.values()).map((pt) => ({
         bucket: pt.bucket,
         label: pt.label,
@@ -1564,7 +1983,7 @@ export async function computeAnalyticsSummary(
       heatmap,
     },
     database: {
-      hasData: hasDbSnapData || dbServices.length > 0,
+      hasData: dbServices.length > 0 || vmDbComputeSec.length > 0 || vmDbConn.length > 0,
       providers: connectedDatabase,
       services: dbServices,
       series: Array.from(dbBuckets.values()).map((pt) => ({
@@ -1577,7 +1996,7 @@ export async function computeAnalyticsSummary(
       })),
     },
     cache: {
-      hasData: hasCacheSnapData || cacheServices.length > 0,
+      hasData: cacheServices.length > 0 || vmCacheOps.length > 0,
       providers: connectedCache,
       services: cacheServices,
       series: Array.from(cacheBuckets.values()).map((pt) => {
@@ -1594,8 +2013,7 @@ export async function computeAnalyticsSummary(
               : pt.hitPctCount > 0
                 ? Number((pt.hitPctSum / pt.hitPctCount).toFixed(1))
                 : null,
-          latencyP50Ms:
-            pt.p50Count > 0 ? Number((pt.p50Sum / pt.p50Count).toFixed(2)) : null,
+          latencyP50Ms: pt.p50Count > 0 ? Number((pt.p50Sum / pt.p50Count).toFixed(2)) : null,
           latencyP99Ms: pt.p99Has ? Number(pt.p99Max.toFixed(2)) : null,
         };
       }),
@@ -1607,11 +2025,8 @@ export async function computeAnalyticsSummary(
       failedRuns: effectiveJobFailed,
       retriedRuns: effectiveJobRetried,
       failureRatePct:
-        effectiveJobTotal > 0
-          ? Number(((effectiveJobFailed / effectiveJobTotal) * 100).toFixed(1))
-          : null,
-      p95DurationMs:
-        jobP95Values.length > 0 ? Math.round(Math.max(...jobP95Values)) : null,
+        effectiveJobTotal > 0 ? Number(((effectiveJobFailed / effectiveJobTotal) * 100).toFixed(1)) : null,
+      p95DurationMs: jobP95Values.length > 0 ? Math.round(Math.max(...jobP95Values)) : null,
       functions: jobFunctions,
       series: Array.from(jobBuckets.values()),
     },
@@ -1623,19 +2038,289 @@ export async function computeAnalyticsSummary(
           : null,
       peakCpuPct: cpuValues.length > 0 ? Number(Math.max(...cpuValues).toFixed(1)) : null,
       avgMemoryMb:
-        memValues.length > 0
-          ? Math.round(memValues.reduce((a, b) => a + b, 0) / memValues.length)
+        memMbValues.length > 0
+          ? Math.round(memMbValues.reduce((a, b) => a + b, 0) / memMbValues.length)
           : null,
-      peakMemoryMb: memValues.length > 0 ? Math.round(Math.max(...memValues)) : null,
+      peakMemoryMb: memMbValues.length > 0 ? Math.round(Math.max(...memMbValues)) : null,
+      avgMemoryPct:
+        memPctValues.length > 0
+          ? Number((memPctValues.reduce((a, b) => a + b, 0) / memPctValues.length).toFixed(1))
+          : null,
+      peakDiskPct: diskPctValues.length > 0 ? Number(Math.max(...diskPctValues).toFixed(1)) : null,
       series: Array.from(computeBuckets.values()).map((pt) => ({
         bucket: pt.bucket,
         label: pt.label,
         cpuPct: pt.cpuCount > 0 ? Number((pt.cpuSum / pt.cpuCount).toFixed(1)) : null,
-        memoryMb: pt.memCount > 0 ? Math.round(pt.memSum / pt.memCount) : null,
+        memoryMb: pt.memMbCount > 0 ? Math.round(pt.memMbSum / pt.memMbCount) : null,
+        memoryPct: pt.memPctCount > 0 ? Number((pt.memPctSum / pt.memPctCount).toFixed(1)) : null,
+        diskPct: pt.diskCount > 0 ? Number((pt.diskSum / pt.diskCount).toFixed(1)) : null,
+        networkTxKbps: pt.netTxCount > 0 ? Number((pt.netTxSum / pt.netTxCount).toFixed(1)) : null,
+        deployMarkers: deployMarkersByBucket.get(pt.bucket) ?? [],
+        hasSpike: spikeBuckets.has(pt.bucket),
       })),
     },
+    telemetryEngine: {
+      metricsOnline: engineHealth.metricsOnline,
+      logsOnline: engineHealth.logsOnline,
+      planTier: planCtx.plan,
+      logRetentionDays: entitlements.logRetentionDays,
+      metricRetentionDays: entitlements.metricRetentionDays,
+      pollIntervalMinutes: entitlements.telemetryPollIntervalMinutes,
+    },
+    activeSpikes,
+    containers,
+    providerNotices,
+    activityHeatmap: {
+      cells: activityCells,
+      busiestLabel,
+      totalEvents: activityTotal,
+      source: activitySource,
+    },
+    dailyLatency,
     riskRadar: riskRadar.slice(0, 8),
     projectBreakdown,
+  };
+}
+
+/**
+ * Single-service telemetry detail for the Infra Board Service Inspector Drawer `Metrics` tab.
+ */
+export async function computeServiceMetricsDetail(
+  api: ApiServices,
+  organizationId: string,
+  serviceId: string,
+  range: AnalyticsRange,
+): Promise<ServiceMetricsDetail | null> {
+  const [[svc], planCtx, engineHealth] = await Promise.all([
+    api.db
+      .select()
+      .from(services)
+      .where(and(eq(services.organizationId, organizationId), eq(services.id, serviceId)))
+      .limit(1),
+    getOrgPlanContext(api.db, organizationId),
+    api.telemetry.checkHealth(),
+  ]);
+  if (!svc) return null;
+
+  const entitlements = planCtx.entitlements;
+  const effectiveDays = Math.min(requestedDays(range), entitlements.metricRetentionDays);
+  const effectiveLogDays = Math.min(requestedDays(range), entitlements.logRetentionDays);
+  const now = new Date();
+  const nowMs = now.getTime();
+  const since = new Date(nowMs - effectiveDays * 86_400_000);
+  const logSince = new Date(nowMs - effectiveLogDays * 86_400_000);
+  const stepSec = range === "24h" ? 3600 : 86400;
+  const buckets = buildBuckets(range, entitlements.metricRetentionDays);
+
+  const qSvcVm = async (metric: TelemetryMetricName): Promise<VmSeriesResult[]> => {
+    if (!engineHealth.metricsOnline) return [];
+    const sel = api.telemetry.vm.buildScopedSelector(metric, organizationId, [serviceId]);
+    return api.telemetry.vm.queryRange(sel, since.getTime(), nowMs, stepSec).catch(() => []);
+  };
+
+  const [
+    cpuRes,
+    dbCpuRes,
+    memBytesRes,
+    memLimitRes,
+    memPctRes,
+    dbMemPctRes,
+    diskRes,
+    netRxRes,
+    netTxRes,
+    loadRes,
+    dbConnRes,
+    dbConnMaxRes,
+    chRoutes,
+    chHttp,
+    openSpikeIncs,
+  ] = await Promise.all([
+    qSvcVm("sf_compute_cpu_pct"),
+    qSvcVm("sf_db_cpu_pct"),
+    qSvcVm("sf_compute_memory_bytes"),
+    qSvcVm("sf_compute_memory_limit_bytes"),
+    qSvcVm("sf_compute_memory_pct"),
+    qSvcVm("sf_db_memory_pct"),
+    qSvcVm("sf_compute_disk_pct"),
+    qSvcVm("sf_compute_network_rx_bps"),
+    qSvcVm("sf_compute_network_tx_bps"),
+    qSvcVm("sf_compute_load_1m"),
+    qSvcVm("sf_db_connections_active"),
+    qSvcVm("sf_db_connections_max"),
+    engineHealth.logsOnline
+      ? api.telemetry.clickhouse
+          .queryRouteStats({
+            orgId: organizationId,
+            serviceIds: [serviceId],
+            since: logSince,
+            until: now,
+            baselineSince: new Date(logSince.getTime() - 24 * 3_600_000),
+            limit: 12,
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+    engineHealth.logsOnline
+      ? api.telemetry.clickhouse
+          .queryHttpBuckets({
+            orgId: organizationId,
+            serviceIds: [serviceId],
+            since: logSince,
+            until: now,
+            bucketSeconds: stepSec,
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+    api.db
+      .select()
+      .from(incidents)
+      .where(
+        and(
+          eq(incidents.organizationId, organizationId),
+          eq(incidents.serviceId, serviceId),
+          eq(incidents.source, "telemetry_spike"),
+          ne(incidents.status, "resolved"),
+        ),
+      ),
+  ]);
+
+  const seriesMap = new Map(
+    buckets.map((b) => [
+      b.key,
+      {
+        bucket: b.key,
+        label: b.label,
+        cpuPct: null as number | null,
+        memoryMb: null as number | null,
+        memoryPct: null as number | null,
+        diskPct: null as number | null,
+        networkTxKbps: null as number | null,
+        activeConnections: null as number | null,
+        latencyP95Ms: null as number | null,
+        requests: 0,
+        errors5xx: 0,
+      },
+    ]),
+  );
+
+  const applyVm = (
+    list: readonly VmSeriesResult[],
+    assign: (pt: NonNullable<ReturnType<typeof seriesMap.get>>, val: number) => void,
+  ) => {
+    for (const s of list) {
+      for (const [tsMs, val] of s.values) {
+        const pt = seriesMap.get(bucketKeyForDate(new Date(tsMs), range));
+        if (pt) assign(pt, val);
+      }
+    }
+  };
+
+  applyVm([...cpuRes, ...dbCpuRes], (pt, v) => {
+    pt.cpuPct = Number(v.toFixed(1));
+  });
+  applyVm(memBytesRes, (pt, v) => {
+    pt.memoryMb = Math.round(v / (1024 * 1024));
+  });
+  applyVm([...memPctRes, ...dbMemPctRes], (pt, v) => {
+    pt.memoryPct = Number(v.toFixed(1));
+  });
+  applyVm(diskRes, (pt, v) => {
+    pt.diskPct = Number(v.toFixed(1));
+  });
+  applyVm(netTxRes, (pt, v) => {
+    pt.networkTxKbps = Number((v / 1024).toFixed(1));
+  });
+  applyVm(dbConnRes, (pt, v) => {
+    pt.activeConnections = Math.round(v);
+  });
+
+  for (const hb of chHttp) {
+    const pt = seriesMap.get(bucketKeyForDate(new Date(hb.bucketMs), range));
+    if (pt) {
+      pt.requests += hb.requests;
+      pt.errors5xx += hb.count5xx;
+      if (hb.p95Ms !== null) pt.latencyP95Ms = hb.p95Ms;
+    }
+  }
+
+  const last = (list: readonly VmSeriesResult[]): number | null => {
+    const vals = list[0]?.values;
+    return vals && vals.length > 0 ? vals[vals.length - 1]![1] : null;
+  };
+  const cpuPts = [...cpuRes, ...dbCpuRes][0]?.values.map(([, v]) => Number(v.toFixed(1))) ?? [];
+  const memPts = [...memPctRes, ...dbMemPctRes][0]?.values.map(([, v]) => Number(v.toFixed(1))) ?? [];
+  const memBytes = last(memBytesRes);
+  const memLimit = last(memLimitRes);
+  const memPct =
+    last(memPctRes) ??
+    last(dbMemPctRes) ??
+    (memBytes !== null && memLimit && memLimit > 0 ? Number(((memBytes / memLimit) * 100).toFixed(1)) : null);
+
+  const meta = (svc.metadata ?? {}) as Record<string, unknown>;
+  const spikes = buildActiveSpikesFromIncidents(openSpikeIncs, new Map([[svc.id, svc]]));
+
+  return {
+    serviceId: svc.id,
+    serviceName: svc.name,
+    provider: svc.provider as ProviderId,
+    kind: svc.kind,
+    range,
+    generatedAt: now.toISOString(),
+    telemetryEngine: {
+      metricsOnline: engineHealth.metricsOnline,
+      logsOnline: engineHealth.logsOnline,
+      planTier: planCtx.plan,
+      logRetentionDays: entitlements.logRetentionDays,
+      metricRetentionDays: entitlements.metricRetentionDays,
+      pollIntervalMinutes: entitlements.telemetryPollIntervalMinutes,
+    },
+    latest: {
+      serviceId: svc.id,
+      serviceName: svc.name,
+      provider: svc.provider as ProviderId,
+      kind: svc.kind,
+      region: svc.region,
+      status: svc.status,
+      statusReason: strOrNull(meta.healthReason),
+      cpuPct: cpuPts.length > 0 ? cpuPts[cpuPts.length - 1]! : null,
+      peakCpuPct: cpuPts.length > 0 ? Math.max(...cpuPts) : null,
+      memoryBytes: memBytes !== null ? Math.round(memBytes) : null,
+      memoryLimitBytes: memLimit !== null ? Math.round(memLimit) : null,
+      memoryPct: memPct,
+      diskPct: last(diskRes) !== null ? Number(last(diskRes)!.toFixed(1)) : null,
+      networkRxBps: last(netRxRes) !== null ? Math.round(last(netRxRes)!) : null,
+      networkTxBps: last(netTxRes) !== null ? Math.round(last(netTxRes)!) : null,
+      load1m: last(loadRes) !== null ? Number(last(loadRes)!.toFixed(2)) : null,
+      activeConnections: last(dbConnRes) !== null ? Math.round(last(dbConnRes)!) : null,
+      maxConnections: last(dbConnMaxRes) !== null ? Math.round(last(dbConnMaxRes)!) : null,
+      cpuSparkline: cpuPts.slice(-14),
+      memorySparkline: memPts.slice(-14),
+      activeSpikeCount: spikes.length,
+    },
+    series: Array.from(seriesMap.values()),
+    endpoints: chRoutes.map((r) => ({
+      serviceId: r.serviceId,
+      serviceName: svc.name,
+      provider: r.provider,
+      method: r.method,
+      routePattern: r.routePattern,
+      repoFilePath: null,
+      requestCount: r.requestCount,
+      count2xx: r.count2xx,
+      count4xx: r.count4xx,
+      count5xx: r.count5xx,
+      errorRatePct:
+        r.requestCount > 0
+          ? Number((((r.count4xx + r.count5xx) / r.requestCount) * 100).toFixed(1))
+          : 0,
+      p50Ms: r.p50Ms,
+      p95Ms: r.p95Ms,
+      p99Ms: r.p99Ms,
+      baselineP95Ms: r.baselineP95Ms,
+      p95DeltaPct: r.p95DeltaPct,
+      isRegressed: r.isRegressed,
+      source: "clickhouse_apm",
+    })),
+    spikes,
   };
 }
 
@@ -1648,15 +2333,10 @@ export function createAnalyticsRouter(api: ApiServices) {
     const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "7d";
     const projectId = c.req.query("projectId")?.trim() || null;
 
-    // Kick off non-blocking background analytics sync (guarded by 5-min Redis cooldown)
+    // Non-blocking plan-cadence background telemetry sync
     void syncOrganizationAnalytics(api, actor.organizationId, { force: false });
 
-    const summary = await computeAnalyticsSummary(
-      api,
-      actor.organizationId,
-      range,
-      projectId,
-    );
+    const summary = await computeAnalyticsSummary(api, actor.organizationId, range, projectId);
     return c.json(summary);
   });
 
@@ -1668,14 +2348,27 @@ export function createAnalyticsRouter(api: ApiServices) {
 
     const syncResult = await syncOrganizationAnalytics(api, actor.organizationId, {
       force: true,
-    });
-    const summary = await computeAnalyticsSummary(
-      api,
-      actor.organizationId,
-      range,
       projectId,
-    );
+    });
+    const summary = await computeAnalyticsSummary(api, actor.organizationId, range, projectId);
     return c.json({ sync: syncResult, summary });
+  });
+
+  router.get("/services/:serviceId", requireOrgAuth(api, { project: ["read"] }), async (c) => {
+    const actor = c.get("actor");
+    const requestId = c.get("requestId");
+    const serviceId = c.req.param("serviceId");
+    const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "24h");
+    const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "24h";
+
+    const detail = await computeServiceMetricsDetail(api, actor.organizationId, serviceId, range);
+    if (!detail) {
+      return c.json(
+        { error: { code: "not_found", message: "Service not found.", requestId } },
+        404,
+      );
+    }
+    return c.json(detail);
   });
 
   return router;

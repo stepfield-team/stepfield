@@ -6,7 +6,6 @@ import {
 } from "@stepfield/connectors";
 import type { ProviderId, SyncConnectionResult } from "@stepfield/contracts";
 import {
-  analyticsSnapshots,
   deployments,
   incidents,
   projectServices,
@@ -349,7 +348,7 @@ export async function refreshLegacyDisplayNameIfNeeded(
  *  - Hosting/data/observability providers: discovers live resources (auto-linking
  *    those matching a project's repo), and ingests deployments for services linked
  *    to a Stepfield project.
- *  - Job runners (Inngest / Trigger.dev): records run health metrics in analytics_snapshots.
+ *  - Job runners (Inngest / Trigger.dev): emits run health metrics to VictoriaMetrics.
  */
 export async function syncConnection(
   api: ApiServices,
@@ -613,52 +612,25 @@ export async function syncConnection(
       }
 
       if (JOB_RUN_PROVIDERS.has(provider)) {
-        if (linkedServices.length > 0) {
+        if (linkedServices.length > 0 && api.telemetry.vm.isConfigured()) {
           const runs = await connector.listDeployments(creds, { limit: 25 });
           const succeeded = runs.filter((r) => r.status === "ready").length;
           const failed = runs.filter((r) => r.status === "error").length;
-          const now = new Date();
-          const bucketStart = new Date(
-            Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-          );
-          const bucketEnd = new Date(bucketStart.getTime() + 24 * 60 * 60 * 1000);
-          for (const svc of linkedServices) {
-            await api.db
-              .insert(analyticsSnapshots)
-              .values({
-                id: randomUUID(),
-                organizationId,
-                projectId: svc.projectId,
-                serviceId: svc.id,
-                providerConnectionId: connectionId,
-                provider,
-                category: "jobs",
-                bucketStart,
-                bucketEnd,
-                metrics: {
-                  runsTotal: runs.length,
-                  runsSucceeded: succeeded,
-                  runsFailed: failed,
-                },
-              })
-              .onConflictDoUpdate({
-                target: [
-                  analyticsSnapshots.organizationId,
-                  analyticsSnapshots.provider,
-                  analyticsSnapshots.serviceId,
-                  analyticsSnapshots.category,
-                  analyticsSnapshots.bucketStart,
-                ],
-                set: {
-                  metrics: {
-                    runsTotal: runs.length,
-                    runsSucceeded: succeeded,
-                    runsFailed: failed,
-                  },
-                  recordedAt: new Date(),
-                },
-              });
-          }
+          const nowMs = Date.now();
+          const points = linkedServices.flatMap((svc) => {
+            const labels = {
+              org_id: organizationId,
+              project_id: svc.projectId,
+              service_id: svc.id,
+              provider,
+              service_kind: "queue",
+            };
+            return [
+              { metric: "sf_jobs_completed" as const, value: succeeded, timestampMs: nowMs, labels },
+              { metric: "sf_jobs_failed" as const, value: failed, timestampMs: nowMs, labels },
+            ];
+          });
+          await api.telemetry.vm.writeMetrics(points).catch(() => 0);
         }
       } else if (linkedServices.length > 0) {
         const projectIdByExt = new Map(linkedServices.map((s) => [s.externalId, s]));

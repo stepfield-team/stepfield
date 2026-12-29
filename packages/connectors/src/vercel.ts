@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type {
+  ConnectorAnalyticsSample,
   ConnectorCredentials,
   ConnectorLogEntry,
   ConnectorVerifyResult,
@@ -41,7 +42,7 @@ export function createVercelConnector(
     provider: "vercel",
     fetchImpl,
     capabilities: {
-      canFetchAnalytics: false,
+      canFetchAnalytics: true,
       canFetchSpend: false,
       canTailLogs: true,
       canCheckDeployStatus: true,
@@ -458,12 +459,88 @@ export function createVercelConnector(
       creds: ConnectorCredentials,
       options,
     ): Promise<ConnectorLogEntry[]> {
-      const deploymentId = options?.deploymentId;
+      const headers = { Authorization: `Bearer ${creds.token}` };
+      const limit = Math.min(options?.limit ?? 100, 200);
+      let deploymentId = options?.deploymentId;
+      const projectId = options?.resourceId;
+
+      if (!deploymentId && projectId) {
+        try {
+          const latestRes = await fetchImpl(
+            `${VERCEL_API}${appendTeamId(`/v6/deployments?projectId=${encodeURIComponent(projectId)}&limit=1`, creds.teamId)}`,
+            { headers },
+          );
+          if (latestRes.ok) {
+            const latestBody = (await latestRes.json().catch(() => null)) as {
+              deployments?: Array<{ uid?: string; id?: string }>;
+            } | null;
+            deploymentId = latestBody?.deployments?.[0]?.uid ?? latestBody?.deployments?.[0]?.id;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
       if (!deploymentId) return [];
 
+      const out: ConnectorLogEntry[] = [];
+
+      // 1. Live runtime logs (contains requestPath, requestMethod, responseStatusCode, duration)
+      if (projectId) {
+        try {
+          const rtRes = await fetchImpl(
+            `${VERCEL_API}${appendTeamId(`/v1/projects/${encodeURIComponent(projectId)}/deployments/${encodeURIComponent(deploymentId)}/runtime-logs`, creds.teamId)}`,
+            { headers, signal: AbortSignal.timeout(4_500) },
+          );
+          if (rtRes.ok) {
+            const raw = await rtRes.text();
+            const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0).slice(-limit);
+            for (const [idx, line] of lines.entries()) {
+              try {
+                const row = JSON.parse(line) as {
+                  id?: string;
+                  timestampInMs?: number;
+                  level?: string;
+                  message?: string;
+                  requestMethod?: string;
+                  requestPath?: string;
+                  responseStatusCode?: number;
+                  durationMs?: number;
+                };
+                const lvl = (row.level ?? "").toLowerCase();
+                const msg =
+                  row.requestPath && row.requestMethod && row.responseStatusCode
+                    ? JSON.stringify({
+                        method: row.requestMethod,
+                        path: row.requestPath,
+                        status: row.responseStatusCode,
+                        durationMs: row.durationMs ?? null,
+                        message: row.message ?? "",
+                      })
+                    : (row.message ?? line);
+                out.push({
+                  id: row.id ?? `vercel-rt-${deploymentId}-${idx}`,
+                  timestamp: new Date(row.timestampInMs ?? Date.now()).toISOString(),
+                  level: lvl === "error" ? "error" : lvl === "warning" || lvl === "warn" ? "warn" : "info",
+                  serviceName: projectId,
+                  deploymentId,
+                  message: msg,
+                });
+              } catch {
+                // Skip malformed NDJSON chunk
+              }
+            }
+          }
+        } catch {
+          // Runtime log stream may time out or require scoped access; fall back to build/deployment events.
+        }
+      }
+
+      if (out.length > 0) return out.slice(-limit);
+
+      // 2. Build & deployment events fallback
       const res = await fetchImpl(
         `${VERCEL_API}${appendTeamId(`/v3/deployments/${encodeURIComponent(deploymentId)}/events`, creds.teamId)}`,
-        { headers: { Authorization: `Bearer ${creds.token}` } },
+        { headers },
       );
       if (!res.ok) return [];
 
@@ -474,7 +551,6 @@ export function createVercelConnector(
         text?: string;
         payload?: { text?: string };
       }>;
-      const limit = options?.limit ?? 100;
       return events.slice(-limit).map((ev, idx) => ({
         id: ev.id ?? `vercel-ev-${idx}`,
         timestamp: new Date(ev.created ?? Date.now()).toISOString(),
@@ -488,6 +564,121 @@ export function createVercelConnector(
         deploymentId,
         message: ev.text ?? ev.payload?.text ?? "",
       }));
+    },
+
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const projectIds = (options.resourceIds ?? []).slice(0, 8);
+      if (projectIds.length === 0) return [];
+      const headers = {
+        Authorization: `Bearer ${creds.token}`,
+        "Content-Type": "application/json",
+      };
+      const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
+      const bucketSeconds = spanHours <= 24 ? 300 : spanHours <= 168 ? 3600 : 86400;
+      const out: ConnectorAnalyticsSample[] = [];
+
+      // Best-effort Vercel Observability Metrics API (Fluid Compute active CPU, peak memory, per-route p95 duration)
+      for (const projectId of projectIds) {
+        try {
+          const res = await fetchImpl(
+            `${VERCEL_API}${appendTeamId("/v1/observability/metrics", creds.teamId)}`,
+            {
+              method: "POST",
+              headers,
+              signal: AbortSignal.timeout(6_000),
+              body: JSON.stringify({
+                since: options.since.toISOString(),
+                until: options.until.toISOString(),
+                projectIds: [projectId],
+                bucketSeconds,
+                groupBy: ["requestPath"],
+                metrics: [
+                  { alias: "requests", type: "function_invocations", metric: "count", aggregation: "sum" },
+                  { alias: "p50_ms", type: "function_invocations", metric: "duration", aggregation: "p50" },
+                  { alias: "p95_ms", type: "function_invocations", metric: "duration", aggregation: "p95" },
+                  { alias: "p99_ms", type: "function_invocations", metric: "duration", aggregation: "p99" },
+                  { alias: "active_cpu_ms", type: "function_invocations", metric: "active_cpu_time", aggregation: "sum" },
+                  { alias: "peak_mem_mb", type: "function_invocations", metric: "peak_memory", aggregation: "max" },
+                  { alias: "prov_mem_mb", type: "function_invocations", metric: "provisioned_memory", aggregation: "max" },
+                ],
+              }),
+            },
+          );
+          if (!res.ok) continue;
+
+          const body = (await res.json().catch(() => null)) as {
+            data?: Array<{
+              timestamp?: string | number;
+              bucket?: string | number;
+              dimensions?: { requestPath?: string; requestMethod?: string };
+              requestPath?: string;
+              requests?: number;
+              p50_ms?: number;
+              p95_ms?: number;
+              p99_ms?: number;
+              active_cpu_ms?: number;
+              peak_mem_mb?: number;
+              prov_mem_mb?: number;
+              count_5xx?: number;
+              count_4xx?: number;
+            }>;
+          } | null;
+
+          for (const row of body?.data ?? []) {
+            const rawTs = row.timestamp ?? row.bucket;
+            const start = rawTs ? new Date(rawTs) : new Date();
+            if (Number.isNaN(start.getTime())) continue;
+            const end = new Date(start.getTime() + bucketSeconds * 1000);
+            const routePath = row.dimensions?.requestPath ?? row.requestPath ?? null;
+            const method = row.dimensions?.requestMethod ?? "GET";
+
+            const httpMetrics: Record<string, number> = {};
+            if (typeof row.requests === "number") httpMetrics.requests = row.requests;
+            if (typeof row.p50_ms === "number") httpMetrics.p50Ms = row.p50_ms;
+            if (typeof row.p95_ms === "number") httpMetrics.p95Ms = row.p95_ms;
+            if (typeof row.p99_ms === "number") httpMetrics.p99Ms = row.p99_ms;
+            if (typeof row.count_4xx === "number") httpMetrics.count4xx = row.count_4xx;
+            if (typeof row.count_5xx === "number") httpMetrics.count5xx = row.count_5xx;
+
+            if (Object.keys(httpMetrics).length > 0) {
+              out.push({
+                serviceExternalId: projectId,
+                category: "http",
+                bucketStart: start,
+                bucketEnd: end,
+                metrics: httpMetrics,
+                routePattern: routePath,
+                method,
+              });
+            }
+
+            const computeMetrics: Record<string, number> = {};
+            if (typeof row.active_cpu_ms === "number") computeMetrics.activeCpuMs = row.active_cpu_ms;
+            if (typeof row.peak_mem_mb === "number") computeMetrics.memoryMb = row.peak_mem_mb;
+            if (typeof row.prov_mem_mb === "number" && row.prov_mem_mb > 0) {
+              computeMetrics.memoryLimitMb = row.prov_mem_mb;
+              if (typeof row.peak_mem_mb === "number") {
+                computeMetrics.memoryPct = Number(
+                  Math.min(100, (row.peak_mem_mb / row.prov_mem_mb) * 100).toFixed(1),
+                );
+              }
+            }
+            if (Object.keys(computeMetrics).length > 0) {
+              out.push({
+                serviceExternalId: projectId,
+                category: "compute",
+                bucketStart: start,
+                bucketEnd: end,
+                metrics: computeMetrics,
+              });
+            }
+          }
+        } catch {
+          // Gracefully skip if team plan lacks Observability Plus or observability read scope.
+        }
+      }
+
+      return out;
     },
 
     async getDeploymentStatus(creds, options) {
