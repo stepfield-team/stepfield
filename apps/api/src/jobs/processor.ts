@@ -9,6 +9,7 @@ import {
   analyticsSnapshots,
   deployments,
   incidents,
+  projectServices,
   projects,
   providerConnections,
   services,
@@ -588,6 +589,21 @@ export async function syncConnection(
         });
 
         if (inferredProjectId) {
+          await api.db
+            .insert(projectServices)
+            .values({
+              id: randomUUID(),
+              organizationId,
+              projectId: inferredProjectId,
+              serviceId: id,
+              positionX: null,
+              positionY: null,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .onConflictDoNothing({
+              target: [projectServices.projectId, projectServices.serviceId],
+            });
           linkedServices.push({
             id,
             externalId: svc.externalId,

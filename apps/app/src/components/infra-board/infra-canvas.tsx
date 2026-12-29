@@ -66,6 +66,7 @@ import {
   type NodePositionItem,
 } from "./board-layout";
 import { EdgeQuickMenu } from "./edge-quick-menu";
+import type { MeasuredNodeBox } from "./floating-edge-routing";
 import { InfraDotConnectorEdge, type InfraDotEdge } from "./infra-dot-edge";
 import { InfraServiceNode, type InfraFlowNode } from "./infra-service-node";
 import { NodeQuickMenu, type InspectorInitialTab } from "./node-quick-menu";
@@ -91,33 +92,14 @@ const FIT_VIEW_OPTIONS: FitViewOptions = {
 
 const CONNECTION_LINE_STYLE = {
   stroke: "var(--accent)",
-  strokeWidth: 2,
-  strokeDasharray: "2 7",
+  strokeWidth: 1.75,
   strokeLinecap: "round" as const,
 };
 
 const SNAP_GRID: [number, number] = [20, 20];
 const PRO_OPTIONS = { hideAttribution: true };
 const BG_DOT_COLOR = "color-mix(in srgb, var(--foreground) 15%, transparent)";
-
-function pickHandlesForEdge(
-  srcPos: { x: number; y: number } | undefined,
-  tgtPos: { x: number; y: number } | undefined,
-): { sourceHandle: string; targetHandle: string } {
-  if (!srcPos || !tgtPos) {
-    return { sourceHandle: "right", targetHandle: "left" };
-  }
-  const dx = tgtPos.x - srcPos.x;
-  const dy = tgtPos.y - srcPos.y;
-  if (Math.abs(dx) >= Math.abs(dy) * 0.6) {
-    return dx >= 0
-      ? { sourceHandle: "right", targetHandle: "left" }
-      : { sourceHandle: "left", targetHandle: "right" };
-  }
-  return dy >= 0
-    ? { sourceHandle: "bottom", targetHandle: "top" }
-    : { sourceHandle: "top", targetHandle: "bottom" };
-}
+const DELETE_KEY_CODES = ["Backspace", "Delete"];
 
 type HistorySnapshot = NodePositionItem[];
 
@@ -348,8 +330,6 @@ function InfraCanvasInner({
         id: n.id,
         type: "infraService" as const,
         position: pos,
-        width: CARD_WIDTH,
-        height: CARD_HEIGHT,
         data: {
           node: n,
           selected: false,
@@ -385,17 +365,26 @@ function InfraCanvasInner({
         ) {
           return existing;
         }
-        return {
-          id: n.id,
-          type: "infraService" as const,
-          position: pos,
-          width: CARD_WIDTH,
-          height: CARD_HEIGHT,
-          data: {
-            node: n,
-            selected: isSel,
-          },
-        };
+        return existing
+          ? {
+              ...existing,
+              position: pos,
+              selected: existing.selected ?? isSel,
+              data: {
+                node: n,
+                selected: isSel,
+              },
+            }
+          : {
+              id: n.id,
+              type: "infraService" as const,
+              position: pos,
+              selected: isSel,
+              data: {
+                node: n,
+                selected: isSel,
+              },
+            };
       });
       return next;
     });
@@ -406,9 +395,10 @@ function InfraCanvasInner({
     setNodes((curr) =>
       curr.map((item) => {
         const isSel = item.id === selectedNodeId;
-        if (item.data.selected === isSel) return item;
+        if (item.data.selected === isSel && Boolean(item.selected) === isSel) return item;
         return {
           ...item,
+          selected: isSel,
           data: {
             ...item.data,
             selected: isSel,
@@ -435,39 +425,74 @@ function InfraCanvasInner({
     }
   }, [board.nodes, smartFallbackPositions]);
 
+  // Track real DOM-measured card rectangles (updating only when settled, never mid-drag)
+  // so obstacle avoidance uses exact card heights (repo badges, health alerts, compact cards).
+  const isAnyNodeDragging = nodes.some((n) => n.dragging);
+  const measuredBoxesSignature = isAnyNodeDragging
+    ? "dragging"
+    : nodes
+        .map(
+          (n) =>
+            `${n.id}:${Math.round(n.position.x)},${Math.round(n.position.y)},${Math.round(n.measured?.width ?? CARD_WIDTH)},${Math.round(n.measured?.height ?? CARD_HEIGHT)}`,
+        )
+        .join("|");
+
+  const settledObstacleBoxesRef = useRef<MeasuredNodeBox[]>([]);
+  const obstacleBoxes = useMemo<MeasuredNodeBox[]>(() => {
+    if (measuredBoxesSignature === "dragging") {
+      return settledObstacleBoxesRef.current;
+    }
+    const boxes: MeasuredNodeBox[] = nodes.map((n) => ({
+      id: n.id,
+      x: n.position.x,
+      y: n.position.y,
+      width: n.measured?.width ?? CARD_WIDTH,
+      height: n.measured?.height ?? CARD_HEIGHT,
+    }));
+    settledObstacleBoxesRef.current = boxes;
+    return boxes;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed strictly by settled measured geometry
+  }, [measuredBoxesSignature]);
+
   const computedEdges = useMemo<InfraDotEdge[]>(() => {
     void layoutRevision;
     if (hideConnections) return [];
 
-    return board.edges
-      .filter((e) => {
-        if (e.edgeKind === "connects") return showServiceLinks;
-        if (e.edgeKind === "deploys" || e.edgeKind === "dns_route") {
-          return showDeployEdges;
-        }
-        return showDeployEdges || showServiceLinks;
-      })
-      .map((e) => {
-        const srcPos =
-          localPositionsRef.current.get(e.source) ?? smartFallbackPositions.get(e.source);
-        const tgtPos =
-          localPositionsRef.current.get(e.target) ?? smartFallbackPositions.get(e.target);
-        const handles = pickHandlesForEdge(srcPos, tgtPos);
-        return {
-          id: e.id,
-          source: e.source,
-          target: e.target,
-          sourceHandle: handles.sourceHandle,
-          targetHandle: handles.targetHandle,
-          type: "dotConnector",
-          data: {
-            edgeKind: e.edgeKind,
-            label: e.label,
-            showLabel: visibleEdgeLabels.has(e.id),
-            animatedFlow: showDeployEdges,
-          },
-        };
-      });
+    const visibleEdges = board.edges.filter((e) => {
+      if (e.edgeKind === "connects") return showServiceLinks;
+      if (e.edgeKind === "deploys" || e.edgeKind === "dns_route") {
+        return showDeployEdges;
+      }
+      return showDeployEdges || showServiceLinks;
+    });
+
+    const anyNodeSelected = Boolean(selectedNodeId);
+
+    return visibleEdges.map((e, idx) => {
+      const connectedToSelected =
+        selectedNodeId === e.source || selectedNodeId === e.target;
+
+      return {
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: "right",
+        targetHandle: "left",
+        type: "dotConnector",
+        zIndex: connectedToSelected ? 10 : 0,
+        data: {
+          edgeKind: e.edgeKind,
+          label: e.label,
+          showLabel: visibleEdgeLabels.has(e.id),
+          animatedFlow: showDeployEdges,
+          connectedToSelected,
+          anyNodeSelected,
+          obstacleBoxes,
+          // Negative stagger so pulses start visibly gliding the instant a node is selected
+          pulseDelaySec: -(idx % 4) * 0.42,
+        },
+      };
+    });
   }, [
     board.edges,
     hideConnections,
@@ -475,13 +500,19 @@ function InfraCanvasInner({
     showServiceLinks,
     visibleEdgeLabels,
     layoutRevision,
-    smartFallbackPositions,
+    selectedNodeId,
+    obstacleBoxes,
   ]);
 
   const [edges, setEdges, onEdgesChange] = useEdgesState<InfraDotEdge>(computedEdges);
 
   useEffect(() => {
-    setEdges(computedEdges);
+    setEdges((prev) => {
+      const selectedById = new Set(prev.filter((e) => e.selected).map((e) => e.id));
+      return computedEdges.map((e) =>
+        selectedById.has(e.id) ? { ...e, selected: true } : e,
+      );
+    });
   }, [computedEdges, setEdges]);
 
   const saveLayoutMutation = useMutation({
@@ -808,6 +839,16 @@ function InfraCanvasInner({
     });
   }, []);
 
+  const handleEdgeClick = useCallback(() => {
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+    setQuickMenu(null);
+    setEdgeMenu(null);
+    setSelectedNodeId(null);
+  }, []);
+
   const handleEdgeDoubleClick = useCallback((ev: ReactMouseEvent, edge: InfraDotEdge) => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -818,6 +859,41 @@ function InfraCanvasInner({
       y: ev.clientY,
     });
   }, []);
+
+  const handleDelete = useCallback(
+    ({
+      nodes: deletedNodes,
+      edges: deletedEdges,
+    }: {
+      nodes: InfraFlowNode[];
+      edges: InfraDotEdge[];
+    }) => {
+      const deletedNodeIds = new Set(deletedNodes.map((n) => n.id));
+      if (deletedNodes.length > 0) {
+        setQuickMenu(null);
+        for (const n of deletedNodes) {
+          const match = board.nodes.find((bn) => bn.id === n.id);
+          if (match) {
+            unlinkQuickNodeMutation.mutate(match);
+          }
+        }
+      }
+      if (deletedEdges.length > 0) {
+        setEdgeMenu(null);
+        for (const edge of deletedEdges) {
+          // Unlinking a node already deletes its incident edges server-side; skip redundant edge DELETEs
+          if (deletedNodeIds.has(edge.source) || deletedNodeIds.has(edge.target)) {
+            continue;
+          }
+          const match = board.edges.find((e) => e.id === edge.id);
+          if (match) {
+            deleteEdgeMutation.mutate(match);
+          }
+        }
+      }
+    },
+    [board.nodes, board.edges, unlinkQuickNodeMutation, deleteEdgeMutation],
+  );
 
   const handleEdgeContextMenu = useCallback((ev: ReactMouseEvent, edge: InfraDotEdge) => {
     ev.preventDefault();
@@ -842,11 +918,23 @@ function InfraCanvasInner({
 
   const handleConnect = useCallback(
     (conn: Connection) => {
-      if (conn.source && conn.target && conn.source !== conn.target) {
-        createEdgeMutation.mutate(conn);
+      if (!conn.source || !conn.target || conn.source === conn.target) return;
+      // Keep one crisp bidirectional wire per service pair instead of duplicate parallel lines
+      const duplicate = board.edges.find(
+        (e) =>
+          (e.source === conn.source && e.target === conn.target) ||
+          (e.source === conn.target && e.target === conn.source),
+      );
+      if (duplicate) {
+        onNotice({
+          kind: "ok",
+          text: "These services are already connected — double-click the line to reverse or edit.",
+        });
+        return;
       }
+      createEdgeMutation.mutate(conn);
     },
-    [createEdgeMutation],
+    [board.edges, createEdgeMutation, onNotice],
   );
 
   const handleMoveStart = useCallback(() => setInteractingClass(true), [setInteractingClass]);
@@ -908,17 +996,20 @@ function InfraCanvasInner({
           edgeTypes={EDGE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          onDelete={handleDelete}
           onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
           onNodeClick={handleNodeClick}
           onNodeDoubleClick={handleNodeDoubleClick}
           onNodeContextMenu={handleNodeContextMenu}
+          onEdgeClick={handleEdgeClick}
           onEdgeDoubleClick={handleEdgeDoubleClick}
           onEdgeContextMenu={handleEdgeContextMenu}
           onPaneClick={handlePaneClick}
           onConnect={handleConnect}
           onMoveStart={handleMoveStart}
           onMoveEnd={handleMoveEnd}
+          deleteKeyCode={addDialogOpen ? null : DELETE_KEY_CODES}
           connectionMode={ConnectionMode.Loose}
           connectionLineType={ConnectionLineType.Bezier}
           connectionLineStyle={CONNECTION_LINE_STYLE}
@@ -1305,7 +1396,7 @@ function InfraCanvasInner({
         }}
         onConnect={(sourceId, targetId) => {
           setQuickMenu(null);
-          createEdgeMutation.mutate({
+          handleConnect({
             source: sourceId,
             target: targetId,
             sourceHandle: null,

@@ -22,7 +22,7 @@ export function createSupabaseConnector(
     provider: "supabase",
     fetchImpl,
     capabilities: {
-      canFetchAnalytics: false,
+      canFetchAnalytics: true,
       canFetchSpend: false,
     },
 
@@ -144,6 +144,75 @@ export function createSupabaseConnector(
     async tailLogs() {
       return [];
     },
+
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const refs = (options.resourceIds ?? []).slice(0, 6);
+      if (refs.length === 0) return [];
+      const out: ConnectorAnalyticsSample[] = [];
+      const now = new Date();
+      const hourStart = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()),
+      );
+      const hourEnd = new Date(hourStart.getTime() + 3_600_000);
+
+      for (const ref of refs) {
+        try {
+          const res = await providerFetch(
+            fetchImpl,
+            `${SUPABASE_API}/projects/${encodeURIComponent(ref)}/analytics/metrics`,
+            { headers: bearerHeaders(creds.token) },
+          );
+          if (!res.ok) continue;
+          const text = await res.text();
+          if (!text) continue;
+
+          const readMetricSum = (name: string): number | null => {
+            const re = new RegExp(`^${name}(?:\\{[^}]*\\})?\\s+([0-9eE.+\\-]+)`, "gm");
+            let total = 0;
+            let hits = 0;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(text)) !== null) {
+              const v = Number(m[1]);
+              if (Number.isFinite(v)) {
+                total += v;
+                hits++;
+              }
+            }
+            return hits > 0 ? total : null;
+          };
+
+          const activeConnections = readMetricSum("pg_stat_database_numbackends");
+          const maxConnections = readMetricSum("pg_settings_max_connections");
+          const blksHit = readMetricSum("pg_stat_database_blks_hit");
+          const blksRead = readMetricSum("pg_stat_database_blks_read");
+          const dbSizeBytes = readMetricSum("pg_database_size_bytes");
+          const cacheHitRatioPct =
+            blksHit !== null && blksRead !== null && blksHit + blksRead > 0
+              ? Number(((blksHit / (blksHit + blksRead)) * 100).toFixed(1))
+              : null;
+
+          const metrics: Record<string, number> = {};
+          if (activeConnections !== null) metrics.activeConnections = Math.round(activeConnections);
+          if (maxConnections !== null && maxConnections > 0) metrics.maxConnections = Math.round(maxConnections);
+          if (cacheHitRatioPct !== null) metrics.cacheHitRatioPct = cacheHitRatioPct;
+          if (dbSizeBytes !== null) metrics.storageMb = Math.round(dbSizeBytes / (1024 * 1024));
+
+          if (Object.keys(metrics).length > 0) {
+            out.push({
+              serviceExternalId: ref,
+              category: "database",
+              bucketStart: hourStart,
+              bucketEnd: hourEnd,
+              metrics,
+            });
+          }
+        } catch {
+          // Gracefully skip if token lacks Prometheus metrics access.
+        }
+      }
+      return out;
+    },
+
     verifyWebhook() {
       return false;
     },
@@ -376,9 +445,13 @@ export function createNeonConnector(
             endpointsDisabled: primaryDisabled || anyDisabled,
             quotaResetAt: fullProj.consumption_period_end ?? fullProj.quota_reset_at ?? null,
             computeTimeSeconds: fullProj.compute_time_seconds ?? null,
+            computeLimitSeconds: quota.compute_time_seconds ?? null,
             activeTimeSeconds: fullProj.active_time_seconds ?? null,
+            activeTimeLimitSeconds: quota.active_time_seconds ?? null,
             storageBytes: fullProj.synthetic_storage_size ?? null,
+            storageLimitBytes: quota.logical_size_bytes ?? null,
             dataTransferBytes: fullProj.data_transfer_bytes ?? null,
+            dataTransferLimitBytes: quota.data_transfer_bytes ?? null,
             healthCode,
             healthReason,
           },
@@ -401,16 +474,26 @@ export function createNeonConnector(
     },
 
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
+      const granularity = spanHours <= 48 ? "hourly" : "daily";
       const params = new URLSearchParams({
         from: options.since.toISOString(),
         to: options.until.toISOString(),
-        granularity: "daily",
+        granularity,
       });
-      const res = await providerFetch(
+
+      let res = await providerFetch(
         fetchImpl,
-        neonUrl(`/consumption_history/projects?${params.toString()}`, creds),
+        neonUrl(`/consumption_history/v2/projects?${params.toString()}`, creds),
         { headers: bearerHeaders(creds.token) },
       );
+      if (!res.ok) {
+        res = await providerFetch(
+          fetchImpl,
+          neonUrl(`/consumption_history/projects?${params.toString()}`, creds),
+          { headers: bearerHeaders(creds.token) },
+        );
+      }
       if (!res.ok) return [];
       const data = (await res.json()) as {
         projects?: Array<{
@@ -420,7 +503,11 @@ export function createNeonConnector(
               timeframe_start?: string;
               timeframe_end?: string;
               compute_time_seconds?: number;
+              compute_unit_seconds?: number;
               synthetic_storage_size_bytes?: number;
+              root_branch_bytes_month?: number;
+              data_transfer_bytes?: number;
+              public_network_transfer_bytes?: number;
             }>;
           }>;
         }>;
@@ -436,15 +523,19 @@ export function createNeonConnector(
             const start = safeIsoDate(c.timeframe_start);
             const end = c.timeframe_end
               ? safeIsoDate(c.timeframe_end)
-              : new Date(start.getTime() + 24 * 60 * 60 * 1000);
+              : new Date(start.getTime() + (granularity === "hourly" ? 3_600_000 : 86_400_000));
+            const computeSeconds = c.compute_unit_seconds ?? c.compute_time_seconds ?? 0;
+            const storageBytes = c.synthetic_storage_size_bytes ?? c.root_branch_bytes_month ?? 0;
+            const transferBytes = c.public_network_transfer_bytes ?? c.data_transfer_bytes ?? 0;
             out.push({
               serviceExternalId: p.project_id,
               category: "database",
               bucketStart: start,
               bucketEnd: end,
               metrics: {
-                computeSeconds: c.compute_time_seconds ?? 0,
-                storageMb: Math.round((c.synthetic_storage_size_bytes ?? 0) / (1024 * 1024)),
+                computeSeconds,
+                storageMb: Math.round(storageBytes / (1024 * 1024)),
+                transferMb: Number((transferBytes / (1024 * 1024)).toFixed(2)),
               },
             });
           }
@@ -587,6 +678,9 @@ export function createUpstashConnector(
             state,
             budget: db.budget ?? null,
             monthlyBilling: db.monthly_billing ?? null,
+            currentStorage: db.current_storage ?? null,
+            maxDataSize: db.db_max_data_size ?? null,
+            eviction: Boolean(db.eviction),
             healthCode,
             healthReason,
           },
@@ -604,11 +698,15 @@ export function createUpstashConnector(
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       if (!creds.email?.trim()) return [];
       const ids = options.resourceIds ?? [];
+      const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
+      const period = spanHours <= 24 ? "1d" : "7d";
       const out: ConnectorAnalyticsSample[] = [];
+
+      type XYPoint = { x?: string; y?: number };
       for (const dbId of ids.slice(0, 10)) {
         const res = await providerFetch(
           fetchImpl,
-          `${UPSTASH_API}/redis/stats/${encodeURIComponent(dbId)}`,
+          `${UPSTASH_API}/redis/stats/${encodeURIComponent(dbId)}?period=${period}`,
           { headers: basicAuthHeaders(creds.email.trim(), creds.token) },
         );
         if (!res.ok) continue;
@@ -618,24 +716,132 @@ export function createUpstashConnector(
           total_monthly_write_requests?: number;
           hit_rate?: number;
           current_storage?: number;
+          throughput?: XYPoint[];
+          hits?: XYPoint[];
+          misses?: XYPoint[];
+          latency_p50?: XYPoint[];
+          latency_99?: XYPoint[];
+          diskusage?: XYPoint[];
         };
-        const now = new Date();
-        const dayStart = new Date(
-          Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-        );
-        out.push({
-          serviceExternalId: dbId,
-          category: "cache",
-          bucketStart: dayStart,
-          bucketEnd: new Date(dayStart.getTime() + 24 * 60 * 60 * 1000),
-          metrics: {
-            commands: stats.total_monthly_requests ?? 0,
-            readCommands: stats.total_monthly_read_requests ?? 0,
-            writeCommands: stats.total_monthly_write_requests ?? 0,
-            hitRatePct: Number(((stats.hit_rate ?? 0) * 100).toFixed(1)),
-            storageBytes: stats.current_storage ?? 0,
-          },
-        });
+
+        const byBucket = new Map<
+          string,
+          {
+            start: Date;
+            throughput: number;
+            hits: number;
+            misses: number;
+            latP50Sum: number;
+            latP50Count: number;
+            latP99Max: number;
+            storageBytes: number;
+          }
+        >();
+
+        const ensureBucket = (rawX: string | undefined) => {
+          if (!rawX) return null;
+          const dt = new Date(rawX.replace(" +0000 UTC", "Z").replace(" ", "T"));
+          if (Number.isNaN(dt.getTime())) return null;
+          const start =
+            spanHours <= 48
+              ? new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate(), dt.getUTCHours()))
+              : new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+          const key = start.toISOString();
+          let cur = byBucket.get(key);
+          if (!cur) {
+            cur = {
+              start,
+              throughput: 0,
+              hits: 0,
+              misses: 0,
+              latP50Sum: 0,
+              latP50Count: 0,
+              latP99Max: 0,
+              storageBytes: 0,
+            };
+            byBucket.set(key, cur);
+          }
+          return cur;
+        };
+
+        for (const pt of stats.throughput ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number") b.throughput += pt.y;
+        }
+        for (const pt of stats.hits ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number") b.hits += pt.y;
+        }
+        for (const pt of stats.misses ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number") b.misses += pt.y;
+        }
+        for (const pt of stats.latency_p50 ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number" && pt.y > 0) {
+            b.latP50Sum += pt.y;
+            b.latP50Count++;
+          }
+        }
+        for (const pt of stats.latency_99 ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number" && pt.y > b.latP99Max) {
+            b.latP99Max = pt.y;
+          }
+        }
+        for (const pt of stats.diskusage ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number" && pt.y > b.storageBytes) {
+            b.storageBytes = pt.y;
+          }
+        }
+
+        if (byBucket.size > 0) {
+          const stepMs = spanHours <= 48 ? 3_600_000 : 86_400_000;
+          for (const b of byBucket.values()) {
+            const hitTotal = b.hits + b.misses;
+            const hitRatePct =
+              hitTotal > 0
+                ? Number(((b.hits / hitTotal) * 100).toFixed(1))
+                : Number(((stats.hit_rate ?? 0) * 100).toFixed(1));
+            out.push({
+              serviceExternalId: dbId,
+              category: "cache",
+              bucketStart: b.start,
+              bucketEnd: new Date(b.start.getTime() + stepMs),
+              metrics: {
+                commands: Math.round(b.throughput),
+                hits: Math.round(b.hits),
+                misses: Math.round(b.misses),
+                hitRatePct,
+                latencyP50Ms:
+                  b.latP50Count > 0 ? Number((b.latP50Sum / b.latP50Count).toFixed(2)) : 0,
+                latencyP99Ms: Number(b.latP99Max.toFixed(2)),
+                storageBytes: b.storageBytes || (stats.current_storage ?? 0),
+                monthlyRequests: stats.total_monthly_requests ?? 0,
+              },
+            });
+          }
+        } else {
+          const now = new Date();
+          const dayStart = new Date(
+            Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+          );
+          out.push({
+            serviceExternalId: dbId,
+            category: "cache",
+            bucketStart: dayStart,
+            bucketEnd: new Date(dayStart.getTime() + 86_400_000),
+            metrics: {
+              commands: stats.total_monthly_requests ?? 0,
+              readCommands: stats.total_monthly_read_requests ?? 0,
+              writeCommands: stats.total_monthly_write_requests ?? 0,
+              hitRatePct: Number(((stats.hit_rate ?? 0) * 100).toFixed(1)),
+              storageBytes: stats.current_storage ?? 0,
+              monthlyRequests: stats.total_monthly_requests ?? 0,
+            },
+          });
+        }
       }
       return out;
     },
@@ -755,7 +961,7 @@ export function createInngestConnector(
     provider: "inngest",
     fetchImpl,
     capabilities: {
-      canFetchAnalytics: false,
+      canFetchAnalytics: true,
       canFetchSpend: false,
     },
 
@@ -942,6 +1148,78 @@ export function createInngestConnector(
     async tailLogs() {
       return [];
     },
+
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const runs = await this.listDeployments(creds, { limit: 50 });
+      if (runs.length === 0) return [];
+      const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
+      const stepMs = spanHours <= 48 ? 3_600_000 : 86_400_000;
+      const buckets = new Map<
+        string,
+        {
+          serviceExternalId: string | null;
+          start: Date;
+          completed: number;
+          failed: number;
+          retried: number;
+          durations: number[];
+        }
+      >();
+
+      for (const r of runs) {
+        if (r.startedAt < options.since) continue;
+        const dt = r.startedAt;
+        const start =
+          spanHours <= 48
+            ? new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate(), dt.getUTCHours()))
+            : new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+        const key = `${r.serviceExternalId ?? "inngest"}:${start.toISOString()}`;
+        let cur = buckets.get(key);
+        if (!cur) {
+          cur = {
+            serviceExternalId: r.serviceExternalId ?? null,
+            start,
+            completed: 0,
+            failed: 0,
+            retried: 0,
+            durations: [],
+          };
+          buckets.set(key, cur);
+        }
+        if (r.status === "ready") cur.completed++;
+        else if (r.status === "error") cur.failed++;
+        else if (r.status === "building" || r.status === "queued") cur.retried++;
+
+        const dur =
+          typeof r.metadata.durationMs === "number"
+            ? r.metadata.durationMs
+            : r.finishedAt
+              ? Math.max(0, r.finishedAt.getTime() - r.startedAt.getTime())
+              : null;
+        if (dur !== null && Number.isFinite(dur)) cur.durations.push(dur);
+      }
+
+      return Array.from(buckets.values()).map((b) => {
+        b.durations.sort((a, z) => a - z);
+        const p95 =
+          b.durations.length > 0
+            ? b.durations[Math.min(b.durations.length - 1, Math.ceil(0.95 * b.durations.length) - 1)]!
+            : 0;
+        return {
+          serviceExternalId: b.serviceExternalId,
+          category: "jobs",
+          bucketStart: b.start,
+          bucketEnd: new Date(b.start.getTime() + stepMs),
+          metrics: {
+            completed: b.completed,
+            failed: b.failed,
+            retried: b.retried,
+            p95DurationMs: Math.round(p95),
+          },
+        };
+      });
+    },
+
     verifyWebhook() {
       return false;
     },
@@ -963,7 +1241,7 @@ export function createTriggerDevConnector(
     provider: "trigger_dev",
     fetchImpl,
     capabilities: {
-      canFetchAnalytics: false,
+      canFetchAnalytics: true,
       canFetchSpend: false,
     },
 
@@ -1063,6 +1341,73 @@ export function createTriggerDevConnector(
     async tailLogs() {
       return [];
     },
+
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const runs = await this.listDeployments(creds, { limit: 50 });
+      if (runs.length === 0) return [];
+      const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
+      const stepMs = spanHours <= 48 ? 3_600_000 : 86_400_000;
+      const buckets = new Map<
+        string,
+        {
+          serviceExternalId: string | null;
+          start: Date;
+          completed: number;
+          failed: number;
+          retried: number;
+          durations: number[];
+        }
+      >();
+
+      for (const r of runs) {
+        if (r.startedAt < options.since) continue;
+        const dt = r.startedAt;
+        const start =
+          spanHours <= 48
+            ? new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate(), dt.getUTCHours()))
+            : new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+        const key = `${r.serviceExternalId ?? "trigger"}:${start.toISOString()}`;
+        let cur = buckets.get(key);
+        if (!cur) {
+          cur = {
+            serviceExternalId: r.serviceExternalId ?? null,
+            start,
+            completed: 0,
+            failed: 0,
+            retried: 0,
+            durations: [],
+          };
+          buckets.set(key, cur);
+        }
+        if (r.status === "ready") cur.completed++;
+        else if (r.status === "error") cur.failed++;
+        else if (r.status === "building" || r.status === "queued") cur.retried++;
+        if (r.finishedAt) {
+          cur.durations.push(Math.max(0, r.finishedAt.getTime() - r.startedAt.getTime()));
+        }
+      }
+
+      return Array.from(buckets.values()).map((b) => {
+        b.durations.sort((a, z) => a - z);
+        const p95 =
+          b.durations.length > 0
+            ? b.durations[Math.min(b.durations.length - 1, Math.ceil(0.95 * b.durations.length) - 1)]!
+            : 0;
+        return {
+          serviceExternalId: b.serviceExternalId,
+          category: "jobs",
+          bucketStart: b.start,
+          bucketEnd: new Date(b.start.getTime() + stepMs),
+          metrics: {
+            completed: b.completed,
+            failed: b.failed,
+            retried: b.retried,
+            p95DurationMs: Math.round(p95),
+          },
+        };
+      });
+    },
+
     verifyWebhook() {
       return false;
     },

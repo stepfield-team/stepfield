@@ -122,6 +122,7 @@ export const ServiceSchema = z.object({
   config: z.record(z.string(), z.unknown()).optional(),
   metadata: z.record(z.string(), z.unknown()),
   lastSeenAt: z.string(),
+  sharedProjectNames: z.array(z.string()).optional(),
 });
 export type Service = z.infer<typeof ServiceSchema>;
 

@@ -75,7 +75,18 @@ export interface ConnectorLogEntry {
 
 export interface ConnectorAnalyticsSample {
   serviceExternalId?: string | null;
-  category: "traffic" | "errors" | "uptime" | "email" | "database" | "cache" | "jobs";
+  category:
+    | "traffic"
+    | "errors"
+    | "uptime"
+    | "email"
+    | "database"
+    | "cache"
+    | "jobs"
+    | "http"
+    | "compute"
+    | "dns"
+    | "synthetic";
   bucketStart: Date;
   bucketEnd: Date;
   metrics: Record<string, number>;

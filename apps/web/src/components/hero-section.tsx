@@ -9,29 +9,36 @@ import {
   useScroll,
   useTransform,
 } from "motion/react";
-import { GitBranch } from "@stepfield/icons/GitBranch";
 import { McpAgent } from "@stepfield/icons/McpAgent";
 import { Workflow } from "@stepfield/icons/Workflow";
 import Activity from "reicon-react/icons/Activity";
+import ArrowLeft from "reicon-react/icons/ArrowLeft";
 import ArrowRight from "reicon-react/icons/ArrowRight";
 import ArrowSwapHorizontal from "reicon-react/icons/ArrowSwapHorizontal";
 import Bell from "reicon-react/icons/Bell";
 import Bolt from "reicon-react/icons/Bolt";
+import Chart2 from "reicon-react/icons/Chart2";
+import Chart4 from "reicon-react/icons/Chart4";
 import Check from "reicon-react/icons/Check";
 import Coins from "reicon-react/icons/Coins";
 import Database from "reicon-react/icons/Database";
+import Folder from "reicon-react/icons/Folder";
 import Globe from "reicon-react/icons/Globe";
 import Grid from "reicon-react/icons/Grid";
 import HardDrive from "reicon-react/icons/HardDrive";
+import History from "reicon-react/icons/History";
 import Layers from "reicon-react/icons/Layers";
 import Maximize2 from "reicon-react/icons/Maximize2";
 import Minus from "reicon-react/icons/Minus";
 import Plus from "reicon-react/icons/Plus";
-import Radio from "reicon-react/icons/Radio";
+import Rocket from "reicon-react/icons/Rocket";
+import Search from "reicon-react/icons/Search";
 import Server from "reicon-react/icons/Server";
+import Settings from "reicon-react/icons/Settings";
 import ShieldCheck from "reicon-react/icons/ShieldCheck";
-import SidebarLeft from "reicon-react/icons/SidebarLeft";
+import SidebarRight from "reicon-react/icons/SidebarRight";
 import TerminalSquare from "reicon-react/icons/TerminalSquare";
+import Warning from "reicon-react/icons/Warning";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import { BurnHeading } from "./burn-heading";
 import { LightField } from "./light-field";
@@ -547,12 +554,18 @@ export function HeroSection() {
     return () => ro.disconnect();
   }, []);
 
-  const SIDEBAR_ITEMS = [
-    { id: "board", label: "Live infra board", icon: Grid, badge: false },
-    { id: "sentinel", label: "Always-on sentinel", icon: Radio, badge: true },
-    { id: "graph", label: "Release graph", icon: GitBranch, badge: false },
-    { id: "mcp", label: "Remote MCP", icon: McpAgent, badge: false },
-    { id: "spend", label: "Cloud spend", icon: Coins, badge: false },
+  const PROJECT_SIDEBAR_ITEMS = [
+    { id: "board", label: "Infra Board", icon: Layers, filledIcon: Layers, badge: false },
+    { id: "analytics", label: "Analytics", icon: Chart4, filledIcon: Chart2, badge: false },
+    { id: "deployments", label: "Deployments", icon: Rocket, filledIcon: Rocket, badge: false },
+    { id: "incidents", label: "Logs & Incidents", icon: Warning, filledIcon: Warning, badge: true },
+    { id: "settings", label: "Settings", icon: Settings, filledIcon: Settings, badge: false },
+  ];
+
+  const UTILITY_SIDEBAR_ITEMS = [
+    { id: "spend", label: "Spend", icon: Coins },
+    { id: "audit", label: "Audit Trail", icon: History },
+    { id: "mcp", label: "Remote MCP", icon: McpAgent },
   ];
 
   const selected =
@@ -624,30 +637,72 @@ export function HeroSection() {
               <div
                 role="group"
                 aria-label="Interactive sample Stepfield full-stack production board"
-                className="grid grid-cols-[minmax(0,1fr)] overflow-hidden rounded-[18px] border border-white/7 bg-[#0d0d0e] text-left text-foreground text-[13px]/5 sm:h-130 sm:grid-cols-[52px_minmax(0,1fr)] lg:h-135 lg:grid-cols-[52px_minmax(0,1fr)_310px]"
+                className="grid grid-cols-[minmax(0,1fr)] overflow-hidden rounded-[18px] border border-white/7 bg-[#0d0d0e] text-left text-foreground text-[13px]/5 sm:h-130 sm:grid-cols-[54px_minmax(0,1fr)] lg:h-135 lg:grid-cols-[54px_minmax(0,1fr)_310px]"
               >
-              {/* Collapsed Left Console Rail Sidebar */}
+              {/* Collapsed Left Console Rail Sidebar — mirrors the real Project Mode sidebar */}
               <aside
                 aria-label="Workspace navigation rail"
-                className="hidden flex-col items-center justify-between border-r border-white/8 bg-[#101012] py-3 sm:flex"
+                className="hidden flex-col items-center justify-between border-r border-white/8 bg-[#101012] px-1.5 py-2 sm:flex"
               >
-                <div className="flex flex-col items-center gap-2.5">
+                <div className="flex flex-col items-center">
+                  {/* Brand mark + Expand + Search */}
                   <span
                     title="Stepfield · acme-prod"
-                    className="flex size-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
+                    className="flex size-7.5 items-center justify-center rounded-lg text-foreground transition-colors hover:bg-white/6"
                   >
-                    <StepfieldMark size={16} />
+                    <StepfieldMark size={15} />
                   </span>
+
+                  <div className="mt-0.5 flex flex-col items-center gap-0.5">
+                    <span
+                      title="Expand sidebar (⌘B)"
+                      aria-hidden="true"
+                      className="flex size-7 items-center justify-center rounded-lg text-muted-foreground"
+                    >
+                      <SidebarRight size={15} weight="Outline" strokeWidth={1.6} />
+                    </span>
+                    <span
+                      title="Search workspace (⌘K)"
+                      aria-hidden="true"
+                      className="flex size-7 items-center justify-center rounded-lg text-muted-foreground"
+                    >
+                      <Search size={15} weight="Outline" strokeWidth={1.6} />
+                    </span>
+                  </div>
 
                   <span
                     aria-hidden="true"
-                    className="my-0.5 h-px w-5 bg-white/8"
+                    className="my-1.5 h-px w-5 bg-white/8"
                   />
 
-                  <div className="flex flex-col items-center gap-1.5">
-                    {SIDEBAR_ITEMS.map((item) => {
-                      const Icon = item.icon;
+                  {/* Distinct vertical pill capsule (Back to overview + Switch project) */}
+                  <div className="flex flex-col items-center gap-0.5 rounded-[14px] border border-white/10 bg-[#151517] p-0.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+                    <span
+                      title="Back to overview"
+                      aria-hidden="true"
+                      className="flex size-7 items-center justify-center rounded-[10px] bg-white/8 text-foreground ring-1 ring-white/8"
+                    >
+                      <ArrowLeft size={14} weight="Outline" strokeWidth={1.65} />
+                    </span>
+                    <span
+                      title="Switch project · acme-prod"
+                      aria-hidden="true"
+                      className="flex size-7 items-center justify-center rounded-[10px] text-muted-foreground"
+                    >
+                      <Folder size={15} weight="Outline" strokeWidth={1.6} />
+                    </span>
+                  </div>
+
+                  <span
+                    aria-hidden="true"
+                    className="my-1.5 h-px w-5 bg-white/8"
+                  />
+
+                  {/* Project Mode navigation items (exact real console order) */}
+                  <div className="flex flex-col items-center gap-0.5">
+                    {PROJECT_SIDEBAR_ITEMS.map((item) => {
                       const active = activeNav === item.id;
+                      const Icon = active ? item.filledIcon : item.icon;
                       return (
                         <button
                           key={item.id}
@@ -655,24 +710,26 @@ export function HeroSection() {
                           title={item.label}
                           aria-label={item.label}
                           aria-pressed={active}
-                          onClick={() => setActiveNav(item.id)}
-                          className={`relative flex size-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                          onClick={() => {
+                            setActiveNav(item.id);
+                            if (item.id === "incidents") setSelectedId("core-api");
+                          }}
+                          className={`relative flex size-7 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
                             active
-                              ? "bg-white/10 text-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
-                              : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                              ? "bg-white/10 text-foreground ring-1 ring-white/10"
+                              : "text-muted-foreground hover:bg-white/6 hover:text-foreground"
                           }`}
                         >
-                          {active ? (
-                            <span
-                              aria-hidden="true"
-                              className="absolute -left-2.5 w-0.5 rounded-r-full bg-accent inset-y-1.5"
-                            />
-                          ) : null}
-                          <Icon className="size-4" strokeWidth={1.65} aria-hidden="true" />
+                          <Icon
+                            size={15}
+                            weight={active ? "Filled" : "Outline"}
+                            strokeWidth={1.6}
+                            aria-hidden="true"
+                          />
                           {item.badge ? (
                             <span
                               aria-hidden="true"
-                              className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent"
+                              className="absolute top-1 right-1 size-1.5 rounded-full bg-accent"
                             />
                           ) : null}
                         </button>
@@ -681,29 +738,40 @@ export function HeroSection() {
                   </div>
                 </div>
 
-                <div className="flex flex-col items-center gap-2">
-                  <button
-                    type="button"
-                    title="Alerts"
-                    aria-label="Workspace alerts"
-                    onClick={() => setSelectedId("core-api")}
-                    className="relative flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                  >
-                    <Bell className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-                    <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />
-                  </button>
+                {/* Bottom utility links (Spend, Audit Trail, Remote MCP) + Profile avatar */}
+                <div className="flex w-full flex-col items-center border-t border-white/8 pt-1.5">
+                  <div className="flex flex-col items-center gap-0.5">
+                    {UTILITY_SIDEBAR_ITEMS.map((item) => {
+                      const active = activeNav === item.id;
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          title={item.label}
+                          aria-label={item.label}
+                          aria-pressed={active}
+                          onClick={() => setActiveNav(item.id)}
+                          className={`flex size-7 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                            active
+                              ? "bg-white/10 text-foreground ring-1 ring-white/10"
+                              : "text-muted-foreground hover:bg-white/6 hover:text-foreground"
+                          }`}
+                        >
+                          <Icon
+                            size={15}
+                            weight={active ? "Filled" : "Outline"}
+                            strokeWidth={1.6}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
 
                   <span
-                    title="Sidebar collapsed"
-                    aria-hidden="true"
-                    className="flex size-8 items-center justify-center rounded-lg text-muted-foreground/75"
-                  >
-                    <SidebarLeft className="size-3.5" strokeWidth={1.6} />
-                  </span>
-
-                  <span
-                    title="acme-prod workspace"
-                    className="mt-0.5 flex size-7 items-center justify-center rounded-full border border-white/12 bg-linear-to-b from-[#27292f] to-[#1a1c20] font-mono text-xs font-semibold text-foreground/90"
+                    title="acme-prod · Pro plan"
+                    className="mt-1.5 flex size-7 items-center justify-center rounded-full bg-[#1e1f23] font-mono text-xs font-semibold text-foreground ring-1 ring-white/14"
                   >
                     AC
                   </span>
@@ -728,23 +796,37 @@ export function HeroSection() {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    {SIDEBAR_ITEMS.slice(0, 3).map((item) => {
-                      const Icon = item.icon;
+                    {PROJECT_SIDEBAR_ITEMS.slice(0, 4).map((item) => {
                       const active = activeNav === item.id;
+                      const Icon = active ? item.filledIcon : item.icon;
                       return (
                         <button
                           key={item.id}
                           type="button"
                           aria-label={item.label}
                           aria-pressed={active}
-                          onClick={() => setActiveNav(item.id)}
-                          className={`flex size-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
+                          onClick={() => {
+                            setActiveNav(item.id);
+                            if (item.id === "incidents") setSelectedId("core-api");
+                          }}
+                          className={`relative flex size-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
                             active
                               ? "bg-white/12 text-white"
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                         >
-                          <Icon className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+                          <Icon
+                            size={14}
+                            weight={active ? "Filled" : "Outline"}
+                            strokeWidth={1.65}
+                            aria-hidden="true"
+                          />
+                          {item.badge ? (
+                            <span
+                              aria-hidden="true"
+                              className="absolute top-1 right-1 size-1.5 rounded-full bg-accent"
+                            />
+                          ) : null}
                         </button>
                       );
                     })}

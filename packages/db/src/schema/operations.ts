@@ -49,6 +49,32 @@ export const services = pgTable(
   ],
 );
 
+export const projectServices = pgTable(
+  "project_services",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    serviceId: text("service_id")
+      .notNull()
+      .references(() => services.id, { onDelete: "cascade" }),
+    positionX: doublePrecision("position_x"),
+    positionY: doublePrecision("position_y"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("project_services_project_service_uidx").on(
+      table.projectId,
+      table.serviceId,
+    ),
+    index("project_services_org_project_idx").on(table.organizationId, table.projectId),
+    index("project_services_org_service_idx").on(table.organizationId, table.serviceId),
+  ],
+);
+
 export const serviceEdges = pgTable(
   "service_edges",
   {
@@ -236,10 +262,73 @@ export const connectorWebhooks = pgTable(
   ],
 );
 
+export const endpointMetricsBuckets = pgTable(
+  "endpoint_metrics_buckets",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
+    serviceId: text("service_id")
+      .notNull()
+      .references(() => services.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    method: text("method").notNull().default("GET"),
+    routePattern: text("route_pattern").notNull(),
+    repoFilePath: text("repo_file_path"),
+    bucketStart: timestamp("bucket_start", { withTimezone: true }).notNull(),
+    requestCount: integer("request_count").notNull().default(0),
+    count2xx: integer("count_2xx").notNull().default(0),
+    count4xx: integer("count_4xx").notNull().default(0),
+    count5xx: integer("count_5xx").notNull().default(0),
+    p50Ms: doublePrecision("p50_ms"),
+    p95Ms: doublePrecision("p95_ms"),
+    p99Ms: doublePrecision("p99_ms"),
+    source: text("source").notNull().default("log_apm"),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("endpoint_metrics_org_bucket_idx").on(table.organizationId, table.bucketStart),
+    index("endpoint_metrics_project_bucket_idx").on(table.projectId, table.bucketStart),
+    uniqueIndex("endpoint_metrics_svc_route_bucket_uidx").on(
+      table.serviceId,
+      table.method,
+      table.routePattern,
+      table.bucketStart,
+    ),
+  ],
+);
+
+export const syntheticProbes = pgTable(
+  "synthetic_probes",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
+    serviceId: text("service_id")
+      .notNull()
+      .references(() => services.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    statusCode: integer("status_code"),
+    ttfbMs: integer("ttfb_ms"),
+    sslDaysRemaining: integer("ssl_days_remaining"),
+    ok: boolean("ok").notNull().default(true),
+    errorCode: text("error_code"),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("synthetic_probes_org_checked_idx").on(table.organizationId, table.checkedAt),
+    index("synthetic_probes_project_checked_idx").on(table.projectId, table.checkedAt),
+    index("synthetic_probes_svc_checked_idx").on(table.serviceId, table.checkedAt),
+  ],
+);
+
 export type ServiceRow = typeof services.$inferSelect;
+export type ProjectServiceRow = typeof projectServices.$inferSelect;
 export type ServiceEdgeRow = typeof serviceEdges.$inferSelect;
 export type DeploymentRow = typeof deployments.$inferSelect;
 export type IncidentRow = typeof incidents.$inferSelect;
 export type SpendSnapshotRow = typeof spendSnapshots.$inferSelect;
 export type AnalyticsSnapshotRow = typeof analyticsSnapshots.$inferSelect;
 export type ConnectorWebhookRow = typeof connectorWebhooks.$inferSelect;
+export type EndpointMetricBucketRow = typeof endpointMetricsBuckets.$inferSelect;
+export type SyntheticProbeRow = typeof syntheticProbes.$inferSelect;

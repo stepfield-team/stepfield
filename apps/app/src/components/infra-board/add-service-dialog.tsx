@@ -456,9 +456,22 @@ export function AddServiceDialog({
                                 className="size-4 shrink-0 text-foreground"
                               />
                               <div className="min-w-0">
-                                <p className="truncate text-[13px] font-medium text-foreground">
-                                  {svc.name}
-                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate text-[13px] font-medium text-foreground">
+                                    {svc.name}
+                                  </p>
+                                  {svc.sharedProjectNames && svc.sharedProjectNames.length > 0 ? (
+                                    <span
+                                      className="inline-flex shrink-0 items-center rounded-md border border-sf-line bg-sf-panel px-1.5 py-0.5 text-xs/none font-medium text-muted-foreground"
+                                      title={`Also mapped on ${svc.sharedProjectNames.join(", ")} — adding shares it without removing it`}
+                                    >
+                                      Shared · {svc.sharedProjectNames[0]}
+                                      {svc.sharedProjectNames.length > 1
+                                        ? ` +${svc.sharedProjectNames.length - 1}`
+                                        : ""}
+                                    </span>
+                                  ) : null}
+                                </div>
                                 <p className="truncate font-mono text-xs text-muted-foreground">
                                   {provLabel} · {svc.kind}
                                   {svc.region ? ` · ${svc.region}` : ""}

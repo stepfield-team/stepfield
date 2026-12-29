@@ -5,6 +5,7 @@ import { CreateProjectSchema, UpdateProjectSchema } from "@stepfield/contracts";
 import {
   deployments,
   incidents,
+  projectServices,
   projects,
   providerConnections,
   services,
@@ -103,10 +104,10 @@ export function createProjectsRouter(api: ApiServices) {
         .where(eq(projects.organizationId, orgId))
         .orderBy(desc(projects.createdAt)),
       api.db
-        .select({ projectId: services.projectId, v: count() })
-        .from(services)
-        .where(eq(services.organizationId, orgId))
-        .groupBy(services.projectId),
+        .select({ projectId: projectServices.projectId, v: count() })
+        .from(projectServices)
+        .where(eq(projectServices.organizationId, orgId))
+        .groupBy(projectServices.projectId),
       api.db
         .select({ projectId: deployments.projectId, v: count() })
         .from(deployments)
@@ -192,8 +193,8 @@ export function createProjectsRouter(api: ApiServices) {
     const [svcCountRow, depCountRow, incCountRow, latestDepRows] = await Promise.all([
       api.db
         .select({ v: count() })
-        .from(services)
-        .where(and(eq(services.organizationId, orgId), eq(services.projectId, row.id))),
+        .from(projectServices)
+        .where(and(eq(projectServices.organizationId, orgId), eq(projectServices.projectId, row.id))),
       api.db
         .select({ v: count() })
         .from(deployments)
@@ -659,17 +660,48 @@ export function createProjectsRouter(api: ApiServices) {
     async (c) => {
       const actor = c.get("actor");
       const id = c.req.param("id");
-      const rows = await api.db
-        .select()
-        .from(services)
-        .where(
-          and(
-            eq(services.organizationId, actor.organizationId),
-            ne(services.provider, "github"),
-            or(isNull(services.projectId), ne(services.projectId, id)),
-          ),
-        )
-        .orderBy(desc(services.lastSeenAt));
+      const [allSvcs, psLinks, orgProjects] = await Promise.all([
+        api.db
+          .select()
+          .from(services)
+          .where(
+            and(
+              eq(services.organizationId, actor.organizationId),
+              ne(services.provider, "github"),
+            ),
+          )
+          .orderBy(desc(services.lastSeenAt)),
+        api.db
+          .select({
+            projectId: projectServices.projectId,
+            serviceId: projectServices.serviceId,
+          })
+          .from(projectServices)
+          .where(eq(projectServices.organizationId, actor.organizationId)),
+        api.db
+          .select({ id: projects.id, name: projects.name })
+          .from(projects)
+          .where(eq(projects.organizationId, actor.organizationId)),
+      ]);
+
+      const projectNameById = new Map(orgProjects.map((p) => [p.id, p.name]));
+      const alreadyOnThisProject = new Set<string>();
+      const otherProjectsByService = new Map<string, string[]>();
+
+      for (const link of psLinks) {
+        if (link.projectId === id) {
+          alreadyOnThisProject.add(link.serviceId);
+        } else {
+          const pName = projectNameById.get(link.projectId);
+          if (pName) {
+            const list = otherProjectsByService.get(link.serviceId) ?? [];
+            if (!list.includes(pName)) list.push(pName);
+            otherProjectsByService.set(link.serviceId, list);
+          }
+        }
+      }
+
+      const rows = allSvcs.filter((s) => !alreadyOnThisProject.has(s.id));
 
       return c.json({
         items: rows.map((s) => ({
@@ -677,6 +709,7 @@ export function createProjectsRouter(api: ApiServices) {
           lastSeenAt: s.lastSeenAt.toISOString(),
           createdAt: s.createdAt.toISOString(),
           updatedAt: s.updatedAt.toISOString(),
+          sharedProjectNames: otherProjectsByService.get(s.id) ?? [],
         })),
       });
     },

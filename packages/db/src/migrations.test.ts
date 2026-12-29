@@ -59,3 +59,26 @@ test("migration 0008 uses idempotent DROP IF EXISTS statements", () => {
   const dropCols = sql.match(/DROP COLUMN\s+(?!IF EXISTS)/gi) ?? [];
   assert.equal(dropCols.length, 0, "all DROP COLUMN statements in 0008 must use IF EXISTS");
 });
+
+test("migration 0009 uses idempotent CREATE IF NOT EXISTS statements", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0009_production_intelligence.sql"),
+    "utf8",
+  );
+  const createTables = sql.match(/CREATE TABLE\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createTables.length, 0, "all CREATE TABLE statements in 0009 must use IF NOT EXISTS");
+  const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0009 must use IF NOT EXISTS");
+});
+
+test("migration 0010 uses idempotent DDL and ON CONFLICT DO NOTHING backfill", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0010_shared_project_services.sql"),
+    "utf8",
+  );
+  const createTables = sql.match(/CREATE TABLE\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createTables.length, 0, "all CREATE TABLE statements in 0010 must use IF NOT EXISTS");
+  const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0010 must use IF NOT EXISTS");
+  assert.match(sql, /ON CONFLICT\s*\("project_id",\s*"service_id"\)\s*DO NOTHING/i);
+});

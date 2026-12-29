@@ -1,94 +1,155 @@
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
-  Position,
-  getBezierPath,
+  useInternalNode,
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
+import {
+  buildSmartBoardEdgePath,
+  getClampedFloatingEndpoints,
+  type MeasuredNodeBox,
+} from "./floating-edge-routing";
 
 export type InfraDotEdgeData = {
   edgeKind: "deploys" | "connects" | "dns_route" | "observes";
   label?: string;
   showLabel?: boolean;
   animatedFlow?: boolean;
+  connectedToSelected?: boolean;
+  anyNodeSelected?: boolean;
+  obstacleBoxes?: ReadonlyArray<MeasuredNodeBox>;
+  pulseDelaySec?: number;
 };
 
 export type InfraDotEdge = Edge<InfraDotEdgeData, "dotConnector">;
 
-/**
- * Returns rotation angle (degrees) so a rightward chevron/arrow pointing to (0,0)
- * enters the target handle cleanly from the approach direction.
- */
-function arrowRotationForTarget(position: Position): number {
-  switch (position) {
-    case Position.Left:
-      return 0; // entering left side -> pointing right
-    case Position.Right:
-      return 180; // entering right side -> pointing left
-    case Position.Top:
-      return 90; // entering top side -> pointing down
-    case Position.Bottom:
-      return -90; // entering bottom side -> pointing up
-    default:
-      return 0;
-  }
-}
-
 export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
   id,
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
+  source,
+  target,
+  sourceX: fallbackSourceX,
+  sourceY: fallbackSourceY,
+  targetX: fallbackTargetX,
+  targetY: fallbackTargetY,
+  sourcePosition: fallbackSourcePosition,
+  targetPosition: fallbackTargetPosition,
   selected,
   data,
 }: EdgeProps<InfraDotEdge>) {
   const [hovered, setHovered] = useState(false);
 
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-    curvature: 0.34,
-  });
+  const sourceInternal = useInternalNode(source);
+  const targetInternal = useInternalNode(target);
+  const isDragging = Boolean(sourceInternal?.dragging || targetInternal?.dragging);
+
+  // Compute exact 0px-gap border endpoints from React Flow's real measured card dimensions
+  const endpoints = useMemo(() => {
+    if (
+      sourceInternal &&
+      targetInternal &&
+      sourceInternal.measured.width &&
+      sourceInternal.measured.height &&
+      targetInternal.measured.width &&
+      targetInternal.measured.height
+    ) {
+      const sBox: MeasuredNodeBox = {
+        id: source,
+        x: sourceInternal.internals.positionAbsolute.x,
+        y: sourceInternal.internals.positionAbsolute.y,
+        width: sourceInternal.measured.width,
+        height: sourceInternal.measured.height,
+      };
+      const tBox: MeasuredNodeBox = {
+        id: target,
+        x: targetInternal.internals.positionAbsolute.x,
+        y: targetInternal.internals.positionAbsolute.y,
+        width: targetInternal.measured.width,
+        height: targetInternal.measured.height,
+      };
+      return getClampedFloatingEndpoints(sBox, tBox);
+    }
+
+    return {
+      sourceX: fallbackSourceX,
+      sourceY: fallbackSourceY,
+      targetX: fallbackTargetX,
+      targetY: fallbackTargetY,
+      sourcePosition: fallbackSourcePosition,
+      targetPosition: fallbackTargetPosition,
+    };
+  }, [
+    source,
+    target,
+    sourceInternal,
+    targetInternal,
+    fallbackSourceX,
+    fallbackSourceY,
+    fallbackTargetX,
+    fallbackTargetY,
+    fallbackSourcePosition,
+    fallbackTargetPosition,
+  ]);
+
+  // Obstacle-aware path: straight/smooth Bezier when clear or mid-drag;
+  // smooth rounded detour around intermediate cards whenever a corridor is blocked.
+  const routed = useMemo(
+    () =>
+      buildSmartBoardEdgePath(
+        endpoints,
+        data?.obstacleBoxes ?? [],
+        source,
+        target,
+        isDragging,
+      ),
+    [endpoints, data?.obstacleBoxes, source, target, isDragging],
+  );
 
   const edgeKind = data?.edgeKind ?? "connects";
+  const connectedToSelected = Boolean(data?.connectedToSelected);
+  const anyNodeSelected = Boolean(data?.anyNodeSelected);
   const isHighlighted = Boolean(selected || hovered);
-  const isAccent = Boolean(selected || edgeKind === "dns_route");
+  const isActiveFlow = Boolean(connectedToSelected || selected || hovered);
+  const isBidirectional = edgeKind === "connects" || edgeKind === "dns_route";
+  const isAccent = Boolean(selected || connectedToSelected || edgeKind === "dns_route");
+  const isDimmed = Boolean(anyNodeSelected && !connectedToSelected && !isHighlighted);
 
-  const strokeColor = isAccent
+  const baseStrokeColor = selected
     ? "var(--accent)"
     : hovered
-      ? "color-mix(in srgb, var(--foreground) 85%, transparent)"
-      : edgeKind === "connects"
-        ? "color-mix(in srgb, var(--foreground) 44%, transparent)"
-        : "color-mix(in srgb, var(--muted-foreground) 58%, transparent)";
+      ? connectedToSelected
+        ? "var(--accent)"
+        : "color-mix(in srgb, var(--foreground) 72%, transparent)"
+      : connectedToSelected
+        ? "color-mix(in srgb, var(--accent) 44%, var(--border))"
+        : edgeKind === "dns_route"
+          ? "color-mix(in srgb, var(--accent) 34%, transparent)"
+          : "color-mix(in srgb, var(--foreground) 20%, transparent)";
 
   const haloColor = isAccent
-    ? "color-mix(in srgb, var(--accent) 22%, transparent)"
-    : "color-mix(in srgb, var(--foreground) 14%, transparent)";
+    ? "color-mix(in srgb, var(--accent) 20%, transparent)"
+    : "color-mix(in srgb, var(--foreground) 12%, transparent)";
 
-  const arrowAngle = arrowRotationForTarget(targetPosition);
-  const arrowScale = isHighlighted ? 1.15 : 1;
-  const animated = Boolean(data?.animatedFlow);
+  const showAmbientPulse = Boolean(
+    data?.animatedFlow && !isActiveFlow && !anyNodeSelected,
+  );
+  const pulseDelay = `${(data?.pulseDelaySec ?? 0).toFixed(2)}s`;
   const showLabel = Boolean((data?.showLabel || hovered) && data?.label);
 
   return (
     <g
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      style={{
+        opacity: isDimmed ? 0.48 : 1,
+        transition: "opacity 200ms ease",
+      }}
       className="cursor-pointer"
     >
-      {/* Wide invisible hit target for effortless hover & double-click */}
+      {/* Wide invisible hit target for effortless click-select, hover, and double-click */}
       <path
-        d={edgePath}
+        d={routed.path}
         fill="none"
         stroke="transparent"
         strokeWidth={24}
@@ -96,83 +157,156 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
         className="react-flow__edge-interaction cursor-pointer"
       />
 
-      {/* Soft hover / selection aura under the line */}
+      {/* Soft aura under hovered or selected wire */}
       {isHighlighted ? (
         <path
-          d={edgePath}
+          d={routed.path}
           fill="none"
           stroke={haloColor}
-          strokeWidth={7}
+          strokeWidth={6}
           strokeLinecap="round"
           className="pointer-events-none"
         />
       ) : null}
 
+      {/* Razor-clean solid hairline base wire */}
       <BaseEdge
         id={id}
-        path={edgePath}
+        path={routed.path}
         interactionWidth={0}
-        className={animated ? "sf-dot-edge-flow" : undefined}
         style={{
-          stroke: strokeColor,
-          strokeWidth: selected ? 2.5 : hovered ? 2.4 : 1.9,
-          strokeDasharray: hovered || selected ? "4 5" : "2 7",
+          stroke: baseStrokeColor,
+          strokeWidth: isHighlighted ? 1.85 : connectedToSelected ? 1.55 : 1.3,
           strokeLinecap: "round",
-          transition: "stroke 140ms ease, stroke-width 140ms ease",
+          transition: "stroke 180ms ease, stroke-width 180ms ease",
         }}
       />
 
-      {/* Source origin anchor dot */}
-      <circle
-        cx={sourceX}
-        cy={sourceY}
-        r={isHighlighted ? 3.8 : 3}
-        fill="var(--sf-panel)"
-        stroke={strokeColor}
-        strokeWidth={1.75}
-        style={{ transition: "r 140ms ease, stroke 140ms ease" }}
-        className="pointer-events-none"
-      />
-
-      {/* Crisp directional arrowhead pointing cleanly into target handle */}
-      <g
-        transform={`translate(${targetX}, ${targetY}) rotate(${arrowAngle})`}
-        className="pointer-events-none"
-      >
-        <g
-          style={{
-            transform: `scale(${arrowScale})`,
-            transition: "transform 140ms ease",
-          }}
-        >
+      {/* Single-wire bidirectional travelling light pulses when selected or hovered:
+          - Forward request pulse (source -> target): warm Signal Ember beam
+          - Return response pulse (target -> source): quiet uncolored neutral shimmer */}
+      {isActiveFlow ? (
+        <g className="pointer-events-none">
           <path
-            d="M -9 -4.5 L -1 0 L -9 4.5 L -7.2 0 Z"
-            fill={strokeColor}
-            stroke={strokeColor}
-            strokeWidth={0.75}
-            strokeLinejoin="round"
-            style={{ transition: "fill 140ms ease, stroke 140ms ease" }}
+            d={routed.path}
+            pathLength={100}
+            fill="none"
+            stroke={isAccent ? "var(--accent)" : "var(--foreground)"}
+            strokeWidth={4.4}
+            strokeLinecap="round"
+            strokeDasharray="17 100"
+            className="sf-edge-pulse-fwd"
+            style={{
+              opacity: isAccent ? 0.26 : 0.16,
+              animationDelay: pulseDelay,
+            }}
           />
-        </g>
-      </g>
+          <path
+            d={routed.path}
+            pathLength={100}
+            fill="none"
+            stroke={isAccent ? "var(--accent)" : "var(--foreground)"}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeDasharray="15 100"
+            className="sf-edge-pulse-fwd"
+            style={{
+              opacity: isAccent ? 0.96 : 0.78,
+              animationDelay: pulseDelay,
+            }}
+          />
 
-      {showLabel ? (
-        <EdgeLabelRenderer>
+          {isBidirectional ? (
+            <>
+              <path
+                d={routed.path}
+                pathLength={100}
+                fill="none"
+                stroke="var(--foreground)"
+                strokeWidth={3.2}
+                strokeLinecap="round"
+                strokeDasharray="10 100"
+                className="sf-edge-pulse-rev"
+                style={{ opacity: 0.13 }}
+              />
+              <path
+                d={routed.path}
+                pathLength={100}
+                fill="none"
+                stroke="var(--foreground)"
+                strokeWidth={1.45}
+                strokeLinecap="round"
+                strokeDasharray="9 100"
+                className="sf-edge-pulse-rev"
+                style={{ opacity: 0.54 }}
+              />
+            </>
+          ) : null}
+        </g>
+      ) : showAmbientPulse ? (
+        <path
+          d={routed.path}
+          pathLength={100}
+          fill="none"
+          stroke="var(--foreground)"
+          strokeWidth={1.35}
+          strokeLinecap="round"
+          strokeDasharray="10 100"
+          className="sf-edge-pulse-ambient pointer-events-none"
+          style={{
+            opacity: 0.24,
+            animationDelay: pulseDelay,
+          }}
+        />
+      ) : null}
+
+      <EdgeLabelRenderer>
+        {/* Whole mini connector dots right on each card border endpoint (painted above cards, never half-clipped) */}
+        <span
+          aria-hidden="true"
+          style={{
+            transform: `translate(-50%, -50%) translate(${endpoints.sourceX}px, ${endpoints.sourceY}px)`,
+            opacity: isDimmed ? 0.35 : 1,
+          }}
+          className={`nodrag nopan pointer-events-none absolute size-1.75 rounded-full border transition-[background-color,border-color,transform,opacity] duration-150 ${
+            isHighlighted || connectedToSelected
+              ? isAccent
+                ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
+                : "scale-110 border-sf-panel bg-foreground/85"
+              : "border-sf-panel bg-foreground/45"
+          }`}
+        />
+        <span
+          aria-hidden="true"
+          style={{
+            transform: `translate(-50%, -50%) translate(${endpoints.targetX}px, ${endpoints.targetY}px)`,
+            opacity: isDimmed ? 0.35 : 1,
+          }}
+          className={`nodrag nopan pointer-events-none absolute size-1.75 rounded-full border transition-[background-color,border-color,transform,opacity] duration-150 ${
+            isHighlighted || connectedToSelected
+              ? isAccent
+                ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
+                : "scale-110 border-sf-panel bg-foreground/85"
+              : "border-sf-panel bg-foreground/45"
+          }`}
+        />
+
+        {showLabel ? (
           <div
             title={data?.label}
             style={{
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              transform: `translate(-50%, -50%) translate(${routed.labelX}px, ${routed.labelY}px)`,
             }}
             className={`nodrag nopan pointer-events-none absolute max-w-36 truncate rounded-full border px-2 py-0.5 font-mono text-xs shadow-xs transition-colors duration-150 ${
-              isHighlighted
+              isHighlighted || connectedToSelected
                 ? "border-sf-line-strong bg-sf-elevated text-foreground"
                 : "border-sf-line-strong bg-sf-panel text-muted-foreground"
             }`}
           >
             {data?.label}
           </div>
-        </EdgeLabelRenderer>
-      ) : null}
+        ) : null}
+      </EdgeLabelRenderer>
     </g>
   );
 });

@@ -31,6 +31,7 @@ export * from "./types";
 export * from "./http";
 export * from "./oauth";
 export * from "./github";
+export * from "./log-apm";
 export * from "./repo-detector";
 export * from "./vercel";
 export * from "./cloudflare-dns";

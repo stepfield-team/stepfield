@@ -11,12 +11,14 @@ import {
 } from "lucide-react";
 import { WorkspaceLink } from "./workspace-link";
 import { formatCompactNumber, formatUsdFromCents } from "./analytics-charts";
+import { formatMs } from "./charts/telemetry-charts";
 
 interface InsightItem {
   id: string;
   tone: "critical" | "warn" | "ok" | "info";
   title: string;
   detail: string;
+  badge?: string | null;
   actionLabel?: string;
   actionHref?: string;
   onAction?: () => void;
@@ -43,108 +45,124 @@ function buildLiveInsights({
 }): InsightItem[] {
   const items: InsightItem[] = [];
   const subject = scope === "project" && projectName ? projectName : "your workspace";
-  const { kpis } = summary;
+  const { kpis, httpApi, database, cache, synthetic, dora, riskRadar } = summary;
 
-  if (kpis.openIncidents > 0) {
+  // 1. Prioritize real evidence-backed items from the deterministic Risk Radar
+  for (const risk of riskRadar.slice(0, 3)) {
     items.push({
-      id: "open-incidents",
-      tone: "critical",
-      title: `${kpis.openIncidents} open deployment incident${kpis.openIncidents === 1 ? "" : "s"}`,
-      detail: `Investigate failing services across ${subject} before shipping the next release.`,
-      actionLabel: incidentsHref ? "Inspect" : undefined,
-      actionHref: incidentsHref,
+      id: risk.id,
+      tone: risk.severity === "critical" ? "critical" : "warn",
+      title: risk.title,
+      detail: risk.detail,
+      badge: risk.metricBadge,
+      actionLabel:
+        risk.category === "incident" && incidentsHref
+          ? "Inspect"
+          : risk.category === "deploy" && deploymentsHref
+            ? "Deployments"
+            : undefined,
+      actionHref:
+        risk.category === "incident"
+          ? incidentsHref
+          : risk.category === "deploy"
+            ? deploymentsHref
+            : undefined,
     });
   }
 
-  if (kpis.deploySuccessRate !== null && kpis.deploySuccessRate < 90 && kpis.totalDeployments > 0) {
+  // 2. Surface HTTP / Endpoint telemetry summary when live
+  if (items.length < 4 && httpApi.hasData && httpApi.totalRequests > 0) {
+    const slowest = httpApi.endpoints[0];
     items.push({
-      id: "deploy-reliability",
-      tone: "warn",
-      title: `Deployment success at ${kpis.deploySuccessRate}% (${summary.range})`,
-      detail: `Review recent build logs across ${kpis.totalDeployments} tracked deployment${kpis.totalDeployments === 1 ? "" : "s"} to eliminate recurring build failures.`,
+      id: "http-telemetry",
+      tone: (httpApi.errorRatePct ?? 0) >= 2 ? "warn" : "ok",
+      title: `${formatCompactNumber(httpApi.totalRequests)} requests observed (${httpApi.errorRatePct ?? 0}% error rate)`,
+      detail: slowest
+        ? `Top watched route ${slowest.method} ${slowest.routePattern} at p95 ${formatMs(slowest.p95Ms)} across ${slowest.requestCount} calls.`
+        : `p95 latency holding at ${formatMs(httpApi.p95Ms)}${httpApi.cacheHitRatioPct !== null ? ` · edge cache hit ${httpApi.cacheHitRatioPct}%` : ""}.`,
+      badge: httpApi.p95Ms !== null ? `p95 ${formatMs(httpApi.p95Ms)}` : null,
+    });
+  }
+
+  // 3. Database capacity & quota intelligence
+  if (items.length < 4 && database.services.length > 0) {
+    const topDb = database.services.find((d) => d.quotaPct !== null) ?? database.services[0];
+    if (topDb && !items.some((i) => i.id.includes(topDb.serviceId))) {
+      items.push({
+        id: `db-health:${topDb.serviceId}`,
+        tone: topDb.status === "down" ? "critical" : topDb.status === "degraded" ? "warn" : "ok",
+        title: `${topDb.serviceName} (${topDb.provider}) ${topDb.status === "healthy" ? "healthy" : topDb.status}`,
+        detail:
+          topDb.computeHoursUsed !== null && topDb.computeHoursLimit
+            ? `Using ${topDb.computeHoursUsed}h / ${topDb.computeHoursLimit}h compute${topDb.projectedDaysToLimit !== null ? ` (~${topDb.projectedDaysToLimit}d runway)` : ""}.`
+            : topDb.activeConnections !== null
+              ? `${topDb.activeConnections} active connections${topDb.cacheHitRatioPct !== null ? ` · ${topDb.cacheHitRatioPct}% buffer cache hit` : ""}.`
+              : "Connected database telemetry active and monitored for quota or endpoint stops.",
+        badge: topDb.quotaPct !== null ? `${topDb.quotaPct}% quota` : null,
+      });
+    }
+  }
+
+  // 4. Cache efficiency readout
+  if (items.length < 4 && cache.services.length > 0) {
+    const topCache = cache.services[0]!;
+    if (!items.some((i) => i.id.includes(topCache.serviceId))) {
+      items.push({
+        id: `cache-health:${topCache.serviceId}`,
+        tone: topCache.status === "healthy" ? "ok" : "warn",
+        title: `${topCache.serviceName} cache ${topCache.hitRatioPct !== null ? `at ${topCache.hitRatioPct}% hit rate` : topCache.status}`,
+        detail:
+          topCache.latencyP99Ms !== null
+            ? `Redis command latency p50 ${formatMs(topCache.latencyP50Ms)} / p99 ${formatMs(topCache.latencyP99Ms)}.`
+            : "Monitored for throughput, memory limits, and monthly budget cap.",
+        badge: topCache.hitRatioPct !== null ? `${topCache.hitRatioPct}% hit` : null,
+      });
+    }
+  }
+
+  // 5. DORA & Synthetic availability baseline when healthy
+  if (items.length < 4 && (kpis.totalDeployments > 0 || synthetic.hasData)) {
+    items.push({
+      id: "dora-baseline",
+      tone: "ok",
+      title:
+        synthetic.availabilityPct !== null
+          ? `${synthetic.availabilityPct}% live edge availability · ${dora.deployFrequencyPerDay} deploys/day`
+          : `${kpis.deploySuccessRate ?? 100}% deployment success across ${kpis.totalDeployments} release${kpis.totalDeployments === 1 ? "" : "s"}`,
+      detail: `${kpis.onlineServices}/${kpis.totalServices} mapped services online across ${subject}${synthetic.lowestSslDays !== null ? ` · nearest TLS renewal in ${synthetic.lowestSslDays}d` : ""}.`,
+      badge: synthetic.avgTtfbMs !== null ? `TTFB ${formatMs(synthetic.avgTtfbMs)}` : null,
       actionLabel: deploymentsHref ? "Deployments" : undefined,
       actionHref: deploymentsHref,
     });
   }
 
-  if (kpis.uptimePct !== null && kpis.uptimePct < 99.9) {
-    items.push({
-      id: "uptime-dip",
-      tone: "warn",
-      title: `Availability dipped to ${kpis.uptimePct}%`,
-      detail: `Better Stack checks recorded downtime inside the ${summary.range} window. Correlate against recent releases.`,
-      actionLabel: deploymentsHref ? "Compare releases" : undefined,
-      actionHref: deploymentsHref,
-    });
-  }
-
-  if (kpis.errorEvents !== null && kpis.errorEvents > 0) {
-    items.push({
-      id: "error-volume",
-      tone: kpis.errorEvents >= 50 ? "warn" : "info",
-      title: `${formatCompactNumber(kpis.errorEvents)} error event${kpis.errorEvents === 1 ? "" : "s"} captured`,
-      detail: `Sentry reported runtime exceptions in the last ${summary.range}. Pair with your coding agent over Remote MCP to trace the commit.`,
-    });
-  }
-
-  if (kpis.emailBounceRate !== null && kpis.emailBounceRate > 2) {
-    items.push({
-      id: "email-bounce",
-      tone: "warn",
-      title: `Email bounce rate reached ${kpis.emailBounceRate}%`,
-      detail: `Verify SPF, DKIM, and Cloudflare DNS records to protect transactional deliverability.`,
-    });
-  }
-
-  if (kpis.totalSpendCents !== null && kpis.totalSpendCents > 0 && items.length < 3) {
+  // 6. Spend rollup if space remains
+  if (items.length < 4 && kpis.totalSpendCents !== null && kpis.totalSpendCents > 0) {
     items.push({
       id: "spend-rollup",
       tone: "info",
-      title: `${formatUsdFromCents(kpis.totalSpendCents)} estimated cloud spend (${summary.range})`,
-      detail: `Aggregated directly from your connected provider billing APIs with zero Stepfield markup.`,
+      title: `${formatUsdFromCents(kpis.totalSpendCents)} tracked cloud spend (${summary.range})`,
+      detail: "Aggregated directly from connected provider billing APIs with zero Stepfield markup.",
       actionLabel: spendHref ? "Spend" : undefined,
       actionHref: spendHref,
     });
   }
 
-  if (items.length === 0 && kpis.totalDeployments > 0) {
+  // 7. Gentle onboarding nudge ONLY when the project genuinely has zero services yet
+  if (items.length === 0) {
     items.push({
-      id: "healthy-baseline",
-      tone: "ok",
-      title:
-        kpis.deploySuccessRate !== null
-          ? `${kpis.deploySuccessRate}% deployment success across ${kpis.totalDeployments} release${kpis.totalDeployments === 1 ? "" : "s"}`
-          : `${kpis.totalDeployments} tracked deployment${kpis.totalDeployments === 1 ? "" : "s"} in ${summary.range}`,
-      detail:
-        kpis.onlineServices > 0
-          ? `${kpis.onlineServices}/${kpis.totalServices} linked services reporting online with zero open incidents.`
-          : `Zero open incidents recorded for ${subject} in the ${summary.range} window.`,
-    });
-  }
-
-  const missingTelemetry: string[] = [];
-  if (summary.connectedSignals.traffic.length === 0) missingTelemetry.push("traffic");
-  if (summary.connectedSignals.errors.length === 0) missingTelemetry.push("error tracking");
-  if (summary.connectedSignals.uptime.length === 0) missingTelemetry.push("uptime");
-  if (summary.connectedSignals.email.length === 0) missingTelemetry.push("email");
-
-  if (items.length < 3 && missingTelemetry.length > 0) {
-    const names = missingTelemetry.slice(0, 3).join(", ");
-    items.push({
-      id: "connect-telemetry",
+      id: "map-stack",
       tone: "info",
-      title:
-        items.length === 0
-          ? "Connect telemetry to unlock AI production insights"
-          : `Add ${names} for deeper AI correlation`,
-      detail: `Stepfield AI analyzes your deployments alongside Sentry errors, Better Stack uptime, PostHog/GA4 traffic, Resend deliverability, and cloud spend to flag regressions automatically.`,
-      actionLabel: scope === "project" && onLinkService ? "Link service" : "Connect providers",
+      title: "Map live services to activate production intelligence",
+      detail:
+        "Stepfield automatically derives endpoint latency, edge availability, TLS expiry, and database quota forecasts directly from your connected hosting, database, and cache accounts.",
+      actionLabel: scope === "project" && onLinkService ? "Map service" : "Connect providers",
       actionHref: scope === "project" && onLinkService ? undefined : connectionsHref,
       onAction: scope === "project" ? onLinkService : undefined,
     });
   }
 
-  return items.slice(0, 3);
+  return items.slice(0, 4);
 }
 
 const TONE_ICON = {
@@ -191,16 +209,22 @@ export function ProductionInsightsCard({
     onLinkService,
   });
 
-  const connectedSignalCount =
-    (summary.connectedSignals.deployments ? 1 : 0) +
-    (summary.connectedSignals.traffic.length > 0 ? 1 : 0) +
-    (summary.connectedSignals.errors.length > 0 ? 1 : 0) +
-    (summary.connectedSignals.uptime.length > 0 ? 1 : 0) +
-    (summary.connectedSignals.email.length > 0 ? 1 : 0) +
-    (summary.connectedSignals.spend.length > 0 ? 1 : 0);
+  const activeSignalSources = [
+    summary.connectedSignals.http.length > 0 ? "HTTP / APM" : null,
+    summary.synthetic.hasData ? "Edge probes" : null,
+    summary.connectedSignals.database.length > 0 ? "Database" : null,
+    summary.connectedSignals.cache.length > 0 ? "Cache" : null,
+    summary.connectedSignals.jobs.length > 0 ? "Jobs" : null,
+    summary.connectedSignals.traffic.length > 0 ? "Traffic" : null,
+    summary.connectedSignals.errors.length > 0 ? "Errors" : null,
+    summary.connectedSignals.spend.length > 0 ? "Spend" : null,
+  ].filter(Boolean) as string[];
 
   return (
-    <Card padding="default" className="border-sf-line bg-sf-panel">
+    <Card
+      padding="default"
+      className="border-sf-line bg-sf-panel transition-colors hover:border-sf-line-strong"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <span className="flex size-8 items-center justify-center rounded-lg border border-sf-line-strong bg-sf-chip text-foreground">
@@ -208,18 +232,20 @@ export function ProductionInsightsCard({
           </span>
           <div>
             <h2 className="text-[14px] font-medium text-foreground">
-              AI production insights
+              Production intelligence brief
             </h2>
             <p className="text-xs text-muted-foreground">
               {scope === "project" && projectName
-                ? `Automated analysis over ${projectName} (${summary.range})`
-                : `Automated analysis across all projects (${summary.range})`}
+                ? `${summary.stackProfile.archetypeLabel} analysis for ${projectName} (${summary.range})`
+                : `Cross-stack operational intelligence (${summary.range})`}
             </p>
           </div>
         </div>
         <Badge variant="accent" size="sm">
           <Activity className="size-3" aria-hidden />
-          {connectedSignalCount > 0 ? `${connectedSignalCount} signals live` : "Analytics AI"}
+          {activeSignalSources.length > 0
+            ? `${activeSignalSources.length} active signal${activeSignalSources.length === 1 ? "" : "s"}`
+            : "Sentinel"}
         </Badge>
       </div>
 
@@ -238,7 +264,14 @@ export function ProductionInsightsCard({
                   <Icon className="size-3.5" aria-hidden />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-foreground">{item.title}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-medium text-foreground">{item.title}</p>
+                    {item.badge ? (
+                      <span className="rounded-md border border-sf-line bg-sf-panel px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </div>
                   <p className="mt-0.5 text-xs/relaxed text-muted-foreground">
                     {item.detail}
                   </p>

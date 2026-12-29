@@ -26,6 +26,12 @@ import {
   formatCompactNumber,
   formatUsdFromCents,
 } from "~/components/analytics-charts";
+import {
+  DeployAnnotatedHttpChart,
+  ReliabilityHeatmapCard,
+  RiskRadarStrip,
+  formatMs,
+} from "~/components/charts/telemetry-charts";
 import { CreateProjectDialog } from "~/components/create-project-dialog";
 import { ProductionInsightsCard } from "~/components/production-insights-card";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
@@ -278,49 +284,51 @@ export function OverviewPage() {
             />
 
             <KpiMetricCard
-              label="Combined traffic"
+              label={summary.httpApi.totalRequests > 0 ? "HTTP requests" : "Combined traffic"}
               value={
-                summary.kpis.pageviews !== null
-                  ? formatCompactNumber(summary.kpis.pageviews)
-                  : "—"
+                summary.httpApi.totalRequests > 0
+                  ? formatCompactNumber(summary.httpApi.totalRequests)
+                  : summary.kpis.pageviews !== null
+                    ? formatCompactNumber(summary.kpis.pageviews)
+                    : summary.synthetic.avgTtfbMs !== null
+                      ? formatMs(summary.synthetic.avgTtfbMs)
+                      : "0"
               }
               sublabel={
-                summary.kpis.uniqueVisitors !== null
-                  ? `${formatCompactNumber(summary.kpis.uniqueVisitors)} unique visitors`
-                  : "PostHog / GA4"
+                summary.httpApi.totalRequests > 0
+                  ? `${summary.httpApi.errorRatePct ?? 0}% err${summary.httpApi.p95Ms !== null ? ` · p95 ${formatMs(summary.httpApi.p95Ms)}` : ""}`
+                  : summary.kpis.uniqueVisitors !== null
+                    ? `${formatCompactNumber(summary.kpis.uniqueVisitors)} unique visitors`
+                    : summary.synthetic.avgTtfbMs !== null
+                      ? "Avg edge TTFB"
+                      : "Log APM & edge sync"
               }
               icon={<BarChart3 className="size-4" aria-hidden />}
-              actionHref={
-                summary.kpis.pageviews === null ? wsHref("connections") : undefined
-              }
-              actionLabel={summary.kpis.pageviews === null ? "Connect" : undefined}
             />
 
             <KpiMetricCard
-              label="Errors & uptime"
+              label="Availability & errors"
               value={
                 summary.kpis.uptimePct !== null
                   ? `${summary.kpis.uptimePct}%`
                   : summary.kpis.errorEvents !== null
                     ? formatCompactNumber(summary.kpis.errorEvents)
-                    : "—"
+                    : summary.riskRadar.length > 0
+                      ? `${summary.riskRadar.length} alert${summary.riskRadar.length === 1 ? "" : "s"}`
+                      : "100%"
               }
               sublabel={
                 summary.kpis.errorEvents !== null
                   ? `${formatCompactNumber(summary.kpis.errorEvents)} Sentry errors`
-                  : "Sentry / Better Stack"
+                  : summary.synthetic.lowestSslDays !== null
+                    ? `Nearest TLS renewal ${summary.synthetic.lowestSslDays}d`
+                    : summary.kpis.openIncidents > 0
+                      ? `${summary.kpis.openIncidents} open incidents`
+                      : "Probes & health checks"
               }
               icon={<AlertTriangle className="size-4" aria-hidden />}
-              actionHref={
-                summary.kpis.uptimePct === null && summary.kpis.errorEvents === null
-                  ? wsHref("connections")
-                  : undefined
-              }
-              actionLabel={
-                summary.kpis.uptimePct === null && summary.kpis.errorEvents === null
-                  ? "Connect"
-                  : undefined
-              }
+              actionHref={summary.kpis.openIncidents > 0 ? wsHref("incidents") : undefined}
+              actionLabel={summary.kpis.openIncidents > 0 ? "Inspect" : undefined}
             />
 
             <KpiMetricCard
@@ -330,26 +338,52 @@ export function OverviewPage() {
                   ? formatUsdFromCents(summary.kpis.totalSpendCents)
                   : "—"
               }
-              sublabel="Combined across clouds"
+              sublabel={
+                summary.database.services.some((d) => d.quotaPct !== null)
+                  ? `Peak DB quota ${Math.max(...summary.database.services.map((d) => d.quotaPct ?? 0))}%`
+                  : "Combined across clouds"
+              }
               icon={<Coins className="size-4" aria-hidden />}
               actionHref={wsHref("spend")}
               actionLabel="Breakdown"
             />
           </section>
 
+          {/* Cross-Project Operational Risk Radar */}
+          <RiskRadarStrip
+            items={summary.riskRadar}
+            title="Cross-project risk radar"
+          />
+
           {/* 2-Column Combined Analytics Charts */}
           <section
             aria-label="Combined workspace charts"
             className="grid gap-4 lg:grid-cols-2"
           >
-            <DeploymentsAnalyticsCard
-              summary={summary}
-              title="All-projects deployment velocity"
-            />
-            <SignalsAnalyticsCard
-              summary={summary}
-              connectionsHref={wsHref("connections")}
-            />
+            {summary.httpApi.hasData ? (
+              <DeployAnnotatedHttpChart
+                httpApi={summary.httpApi}
+                title="All-projects HTTP volume & latency"
+              />
+            ) : (
+              <DeploymentsAnalyticsCard
+                summary={summary}
+                title="All-projects deployment velocity"
+              />
+            )}
+            {summary.connectedSignals.traffic.length > 0 ||
+            summary.connectedSignals.errors.length > 0 ||
+            summary.connectedSignals.email.length > 0 ? (
+              <SignalsAnalyticsCard
+                summary={summary}
+                connectionsHref={wsHref("connections")}
+              />
+            ) : (
+              <ReliabilityHeatmapCard
+                synthetic={summary.synthetic}
+                dora={summary.dora}
+              />
+            )}
           </section>
 
           {/* Projects Health & Quick-Entry Grid */}
@@ -423,9 +457,23 @@ export function OverviewPage() {
                             </p>
                           ) : null}
                         </div>
-                        <Badge variant="neutral" size="sm">
-                          {proj.environment}
-                        </Badge>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {proj.archetypeLabel ? (
+                            <Badge variant="neutral" size="sm">
+                              {proj.archetypeLabel}
+                            </Badge>
+                          ) : null}
+                          {proj.quotaRiskPct !== null &&
+                          proj.quotaRiskPct !== undefined &&
+                          proj.quotaRiskPct >= 75 ? (
+                            <Badge
+                              variant={proj.quotaRiskPct >= 95 ? "alert" : "warn"}
+                              size="sm"
+                            >
+                              {proj.quotaRiskPct}% quota
+                            </Badge>
+                          ) : null}
+                        </div>
                       </div>
 
                       {/* Stack provider badges */}
@@ -452,21 +500,37 @@ export function OverviewPage() {
                           </p>
                         </div>
                         <div>
-                          <p className="text-muted-foreground">Deploys</p>
+                          <p className="text-muted-foreground">
+                            {proj.p95Ms !== null && proj.p95Ms !== undefined
+                              ? "p95 / TTFB"
+                              : "Deploys"}
+                          </p>
                           <p className="mt-0.5 font-mono font-medium tabular-nums text-foreground">
-                            {proj.deploymentsCount}
+                            {proj.p95Ms !== null && proj.p95Ms !== undefined
+                              ? formatMs(proj.p95Ms)
+                              : proj.deploymentsCount}
                           </p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">
-                            {proj.pageviews !== null ? "Views" : "Success"}
+                            {proj.requests !== null && proj.requests !== undefined
+                              ? "Requests"
+                              : proj.uptimePct !== null
+                                ? "Uptime"
+                                : proj.pageviews !== null
+                                  ? "Views"
+                                  : "Success"}
                           </p>
                           <p className="mt-0.5 font-mono font-medium tabular-nums text-foreground">
-                            {proj.pageviews !== null
-                              ? formatCompactNumber(proj.pageviews)
-                              : proj.deploySuccessRate !== null
-                                ? `${proj.deploySuccessRate}%`
-                                : "—"}
+                            {proj.requests !== null && proj.requests !== undefined
+                              ? formatCompactNumber(proj.requests)
+                              : proj.uptimePct !== null
+                                ? `${proj.uptimePct}%`
+                                : proj.pageviews !== null
+                                  ? formatCompactNumber(proj.pageviews)
+                                  : proj.deploySuccessRate !== null
+                                    ? `${proj.deploySuccessRate}%`
+                                    : "—"}
                           </p>
                         </div>
                       </div>

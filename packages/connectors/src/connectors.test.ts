@@ -6,6 +6,7 @@ import { PROVIDER_CATALOG, getProviderCatalogEntry } from "./catalog";
 import { createCloudflareDnsConnector } from "./cloudflare-dns";
 import { createGitHubConnector } from "./github";
 import { getConnector } from "./index";
+import { normalizeRoutePattern, parseLogEndpointMetrics } from "./log-apm";
 import {
   buildAuthorizeUrl,
   exchangeGitHubUserToken,
@@ -1126,5 +1127,192 @@ describe("advanced quota, paused, suspended & failure health detection", () => {
     assert.equal(rndRes[0]?.status, "down");
     assert.equal(rndRes[0]?.metadata.healthCode, "quota_exceeded");
     assert.match(String(rndRes[0]?.metadata.healthReason), /billing/i);
+  });
+});
+
+describe("Phase 1 zero-extra-analytics telemetry & log-derived endpoint APM", () => {
+  it("normalizes dynamic HTTP route patterns and filters static assets", () => {
+    assert.equal(
+      normalizeRoutePattern("/api/v1/projects/550e8400-e29b-41d4-a716-446655440000/board?range=7d"),
+      "/api/v1/projects/:uuid/board",
+    );
+    assert.equal(normalizeRoutePattern("/users/42/invoices/991"), "/users/:id/invoices/:id");
+    assert.equal(normalizeRoutePattern("/_next/static/chunks/main.js"), null);
+    assert.equal(normalizeRoutePattern("/assets/logo.svg"), null);
+  });
+
+  it("extracts per-endpoint status splits and p50/p95/p99 latency from JSON and access logs", () => {
+    const parsed = parseLogEndpointMetrics([
+      {
+        id: "1",
+        timestamp: "2026-12-26T10:05:00Z",
+        level: "info",
+        serviceName: "stepfield-api",
+        deploymentId: null,
+        message: JSON.stringify({
+          ts: "2026-12-26T10:05:00Z",
+          msg: "http_request",
+          method: "GET",
+          path: "/api/v1/projects/550e8400-e29b-41d4-a716-446655440000/board",
+          status: 200,
+          durationMs: 42.5,
+        }),
+      },
+      {
+        id: "2",
+        timestamp: "2026-12-26T10:08:00Z",
+        level: "error",
+        serviceName: "stepfield-api",
+        deploymentId: null,
+        message: JSON.stringify({
+          ts: "2026-12-26T10:08:00Z",
+          msg: "http_request",
+          method: "GET",
+          path: "/api/v1/projects/11111111-2222-4333-8444-555555555555/board",
+          status: 500,
+          durationMs: 910,
+        }),
+      },
+      {
+        id: "3",
+        timestamp: "2026-12-26T10:10:00Z",
+        level: "info",
+        serviceName: "stepfield-api",
+        deploymentId: null,
+        message: '10.0.0.1 - "POST /api/v1/connections HTTP/1.1" 400 182 145ms',
+      },
+      {
+        id: "4",
+        timestamp: "2026-12-26T10:12:00Z",
+        level: "info",
+        serviceName: "stepfield-web",
+        deploymentId: null,
+        message: '"GET /_next/static/app.css HTTP/1.1" 200 12ms',
+      },
+    ]);
+
+    assert.equal(parsed.samples.length, 3);
+    assert.equal(parsed.endpointBuckets.length, 2);
+
+    const boardEp = parsed.endpointBuckets.find(
+      (e) => e.routePattern === "/api/v1/projects/:uuid/board",
+    );
+    assert.ok(boardEp);
+    assert.equal(boardEp.requestCount, 2);
+    assert.equal(boardEp.count2xx, 1);
+    assert.equal(boardEp.count5xx, 1);
+    assert.equal(boardEp.p95Ms, 910);
+
+    const connEp = parsed.endpointBuckets.find((e) => e.routePattern === "/api/v1/connections");
+    assert.ok(connEp);
+    assert.equal(connEp.method, "POST");
+    assert.equal(connEp.count4xx, 1);
+    assert.equal(connEp.p50Ms, 145);
+
+    assert.equal(parsed.httpBuckets.length, 1);
+    assert.equal(parsed.httpBuckets[0]?.requests, 3);
+    assert.equal(parsed.httpBuckets[0]?.count5xx, 1);
+  });
+
+  it("pulls native HTTP, Prometheus DB, and Redis stats from Cloudflare, Supabase, and Upstash", async () => {
+    const cf = getConnector("cloudflare_dns", async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            viewer: {
+              zones: [
+                {
+                  httpRequests1hGroups: [
+                    {
+                      dimensions: { datetime: "2026-12-26T10:00:00Z" },
+                      sum: {
+                        requests: 500,
+                        cachedRequests: 350,
+                        bytes: 1200000,
+                        threats: 2,
+                        responseStatusMap: [
+                          { edgeResponseStatus: 200, requests: 480 },
+                          { edgeResponseStatus: 404, requests: 15 },
+                          { edgeResponseStatus: 502, requests: 5 },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const cfSamples = await cf.fetchAnalytics!(
+      { token: "cf_tok" },
+      {
+        resourceIds: ["zone_1"],
+        since: new Date("2026-12-25T12:00:00Z"),
+        until: new Date("2026-12-26T12:00:00Z"),
+      },
+    );
+    assert.equal(cfSamples.length, 1);
+    assert.equal(cfSamples[0]?.category, "http");
+    assert.equal(cfSamples[0]?.metrics.requests, 500);
+    assert.equal(cfSamples[0]?.metrics.count5xx, 5);
+    assert.equal(cfSamples[0]?.metrics.cachedRequests, 350);
+
+    const supabase = getConnector("supabase", async () =>
+      new Response(
+        [
+          "# TYPE pg_stat_database_numbackends gauge",
+          'pg_stat_database_numbackends{datname="postgres"} 18',
+          "pg_settings_max_connections 60",
+          'pg_stat_database_blks_hit{datname="postgres"} 980',
+          'pg_stat_database_blks_read{datname="postgres"} 20',
+          'pg_database_size_bytes{datname="postgres"} 268435456',
+        ].join("\n"),
+        { status: 200 },
+      ),
+    );
+    const sbSamples = await supabase.fetchAnalytics!(
+      { token: "sbp_tok" },
+      {
+        resourceIds: ["proj_ref"],
+        since: new Date("2026-12-25T00:00:00Z"),
+        until: new Date("2026-12-26T00:00:00Z"),
+      },
+    );
+    assert.equal(sbSamples.length, 1);
+    assert.equal(sbSamples[0]?.metrics.activeConnections, 18);
+    assert.equal(sbSamples[0]?.metrics.maxConnections, 60);
+    assert.equal(sbSamples[0]?.metrics.cacheHitRatioPct, 98);
+    assert.equal(sbSamples[0]?.metrics.storageMb, 256);
+
+    const upstash = getConnector("upstash", async () =>
+      new Response(
+        JSON.stringify({
+          total_monthly_requests: 120000,
+          throughput: [{ x: "2026-12-26 10:00:00.000 +0000 UTC", y: 420 }],
+          hits: [{ x: "2026-12-26 10:00:00.000 +0000 UTC", y: 380 }],
+          misses: [{ x: "2026-12-26 10:00:00.000 +0000 UTC", y: 20 }],
+          latency_p50: [{ x: "2026-12-26 10:00:00.000 +0000 UTC", y: 1.4 }],
+          latency_99: [{ x: "2026-12-26 10:00:00.000 +0000 UTC", y: 6.2 }],
+          diskusage: [{ x: "2026-12-26 10:00:00.000 +0000 UTC", y: 2097152 }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const upSamples = await upstash.fetchAnalytics!(
+      { token: "up_key", email: "ops@acme.com" },
+      {
+        resourceIds: ["db_1"],
+        since: new Date("2026-12-25T12:00:00Z"),
+        until: new Date("2026-12-26T12:00:00Z"),
+      },
+    );
+    assert.equal(upSamples.length, 1);
+    assert.equal(upSamples[0]?.metrics.commands, 420);
+    assert.equal(upSamples[0]?.metrics.hitRatePct, 95);
+    assert.equal(upSamples[0]?.metrics.latencyP50Ms, 1.4);
+    assert.equal(upSamples[0]?.metrics.latencyP99Ms, 6.2);
   });
 });

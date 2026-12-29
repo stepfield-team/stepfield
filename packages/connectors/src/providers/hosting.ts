@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { bearerHeaders, providerFetch, safeIsoDate } from "../http";
 import type {
+  ConnectorAnalyticsSample,
   ConnectorCredentials,
   ConnectorLogEntry,
   ConnectorVerifyResult,
@@ -93,7 +94,7 @@ export function createRenderConnector(
     provider: "render",
     fetchImpl,
     capabilities: {
-      canFetchAnalytics: false,
+      canFetchAnalytics: true,
       canFetchSpend: false,
       canTailLogs: true,
       canCheckDeployStatus: true,
@@ -426,6 +427,124 @@ export function createRenderConnector(
         status: mapRenderStatus(latest.status),
         rawStatus: latest.status ?? null,
       };
+    },
+
+    async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
+      const resourceIds = (options.resourceIds ?? []).slice(0, 8);
+      if (resourceIds.length === 0) return [];
+      const startTime = options.since.toISOString();
+      const endTime = options.until.toISOString();
+      const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
+      const resolutionSeconds = spanHours <= 48 ? "3600" : "86400";
+      const stepMs = Number(resolutionSeconds) * 1000;
+
+      type MetricSeries = {
+        resourceId?: string;
+        labels?: Array<{ field?: string; value?: string }>;
+        values?: Array<{ timestamp?: string; value?: number }>;
+      };
+
+      const fetchRenderMetric = async (
+        endpoint: string,
+        ids: string[],
+      ): Promise<MetricSeries[]> => {
+        if (ids.length === 0) return [];
+        try {
+          const params = new URLSearchParams({
+            startTime,
+            endTime,
+            resolutionSeconds,
+            resource: ids.join(","),
+          });
+          const res = await providerFetch(
+            fetchImpl,
+            `${RENDER_API}/metrics/${endpoint}?${params.toString()}`,
+            { headers: bearerHeaders(creds.token) },
+          );
+          if (!res.ok) return [];
+          const body = (await res.json().catch(() => [])) as MetricSeries[];
+          return Array.isArray(body) ? body : [];
+        } catch {
+          return [];
+        }
+      };
+
+      const webIds = resourceIds.filter((id) => !id.startsWith("dpg-") && !id.startsWith("red-") && !id.startsWith("kv-"));
+      const pgIds = resourceIds.filter((id) => id.startsWith("dpg-"));
+
+      const [reqSeries, latSeries, cpuSeries, memSeries, pgConnSeries, pgSizeSeries] =
+        await Promise.all([
+          fetchRenderMetric("http-requests", webIds),
+          fetchRenderMetric("http-latency", webIds),
+          fetchRenderMetric("cpu", webIds),
+          fetchRenderMetric("memory", webIds),
+          fetchRenderMetric("active-connections", pgIds),
+          fetchRenderMetric("postgres-database-size", pgIds),
+        ]);
+
+      const out: ConnectorAnalyticsSample[] = [];
+      const httpMap = new Map<string, { id: string; start: Date; metrics: Record<string, number> }>();
+      const computeMap = new Map<string, { id: string; start: Date; metrics: Record<string, number> }>();
+      const dbMap = new Map<string, { id: string; start: Date; metrics: Record<string, number> }>();
+
+      const recordSeries = (
+        target: Map<string, { id: string; start: Date; metrics: Record<string, number> }>,
+        list: MetricSeries[],
+        metricKey: string,
+        transform?: (v: number) => number,
+      ) => {
+        for (const s of list) {
+          const rid = s.resourceId ?? webIds[0] ?? pgIds[0] ?? "render";
+          for (const pt of s.values ?? []) {
+            if (!pt.timestamp || typeof pt.value !== "number") continue;
+            const start = safeIsoDate(pt.timestamp);
+            const key = `${rid}:${start.toISOString()}`;
+            let cur = target.get(key);
+            if (!cur) {
+              cur = { id: rid, start, metrics: {} };
+              target.set(key, cur);
+            }
+            const val = transform ? transform(pt.value) : pt.value;
+            cur.metrics[metricKey] = (cur.metrics[metricKey] ?? 0) + val;
+          }
+        }
+      };
+
+      recordSeries(httpMap, reqSeries, "requests");
+      recordSeries(httpMap, latSeries, "p95Ms", (v) => Number((v < 20 ? v * 1000 : v).toFixed(1)));
+      recordSeries(computeMap, cpuSeries, "cpuPct", (v) => Number((v <= 1 ? v * 100 : v).toFixed(1)));
+      recordSeries(computeMap, memSeries, "memoryMb", (v) => Math.round(v > 10_000 ? v / (1024 * 1024) : v));
+      recordSeries(dbMap, pgConnSeries, "activeConnections", (v) => Math.round(v));
+      recordSeries(dbMap, pgSizeSeries, "storageMb", (v) => Math.round(v > 10_000 ? v / (1024 * 1024) : v));
+
+      for (const b of httpMap.values()) {
+        out.push({
+          serviceExternalId: b.id,
+          category: "http",
+          bucketStart: b.start,
+          bucketEnd: new Date(b.start.getTime() + stepMs),
+          metrics: b.metrics,
+        });
+      }
+      for (const b of computeMap.values()) {
+        out.push({
+          serviceExternalId: b.id,
+          category: "compute",
+          bucketStart: b.start,
+          bucketEnd: new Date(b.start.getTime() + stepMs),
+          metrics: b.metrics,
+        });
+      }
+      for (const b of dbMap.values()) {
+        out.push({
+          serviceExternalId: b.id,
+          category: "database",
+          bucketStart: b.start,
+          bucketEnd: new Date(b.start.getTime() + stepMs),
+          metrics: b.metrics,
+        });
+      }
+      return out;
     },
 
     verifyWebhook(rawBody, signatureHeader, secret) {

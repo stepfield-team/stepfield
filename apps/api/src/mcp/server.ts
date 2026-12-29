@@ -21,6 +21,7 @@ import { and, desc, eq, isNotNull, ne } from "@stepfield/db/operators";
 import { z } from "zod";
 import type { ApiServices } from "../context";
 import { getFreshCredentials } from "../lib/credentials";
+import { listProjectServices } from "../lib/project-services";
 import { computeAnalyticsSummary } from "../routes/analytics";
 
 interface AgentContext {
@@ -127,18 +128,13 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
       const gate = await authorizeTool(api, ctx, "topology.get", ["releases:read"]);
       if (!gate.ok) return errorResult(gate.message);
 
-      const svcRows = await api.db
-        .select()
-        .from(services)
-        .where(
-          projectId
-            ? and(
-                eq(services.organizationId, ctx.organizationId),
-                eq(services.projectId, projectId),
-              )
-            : eq(services.organizationId, ctx.organizationId),
-        )
-        .orderBy(desc(services.lastSeenAt));
+      const svcRows = projectId
+        ? await listProjectServices(api.db, ctx.organizationId, projectId)
+        : await api.db
+            .select()
+            .from(services)
+            .where(eq(services.organizationId, ctx.organizationId))
+            .orderBy(desc(services.lastSeenAt));
 
       return jsonResult({
         organizationId: ctx.organizationId,

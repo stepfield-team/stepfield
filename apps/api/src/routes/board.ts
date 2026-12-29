@@ -22,6 +22,7 @@ import {
 import {
   deployments,
   incidents,
+  projectServices,
   projects,
   providerConnections,
   serviceEdges,
@@ -32,6 +33,11 @@ import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getFreshCredentials } from "../lib/credentials";
+import {
+  linkServicesToProject,
+  listProjectServices,
+  unlinkServiceFromProject,
+} from "../lib/project-services";
 import { requireOrgAuth } from "../middleware/auth";
 
 const DETECTED_APPS_CACHE_TTL_SEC = 300;
@@ -670,14 +676,8 @@ export function createBoardRouter(api: ApiServices) {
       );
     }
 
-    const [svcRows, edgeRows, depRows, connRows] = await Promise.all([
-      api.db
-        .select()
-        .from(services)
-        .where(
-          and(eq(services.organizationId, actor.organizationId), eq(services.projectId, proj.id)),
-        )
-        .orderBy(asc(services.createdAt)),
+    const [svcRows, edgeRows, connRows] = await Promise.all([
+      listProjectServices(api.db, actor.organizationId, proj.id),
       api.db
         .select()
         .from(serviceEdges)
@@ -689,17 +689,6 @@ export function createBoardRouter(api: ApiServices) {
         ),
       api.db
         .select()
-        .from(deployments)
-        .where(
-          and(
-            eq(deployments.organizationId, actor.organizationId),
-            eq(deployments.projectId, proj.id),
-          ),
-        )
-        .orderBy(desc(deployments.startedAt))
-        .limit(100),
-      api.db
-        .select()
         .from(providerConnections)
         .where(
           and(
@@ -709,6 +698,21 @@ export function createBoardRouter(api: ApiServices) {
         )
         .orderBy(desc(providerConnections.updatedAt)),
     ]);
+
+    const svcIds = svcRows.map((s) => s.id);
+    const depRows = await api.db
+      .select()
+      .from(deployments)
+      .where(
+        and(
+          eq(deployments.organizationId, actor.organizationId),
+          svcIds.length > 0
+            ? or(eq(deployments.projectId, proj.id), inArray(deployments.serviceId, svcIds))
+            : eq(deployments.projectId, proj.id),
+        ),
+      )
+      .orderBy(desc(deployments.startedAt))
+      .limit(100);
 
     const latestDepBySvc = new Map<
       string,
@@ -848,13 +852,7 @@ export function createBoardRouter(api: ApiServices) {
       }
 
       const [svcRows, ghConnRows] = await Promise.all([
-        api.db
-          .select()
-          .from(services)
-          .where(
-            and(eq(services.organizationId, actor.organizationId), eq(services.projectId, proj.id)),
-          )
-          .orderBy(asc(services.createdAt)),
+        listProjectServices(api.db, actor.organizationId, proj.id),
         api.db
           .select()
           .from(providerConnections)
@@ -1018,12 +1016,7 @@ export function createBoardRouter(api: ApiServices) {
       }
 
       const [svcRows, ghConnRows] = await Promise.all([
-        api.db
-          .select()
-          .from(services)
-          .where(
-            and(eq(services.organizationId, actor.organizationId), eq(services.projectId, proj.id)),
-          ),
+        listProjectServices(api.db, actor.organizationId, proj.id),
         api.db
           .select()
           .from(providerConnections)
@@ -1161,16 +1154,17 @@ export function createBoardRouter(api: ApiServices) {
         );
       }
 
+      const now = new Date();
       await Promise.all(
         parsed.data.positions.map((p) =>
           api.db
-            .update(services)
-            .set({ positionX: p.x, positionY: p.y, updatedAt: new Date() })
+            .update(projectServices)
+            .set({ positionX: p.x, positionY: p.y, updatedAt: now })
             .where(
               and(
-                eq(services.id, p.serviceId),
-                eq(services.organizationId, actor.organizationId),
-                eq(services.projectId, proj.id),
+                eq(projectServices.organizationId, actor.organizationId),
+                eq(projectServices.projectId, proj.id),
+                eq(projectServices.serviceId, p.serviceId),
               ),
             ),
         ),
@@ -1232,36 +1226,7 @@ export function createBoardRouter(api: ApiServices) {
       }
 
       const targetIds = matched.map((m) => m.id);
-      const now = new Date();
-      await Promise.all([
-        api.db
-          .update(services)
-          .set({ projectId: proj.id, updatedAt: now })
-          .where(
-            and(
-              eq(services.organizationId, actor.organizationId),
-              inArray(services.id, targetIds),
-            ),
-          ),
-        api.db
-          .update(deployments)
-          .set({ projectId: proj.id })
-          .where(
-            and(
-              eq(deployments.organizationId, actor.organizationId),
-              inArray(deployments.serviceId, targetIds),
-            ),
-          ),
-        api.db
-          .update(incidents)
-          .set({ projectId: proj.id, updatedAt: now })
-          .where(
-            and(
-              eq(incidents.organizationId, actor.organizationId),
-              inArray(incidents.serviceId, targetIds),
-            ),
-          ),
-      ]);
+      await linkServicesToProject(api.db, actor.organizationId, proj.id, targetIds);
 
       await recordAuditEvent(api.db, {
         organizationId: actor.organizationId,
@@ -1303,13 +1268,18 @@ export function createBoardRouter(api: ApiServices) {
       const serviceId = c.req.param("serviceId");
 
       const [existing] = await api.db
-        .select()
-        .from(services)
+        .select({
+          id: services.id,
+          name: services.name,
+          provider: services.provider,
+        })
+        .from(projectServices)
+        .innerJoin(services, eq(projectServices.serviceId, services.id))
         .where(
           and(
-            eq(services.id, serviceId),
-            eq(services.organizationId, actor.organizationId),
-            eq(services.projectId, proj.id),
+            eq(projectServices.organizationId, actor.organizationId),
+            eq(projectServices.projectId, proj.id),
+            eq(projectServices.serviceId, serviceId),
           ),
         )
         .limit(1);
@@ -1321,24 +1291,7 @@ export function createBoardRouter(api: ApiServices) {
         );
       }
 
-      await Promise.all([
-        api.db
-          .delete(serviceEdges)
-          .where(
-            and(
-              eq(serviceEdges.organizationId, actor.organizationId),
-              eq(serviceEdges.projectId, proj.id),
-              or(
-                eq(serviceEdges.sourceServiceId, serviceId),
-                eq(serviceEdges.targetServiceId, serviceId),
-              ),
-            ),
-          ),
-        api.db
-          .update(services)
-          .set({ projectId: null, positionX: null, positionY: null, updatedAt: new Date() })
-          .where(eq(services.id, serviceId)),
-      ]);
+      await unlinkServiceFromProject(api.db, actor.organizationId, proj.id, serviceId);
 
       await recordAuditEvent(api.db, {
         organizationId: actor.organizationId,
@@ -1392,12 +1345,16 @@ export function createBoardRouter(api: ApiServices) {
 
       const pair = await api.db
         .select({ id: services.id, name: services.name, kind: services.kind })
-        .from(services)
+        .from(projectServices)
+        .innerJoin(services, eq(projectServices.serviceId, services.id))
         .where(
           and(
-            eq(services.organizationId, actor.organizationId),
-            eq(services.projectId, proj.id),
-            inArray(services.id, [parsed.data.sourceServiceId, parsed.data.targetServiceId]),
+            eq(projectServices.organizationId, actor.organizationId),
+            eq(projectServices.projectId, proj.id),
+            inArray(projectServices.serviceId, [
+              parsed.data.sourceServiceId,
+              parsed.data.targetServiceId,
+            ]),
           ),
         );
 

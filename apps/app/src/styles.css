@@ -169,14 +169,57 @@ html[data-reduce-motion="true"] *::after {
   animation: sf-dot-edge-march 1.6s linear infinite;
 }
 
+@keyframes sf-edge-beam-fwd {
+  0% {
+    stroke-dashoffset: 20;
+  }
+  100% {
+    stroke-dashoffset: -102;
+  }
+}
+
+@keyframes sf-edge-beam-rev {
+  0% {
+    stroke-dashoffset: -102;
+  }
+  100% {
+    stroke-dashoffset: 16;
+  }
+}
+
+.sf-edge-pulse-fwd {
+  animation: sf-edge-beam-fwd 2.15s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.sf-edge-pulse-rev {
+  animation: sf-edge-beam-rev 2.55s cubic-bezier(0.37, 0, 0.63, 1) -1.1s infinite;
+}
+
+.sf-edge-pulse-ambient {
+  animation: sf-edge-beam-fwd 3.4s linear infinite;
+}
+
 /* Pause continuous SVG dash-offset repaints & disable heavy shadows while dragging or panning */
-.sf-board-interacting .sf-dot-edge-flow {
+.sf-board-interacting .sf-dot-edge-flow,
+.sf-board-interacting .sf-edge-pulse-fwd,
+.sf-board-interacting .sf-edge-pulse-rev,
+.sf-board-interacting .sf-edge-pulse-ambient {
   animation-play-state: paused;
 }
 
 .sf-board-interacting .sf-node-card {
   transition: none !important;
   box-shadow: none !important;
+}
+
+/* Paint edge endpoint mini-sockets above idle cards so they are never half-clipped,
+   while hovered/selected cards lift above sockets so drag handles stay crisp on top. */
+.react-flow__edgelabel-renderer {
+  z-index: 6;
+}
+
+.react-flow__node:hover {
+  z-index: 12 !important;
 }
 
 @keyframes sf-skeleton-breathe {
@@ -194,8 +237,12 @@ html[data-reduce-motion="true"] *::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sf-dot-edge-flow {
+  .sf-dot-edge-flow,
+  .sf-edge-pulse-fwd,
+  .sf-edge-pulse-rev,
+  .sf-edge-pulse-ambient {
     animation: none;
+    opacity: 0 !important;
   }
 }
 
