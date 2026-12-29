@@ -1,5 +1,6 @@
 FROM node:22-alpine AS base
 ENV PNPM_HOME="/pnpm"
+ENV npm_config_store_dir="/pnpm/store"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable && corepack prepare pnpm@12.30.1 --activate
 WORKDIR /app
@@ -13,7 +14,8 @@ COPY packages/auth/package.json ./packages/auth/package.json
 COPY packages/contracts/package.json ./packages/contracts/package.json
 COPY packages/connectors/package.json ./packages/connectors/package.json
 COPY packages/db/package.json ./packages/db/package.json
-RUN pnpm install --frozen-lockfile --filter @stepfield/app...
+RUN --mount=type=cache,id=stepfield-pnpm-store,target=/pnpm/store,sharing=locked \
+    pnpm install --frozen-lockfile --filter @stepfield/app...
 
 COPY apps/app ./apps/app
 COPY packages/ui ./packages/ui
