@@ -11,6 +11,7 @@ const ROUTES = [
   "/contact",
   "/privacy",
   "/terms",
+  "/refund",
 ] as const;
 
 export default function sitemap(): MetadataRoute.Sitemap {

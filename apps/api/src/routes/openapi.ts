@@ -34,6 +34,7 @@ export function buildOpenApiSpec(apiOrigin: string) {
       "/api/v1/billing/cancel-scheduled-change": { post: { summary: "Cancel a pending scheduled plan downgrade (owner/admin only)" } },
       "/api/v1/billing/portal": { post: { summary: "Create a Dodo Payments customer portal session URL (owner/admin only)" } },
       "/api/v1/billing/cancel": { post: { summary: "Schedule subscription cancellation at next billing date (owner/admin only)" } },
+      "/api/v1/billing/cancel-and-refund": { post: { summary: "Cancel immediately and submit a full 7-day refund via Dodo Payments (owner/admin only)" } },
       "/api/v1/billing/resume": { post: { summary: "Resume a subscription scheduled for cancellation (owner/admin only)" } },
       "/api/v1/webhooks/dodo": { post: { summary: "Standard Webhooks endpoint for Dodo Payments subscription & payment events" } },
       "/api/v1/projects": {

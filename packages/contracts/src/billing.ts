@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const TRIAL_PERIOD_DAYS = 7;
+export const REFUND_WINDOW_DAYS = 7;
+
 export const PLAN_TIERS = ["starter", "pro", "team"] as const;
 export const PlanTierSchema = z.enum(PLAN_TIERS);
 export type PlanTier = z.infer<typeof PlanTierSchema>;
@@ -103,12 +106,28 @@ export const VerifyCheckoutInputSchema = z.object({
 });
 export type VerifyCheckoutInput = z.infer<typeof VerifyCheckoutInputSchema>;
 
+export const EligibleRefundSchema = z.object({
+  paymentId: z.string(),
+  amountCents: z.number().int(),
+  currency: z.string(),
+  paidAt: z.string(),
+  expiresAt: z.string(),
+  daysRemaining: z.number().int(),
+});
+export type EligibleRefund = z.infer<typeof EligibleRefundSchema>;
+
+export const CancelAndRefundInputSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+export type CancelAndRefundInput = z.infer<typeof CancelAndRefundInputSchema>;
+
 export interface PlanEntitlements {
   id: PlanTier;
   name: string;
   tagline: string;
   monthlyPriceUsd: number;
   yearlyPriceUsd: number;
+  trialDays: number;
   /** `null` means unlimited. */
   maxOrgsPerOwner: number | null;
   /** `null` means unlimited. */
@@ -139,6 +158,7 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     tagline: "For solo developers connecting their first production stack.",
     monthlyPriceUsd: 0,
     yearlyPriceUsd: 0,
+    trialDays: 0,
     maxOrgsPerOwner: 1,
     maxProjectsPerOrg: 2,
     maxConnectionsPerOrg: 5,
@@ -158,6 +178,7 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     tagline: "For teams unifying multi-cloud analytics, topology, and AI insights.",
     monthlyPriceUsd: 19,
     yearlyPriceUsd: 15,
+    trialDays: TRIAL_PERIOD_DAYS,
     maxOrgsPerOwner: 3,
     maxProjectsPerOrg: 10,
     maxConnectionsPerOrg: 17,
@@ -177,6 +198,7 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     tagline: "For multi-app agencies and orgs needing isolated workspaces and policies.",
     monthlyPriceUsd: 59,
     yearlyPriceUsd: 47,
+    trialDays: TRIAL_PERIOD_DAYS,
     maxOrgsPerOwner: null,
     maxProjectsPerOrg: null,
     maxConnectionsPerOrg: null,
@@ -270,6 +292,11 @@ export const BillingSummarySchema = z.object({
   yearlyPriceUsd: z.number().int(),
   currentPeriodEnd: z.string().nullable(),
   scheduledChange: ScheduledPlanChangeSchema.nullable(),
+  trialEligible: z.boolean(),
+  isTrialing: z.boolean(),
+  trialEndsAt: z.string().nullable(),
+  refundWindowDays: z.number().int(),
+  eligibleRefund: EligibleRefundSchema.nullable(),
   entitlements: z.object({
     maxOrgsPerOwner: z.number().int().nullable(),
     maxProjectsPerOrg: z.number().int().nullable(),

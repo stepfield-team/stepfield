@@ -34,6 +34,7 @@ import type {
   VerifyCheckoutInput,
 } from "@stepfield/contracts";
 import type {
+  CancelAndRefundInput,
   PlanChangePreview,
   PreviewPlanChangeInput,
 } from "@stepfield/contracts/billing";
@@ -135,7 +136,7 @@ export const api = {
   getBilling: (orgId?: string) =>
     apiRequest<BillingSummary>("/api/v1/billing", {}, orgId),
   createBillingCheckout: (input: CreateCheckoutInput, orgId?: string) =>
-    apiRequest<{ checkoutUrl: string; sessionId: string }>(
+    apiRequest<{ checkoutUrl: string; sessionId: string; trialDays?: number }>(
       "/api/v1/billing/checkout",
       { method: "POST", body: JSON.stringify(input) },
       orgId,
@@ -182,6 +183,18 @@ export const api = {
     apiRequest<{ summary: BillingSummary }>(
       "/api/v1/billing/cancel",
       { method: "POST" },
+      orgId,
+    ),
+  cancelAndRefundBillingSubscription: (input: CancelAndRefundInput, orgId?: string) =>
+    apiRequest<{
+      refundId: string;
+      refundStatus: string;
+      amountCents: number;
+      currency: string;
+      summary: BillingSummary;
+    }>(
+      "/api/v1/billing/cancel-and-refund",
+      { method: "POST", body: JSON.stringify(input) },
       orgId,
     ),
   resumeBillingSubscription: (orgId?: string) =>

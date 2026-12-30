@@ -8,8 +8,10 @@ import {
   createDodoProductCatalog,
   isPaymentLinkCapabilityError,
   mapDodoSubscriptionStatus,
+  resolveChangePlanProrationMode,
 } from "./lib/dodo-payments";
-import { classifyPlanTransition } from "@stepfield/contracts/billing";
+import { computeEligibleRefund } from "./lib/billing";
+import { classifyPlanTransition, type BillingInvoice } from "@stepfield/contracts/billing";
 
 function signStandardWebhook(secret: string, id: string, timestamp: string, body: string): string {
   const keyBytes = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
@@ -244,5 +246,70 @@ describe("Dodo Payments catalog & helpers", () => {
       true,
     );
     assert.equal(isPaymentLinkCapabilityError(new Error("network timeout")), false);
+  });
+
+  it("maps Dodo proration mode correctly for scheduled next_billing_date changes", () => {
+    assert.equal(resolveChangePlanProrationMode("next_billing_date"), "full_immediately");
+    assert.equal(resolveChangePlanProrationMode("immediately"), "prorated_immediately");
+  });
+
+  it("computes 7-day refund eligibility accurately across boundary cases", () => {
+    const nowMs = Date.parse("2026-12-30T12:00:00.000Z");
+    const makeInv = (overrides: Partial<BillingInvoice>): BillingInvoice => ({
+      id: "pay_1",
+      amountCents: 1900,
+      currency: "USD",
+      status: "succeeded",
+      plan: "pro",
+      billingCycle: "monthly",
+      invoiceUrl: null,
+      paidAt: new Date(nowMs - 2 * 86_400_000).toISOString(),
+      createdAt: new Date(nowMs - 2 * 86_400_000).toISOString(),
+      ...overrides,
+    });
+
+    // Day 2 charge on active subscription -> eligible with 5 days remaining
+    const ok = computeEligibleRefund([makeInv({})], true, nowMs);
+    assert.ok(ok);
+    assert.equal(ok.paymentId, "pay_1");
+    assert.equal(ok.daysRemaining, 5);
+
+    // Day 6.5 charge -> eligible with 1 day remaining
+    const nearEnd = computeEligibleRefund(
+      [makeInv({ paidAt: new Date(nowMs - 6.5 * 86_400_000).toISOString() })],
+      true,
+      nowMs,
+    );
+    assert.ok(nearEnd);
+    assert.equal(nearEnd.daysRemaining, 1);
+
+    // Day 8 charge -> expired
+    assert.equal(
+      computeEligibleRefund(
+        [makeInv({ paidAt: new Date(nowMs - 8 * 86_400_000).toISOString() })],
+        true,
+        nowMs,
+      ),
+      null,
+    );
+
+    // $0 trial invoice -> skipped
+    assert.equal(
+      computeEligibleRefund([makeInv({ amountCents: 0 })], true, nowMs),
+      null,
+    );
+
+    // Refunded or failed invoice -> ineligible
+    assert.equal(
+      computeEligibleRefund([makeInv({ status: "refunded" })], true, nowMs),
+      null,
+    );
+    assert.equal(
+      computeEligibleRefund([makeInv({ status: "failed" })], true, nowMs),
+      null,
+    );
+
+    // No active paid subscription -> ineligible
+    assert.equal(computeEligibleRefund([makeInv({})], false, nowMs), null);
   });
 });

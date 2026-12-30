@@ -196,6 +196,17 @@ export function isPaymentLinkCapabilityError(err: unknown): boolean {
   return false;
 }
 
+/**
+ * Returns the proration billing mode required by Dodo Payments for a given `effective_at`.
+ * Dodo strictly requires `full_immediately` when `effective_at === "next_billing_date"`;
+ * passing `do_not_bill` returns HTTP 422.
+ */
+export function resolveChangePlanProrationMode(
+  effectiveAt: "immediately" | "next_billing_date",
+): "prorated_immediately" | "full_immediately" {
+  return effectiveAt === "next_billing_date" ? "full_immediately" : "prorated_immediately";
+}
+
 export function createDodoBillingService(config: DodoBillingConfig) {
   const environment: DodoEnvironment = config.environment ?? "test_mode";
   const apiKey = config.apiKey?.trim() || undefined;
@@ -249,6 +260,7 @@ export function createDodoBillingService(config: DodoBillingConfig) {
       returnUrl: string;
       cancelUrl: string;
       metadata: Record<string, string>;
+      trialPeriodDays?: number | null;
     }): Promise<{ checkoutUrl: string; sessionId: string }> {
       const sdk = requireClient();
       const session = await sdk.checkoutSessions.create({
@@ -262,6 +274,9 @@ export function createDodoBillingService(config: DodoBillingConfig) {
         return_url: params.returnUrl,
         cancel_url: params.cancelUrl,
         metadata: params.metadata,
+        ...(typeof params.trialPeriodDays === "number" && params.trialPeriodDays >= 0
+          ? { subscription_data: { trial_period_days: params.trialPeriodDays } }
+          : {}),
         feature_flags: {
           allow_currency_selection: true,
           allow_discount_code: true,
@@ -303,15 +318,19 @@ export function createDodoBillingService(config: DodoBillingConfig) {
       params: {
         productId: string;
         effectiveAt: "immediately" | "next_billing_date";
-        prorationBillingMode: "prorated_immediately" | "do_not_bill";
+        prorationBillingMode?: "prorated_immediately" | "full_immediately";
       },
     ) {
       const sdk = requireClient();
+      const prorationMode =
+        params.effectiveAt === "next_billing_date"
+          ? "full_immediately"
+          : params.prorationBillingMode ?? resolveChangePlanProrationMode(params.effectiveAt);
       return sdk.subscriptions.previewChangePlan(subscriptionId, {
         product_id: params.productId,
         quantity: 1,
         effective_at: params.effectiveAt,
-        proration_billing_mode: params.prorationBillingMode,
+        proration_billing_mode: prorationMode,
       });
     },
 
@@ -335,15 +354,17 @@ export function createDodoBillingService(config: DodoBillingConfig) {
     ) {
       const sdk = requireClient();
       const effectiveAt = params.effectiveAt ?? "immediately";
+      const prorationMode =
+        effectiveAt === "next_billing_date"
+          ? "full_immediately"
+          : params.prorationBillingMode ?? resolveChangePlanProrationMode(effectiveAt);
       const usePaymentLink = Boolean(
         params.collectViaPaymentLink && params.returnUrl && effectiveAt === "immediately",
       );
       return sdk.subscriptions.changePlan(subscriptionId, {
         product_id: params.productId,
         quantity: 1,
-        proration_billing_mode:
-          params.prorationBillingMode ??
-          (effectiveAt === "next_billing_date" ? "do_not_bill" : "prorated_immediately"),
+        proration_billing_mode: prorationMode,
         effective_at: effectiveAt,
         on_payment_failure: "prevent_change",
         ...(params.cancelScheduledChangePlan ? { cancel_scheduled_change_plan: true } : {}),
@@ -354,6 +375,19 @@ export function createDodoBillingService(config: DodoBillingConfig) {
               return_url: params.returnUrl,
             }
           : {}),
+        ...(params.metadata ? { metadata: params.metadata } : {}),
+      });
+    },
+
+    async createRefund(params: {
+      paymentId: string;
+      reason?: string;
+      metadata?: Record<string, string>;
+    }) {
+      const sdk = requireClient();
+      return sdk.refunds.create({
+        payment_id: params.paymentId,
+        ...(params.reason ? { reason: params.reason } : {}),
         ...(params.metadata ? { metadata: params.metadata } : {}),
       });
     },

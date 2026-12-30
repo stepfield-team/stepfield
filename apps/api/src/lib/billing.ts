@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
   PLAN_RANK,
+  REFUND_WINDOW_DAYS,
   classifyPlanTransition,
   getHighestPlan,
   getPlanEntitlements,
@@ -9,6 +10,7 @@ import {
   type BillingInvoice,
   type BillingInvoiceStatus,
   type BillingSummary,
+  type EligibleRefund,
   type PaidPlanTier,
   type PlanTier,
   type SubscriptionStatus,
@@ -78,6 +80,76 @@ export function formatInvoiceAmount(amountCents: number, currency: string): stri
   }
 }
 
+export function computeEligibleRefund(
+  invoices: ReadonlyArray<BillingInvoice>,
+  hasActivePaidSubscription: boolean,
+  nowMs: number = Date.now(),
+): EligibleRefund | null {
+  if (!hasActivePaidSubscription) return null;
+
+  const latestPaid = invoices.find(
+    (inv) => inv.status === "succeeded" && inv.amountCents > 0,
+  );
+  if (!latestPaid) return null;
+
+  const paidAtMs = Date.parse(latestPaid.paidAt ?? latestPaid.createdAt);
+  if (!Number.isFinite(paidAtMs)) return null;
+
+  const windowMs = REFUND_WINDOW_DAYS * 86_400_000;
+  const expiresAtMs = paidAtMs + windowMs;
+  if (expiresAtMs <= nowMs) return null;
+
+  const daysRemaining = Math.max(1, Math.ceil((expiresAtMs - nowMs) / 86_400_000));
+  return {
+    paymentId: latestPaid.id,
+    amountCents: latestPaid.amountCents,
+    currency: latestPaid.currency,
+    paidAt: new Date(paidAtMs).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    daysRemaining,
+  };
+}
+
+function deriveTrialStateFromDodoSub(
+  sub: {
+    trial_period_days?: number | null;
+    created_at?: string | null;
+    next_billing_date?: string | null;
+  },
+  existing: { trialUsedAt?: Date | null } | undefined,
+  hasPositivePaidInvoice: boolean,
+  nowMs: number = Date.now(),
+): { isTrialing: boolean; trialEndsAt: Date | null; trialUsedAt: Date | null } {
+  const trialDays =
+    typeof sub.trial_period_days === "number" && sub.trial_period_days > 0
+      ? sub.trial_period_days
+      : 0;
+  if (trialDays === 0) {
+    return {
+      isTrialing: false,
+      trialEndsAt: null,
+      trialUsedAt: existing?.trialUsedAt ?? null,
+    };
+  }
+
+  const createdAt = safeDate(sub.created_at) ?? new Date(nowMs);
+  const nextBilling = safeDate(sub.next_billing_date);
+  const trialUsedAt = existing?.trialUsedAt ?? createdAt;
+
+  const withinTrialWindow = Boolean(
+    nextBilling &&
+      nextBilling.getTime() > nowMs &&
+      nextBilling.getTime() <= createdAt.getTime() + (trialDays + 1) * 86_400_000 &&
+      !hasPositivePaidInvoice,
+  );
+
+  return {
+    isTrialing: withinTrialWindow,
+    trialEndsAt: withinTrialWindow ? nextBilling : null,
+    trialUsedAt,
+  };
+}
+
 export async function getOrgPlanContext(
   db: StepfieldDb,
   organizationId: string,
@@ -94,6 +166,9 @@ export async function getOrgPlanContext(
   scheduledBillingCycle: BillingCycle | null;
   scheduledProductId: string | null;
   scheduledEffectiveAt: Date | null;
+  trialEndsAt: Date | null;
+  trialUsedAt: Date | null;
+  isTrialing: boolean;
   entitlements: ReturnType<typeof getPlanEntitlements>;
 }> {
   const [sub] = await db
@@ -111,6 +186,14 @@ export async function getOrgPlanContext(
   const rawScheduledPlan = sub?.scheduledPlan;
   const scheduledPlan: PaidPlanTier | null =
     rawScheduledPlan === "pro" || rawScheduledPlan === "team" ? rawScheduledPlan : null;
+  const trialEndsAt = sub?.trialEndsAt ?? null;
+  const isTrialing = Boolean(
+    status === "trialing" ||
+      (plan !== "starter" &&
+        status !== "canceled" &&
+        trialEndsAt &&
+        trialEndsAt.getTime() > Date.now()),
+  );
 
   return {
     plan,
@@ -125,6 +208,9 @@ export async function getOrgPlanContext(
     scheduledBillingCycle: normalizeBillingCycle(sub?.scheduledBillingCycle),
     scheduledProductId: sub?.scheduledProductId ?? null,
     scheduledEffectiveAt: sub?.scheduledEffectiveAt ?? null,
+    trialEndsAt,
+    trialUsedAt: sub?.trialUsedAt ?? null,
+    isTrialing,
     entitlements: getPlanEntitlements(plan),
   };
 }
@@ -203,6 +289,16 @@ export async function getOrgBillingSummary(
     createdAt: row.createdAt.toISOString(),
   }));
 
+  const hasActiveSubscription = Boolean(
+    planCtx.dodoSubscriptionId &&
+      planCtx.plan !== "starter" &&
+      planCtx.status !== "canceled",
+  );
+  const trialEligible = Boolean(
+    !planCtx.trialUsedAt && !planCtx.dodoSubscriptionId && invoiceRows.length === 0,
+  );
+  const eligibleRefund = computeEligibleRefund(invoices, hasActiveSubscription);
+
   return {
     organizationId,
     plan: planCtx.plan,
@@ -212,11 +308,7 @@ export async function getOrgBillingSummary(
     billingCycle: planCtx.billingCycle,
     cancelAtPeriodEnd: planCtx.cancelAtPeriodEnd,
     hasCustomerPortal: Boolean(planCtx.dodoCustomerId && dodoBilling?.isConfigured()),
-    hasActiveSubscription: Boolean(
-      planCtx.dodoSubscriptionId &&
-        planCtx.plan !== "starter" &&
-        planCtx.status !== "canceled",
-    ),
+    hasActiveSubscription,
     checkoutEnabled: Boolean(dodoBilling?.isConfigured()),
     environment: dodoBilling?.environment ?? "test_mode",
     canManageBilling: actorRole === "owner" || actorRole === "admin",
@@ -232,6 +324,11 @@ export async function getOrgBillingSummary(
             effectiveAt: planCtx.scheduledEffectiveAt.toISOString(),
           }
         : null,
+    trialEligible,
+    isTrialing: planCtx.isTrialing,
+    trialEndsAt: planCtx.trialEndsAt ? planCtx.trialEndsAt.toISOString() : null,
+    refundWindowDays: REFUND_WINDOW_DAYS,
+    eligibleRefund,
     entitlements: {
       maxOrgsPerOwner: ownerEntitlements.maxOrgsPerOwner,
       maxProjectsPerOrg: entitlements.maxProjectsPerOrg,
@@ -464,6 +561,8 @@ export async function applyDodoSubscriptionState(
     lastPaymentId?: string | null;
     currentPeriodEnd?: Date | null;
     scheduledChange?: ExtractedScheduledChange | null;
+    trialEndsAt?: Date | null;
+    trialUsedAt?: Date | null;
     auditAction: string;
     requestId?: string | null;
     metadata?: Record<string, unknown>;
@@ -550,6 +649,14 @@ export async function applyDodoSubscriptionState(
         params.scheduledChange === undefined
           ? existing?.scheduledEffectiveAt ?? null
           : params.scheduledChange?.effectiveAt ?? null,
+      trialEndsAt:
+        params.trialEndsAt === undefined
+          ? existing?.trialEndsAt ?? null
+          : params.trialEndsAt,
+      trialUsedAt:
+        params.trialUsedAt === undefined
+          ? existing?.trialUsedAt ?? null
+          : params.trialUsedAt,
       updatedAt: now,
     })
     .onConflictDoUpdate({
@@ -569,6 +676,12 @@ export async function applyDodoSubscriptionState(
         ...(params.lastPaymentId ? { lastPaymentId: params.lastPaymentId } : {}),
         ...(params.currentPeriodEnd !== undefined
           ? { currentPeriodEnd: params.currentPeriodEnd }
+          : {}),
+        ...(params.trialEndsAt !== undefined
+          ? { trialEndsAt: params.trialEndsAt }
+          : {}),
+        ...(params.trialUsedAt !== undefined
+          ? { trialUsedAt: params.trialUsedAt }
           : {}),
         ...scheduledSet,
         updatedAt: now,
@@ -792,22 +905,46 @@ export async function reconcileDodoCheckoutReturn(
       throw new BillingTenantMismatchError();
     }
 
-    const mappedStatus = mapDodoSubscriptionStatus(sub.status);
+    const rawMappedStatus = mapDodoSubscriptionStatus(sub.status);
     const resolved = resolvePlanAndCycle(
       api.dodoBilling,
       sub.product_id,
       meta,
       sub.payment_frequency_interval,
     );
+    const existingPositivePaid = await api.db
+      .select({ id: billingInvoices.id, amountCents: billingInvoices.amountCents })
+      .from(billingInvoices)
+      .where(
+        and(
+          eq(billingInvoices.organizationId, organizationId),
+          eq(billingInvoices.status, "succeeded"),
+        ),
+      )
+      .limit(5)
+      .then((rows) => rows.some((r) => r.amountCents > 0))
+      .catch(() => false);
+    const trialState = deriveTrialStateFromDodoSub(sub, existing, existingPositivePaid);
+    const mappedStatus: SubscriptionStatus =
+      rawMappedStatus === "canceled"
+        ? "canceled"
+        : rawMappedStatus === "active" && trialState.isTrialing
+          ? "trialing"
+          : rawMappedStatus;
     const targetPlan: PlanTier =
       mappedStatus === "canceled" ? "starter" : resolved?.plan ?? previousPlan;
     const scheduledChange = extractScheduledChange(api.dodoBilling, sub);
 
-    if (mappedStatus === "active") {
+    if (mappedStatus === "active" || mappedStatus === "trialing") {
       await cancelReplacedSubscriptionIfNeeded(api, organizationId, sub, requestId);
     }
 
-    if (mappedStatus === "active" || mappedStatus === "past_due" || mappedStatus === "canceled") {
+    if (
+      mappedStatus === "active" ||
+      mappedStatus === "trialing" ||
+      mappedStatus === "past_due" ||
+      mappedStatus === "canceled"
+    ) {
       const res = await applyDodoSubscriptionState(api, {
         organizationId,
         ownerUserId: actorUserId,
@@ -820,6 +957,8 @@ export async function reconcileDodoCheckoutReturn(
         cancelAtPeriodEnd: Boolean(sub.cancel_at_next_billing_date),
         lastPaymentId: paymentId ?? undefined,
         currentPeriodEnd: safeDate(sub.next_billing_date),
+        trialEndsAt: trialState.trialEndsAt,
+        trialUsedAt: trialState.trialUsedAt,
         scheduledChange,
         auditAction: "billing.subscription_verified",
         requestId,
@@ -827,7 +966,7 @@ export async function reconcileDodoCheckoutReturn(
       applied = true;
       currentPlan = res.currentPlan;
       upgraded =
-        mappedStatus === "active" &&
+        (mappedStatus === "active" || mappedStatus === "trialing") &&
         (res.upgraded || PLAN_RANK[currentPlan] > PLAN_RANK[previousPlan]);
     }
   }
@@ -926,6 +1065,7 @@ export async function processDodoWebhookEvent(
             plan: organizationSubscriptions.plan,
             billingCycle: organizationSubscriptions.billingCycle,
             dodoSubscriptionId: organizationSubscriptions.dodoSubscriptionId,
+            trialUsedAt: organizationSubscriptions.trialUsedAt,
           })
           .from(organizationSubscriptions)
           .where(eq(organizationSubscriptions.organizationId, resolvedOrgId))
@@ -948,7 +1088,7 @@ export async function processDodoWebhookEvent(
           errorMessage = "superseded_subscription";
           handled = false;
         } else {
-          const mappedStatus = mapDodoSubscriptionStatus(
+          const rawMappedStatus = mapDodoSubscriptionStatus(
             event.type === "subscription.cancelled" || event.type === "subscription.expired"
               ? "cancelled"
               : event.type === "subscription.on_hold" ||
@@ -961,6 +1101,38 @@ export async function processDodoWebhookEvent(
                   ? "active"
                   : sub.status,
           );
+
+          const hasPaidRow =
+            event.type === "subscription.renewed"
+              ? true
+              : await api.db
+                  .select({ id: billingInvoices.id, amountCents: billingInvoices.amountCents })
+                  .from(billingInvoices)
+                  .where(
+                    and(
+                      eq(billingInvoices.organizationId, resolvedOrgId),
+                      eq(billingInvoices.status, "succeeded"),
+                    ),
+                  )
+                  .limit(5)
+                  .then((rows) => rows.some((r) => r.amountCents > 0))
+                  .catch(() => false);
+
+          const trialState =
+            event.type === "subscription.renewed"
+              ? {
+                  isTrialing: false,
+                  trialEndsAt: null,
+                  trialUsedAt: currentRow?.trialUsedAt ?? null,
+                }
+              : deriveTrialStateFromDodoSub(sub, currentRow, hasPaidRow);
+
+          const mappedStatus: SubscriptionStatus =
+            rawMappedStatus === "canceled"
+              ? "canceled"
+              : rawMappedStatus === "active" && trialState.isTrialing
+                ? "trialing"
+                : rawMappedStatus;
 
           const resolved = resolvePlanAndCycle(
             api.dodoBilling,
@@ -983,12 +1155,19 @@ export async function processDodoWebhookEvent(
 
           const notifyEmail =
             event.type === "subscription.active"
-              ? {
-                  headline: `Welcome to Stepfield ${getPlanEntitlements(targetPlan).name}`,
-                  summary:
-                    "Your workspace subscription is now active and all expanded limits are unlocked immediately.",
-                  periodLabel: targetCycle === "annual" ? "Annual" : "Monthly",
-                }
+              ? trialState.isTrialing
+                ? {
+                    headline: `Your 7-day ${getPlanEntitlements(targetPlan).name} trial is active`,
+                    summary:
+                      "All expanded limits are unlocked immediately. Cancel before your trial ends for $0.",
+                    periodLabel: targetCycle === "annual" ? "Annual" : "Monthly",
+                  }
+                : {
+                    headline: `Welcome to Stepfield ${getPlanEntitlements(targetPlan).name}`,
+                    summary:
+                      "Your workspace subscription is now active and all expanded limits are unlocked immediately.",
+                    periodLabel: targetCycle === "annual" ? "Annual" : "Monthly",
+                  }
               : event.type === "subscription.plan_changed"
                 ? {
                     headline: `Plan updated to ${getPlanEntitlements(targetPlan).name}`,
@@ -1022,6 +1201,8 @@ export async function processDodoWebhookEvent(
             billingCycle: targetCycle,
             cancelAtPeriodEnd: Boolean(sub.cancel_at_next_billing_date),
             currentPeriodEnd: safeDate(sub.next_billing_date),
+            trialEndsAt: trialState.trialEndsAt,
+            trialUsedAt: trialState.trialUsedAt,
             scheduledChange,
             auditAction: `billing.${event.type}`,
             requestId: webhookId,
@@ -1074,7 +1255,13 @@ export async function processDodoWebhookEvent(
 
         await api.db
           .update(organizationSubscriptions)
-          .set({ lastPaymentId: payment.payment_id, updatedAt: new Date() })
+          .set({
+            lastPaymentId: payment.payment_id,
+            ...(invStatus === "succeeded" && payment.total_amount > 0
+              ? { status: "active", trialEndsAt: null }
+              : {}),
+            updatedAt: new Date(),
+          })
           .where(eq(organizationSubscriptions.organizationId, resolvedOrgId));
 
         api.events.publish(
@@ -1085,7 +1272,7 @@ export async function processDodoWebhookEvent(
         );
         handled = true;
       }
-    } else if (event.type === "refund.succeeded") {
+    } else if (event.type === "refund.succeeded" || event.type === "refund.failed") {
       const refund = event.data;
       const [inv] = await api.db
         .select()
@@ -1095,14 +1282,31 @@ export async function processDodoWebhookEvent(
 
       if (inv) {
         resolvedOrgId = inv.organizationId;
-        await api.db
-          .update(billingInvoices)
-          .set({ status: "refunded" })
-          .where(eq(billingInvoices.id, refund.payment_id));
+        if (event.type === "refund.succeeded") {
+          await api.db
+            .update(billingInvoices)
+            .set({ status: "refunded" })
+            .where(eq(billingInvoices.id, refund.payment_id));
+        }
+        await recordAuditEvent(api.db, {
+          organizationId: inv.organizationId,
+          actorUserId: null,
+          actorType: "system",
+          actorId: "dodo_payments",
+          action: `billing.${event.type}`,
+          resourceType: "billing_refund",
+          resourceId: refund.refund_id,
+          requestId: webhookId,
+          metadata: {
+            provider: "dodo",
+            paymentId: refund.payment_id,
+            status: refund.status,
+          },
+        });
         api.events.publish(
           makeStreamEvent(inv.organizationId, "billing.updated", {
             paymentId: refund.payment_id,
-            status: "refunded",
+            status: event.type === "refund.succeeded" ? "refunded" : "refund_failed",
           }),
         );
         handled = true;

@@ -35,6 +35,8 @@ export const organizationSubscriptions = pgTable(
     scheduledBillingCycle: text("scheduled_billing_cycle"), // "monthly" | "annual" | null
     scheduledProductId: text("scheduled_product_id"),
     scheduledEffectiveAt: timestamp("scheduled_effective_at", { withTimezone: true }),
+    trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
+    trialUsedAt: timestamp("trial_used_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

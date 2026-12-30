@@ -24,6 +24,8 @@ export interface UpgradeCelebrationDialogProps {
   plan: PaidPlanTier;
   billingCycle: BillingCycle | null;
   orgName: string;
+  isTrialing?: boolean;
+  trialEndsAt?: string | null;
   onRetryVerify?: () => void;
   isRetrying?: boolean;
 }
@@ -41,9 +43,19 @@ export function UpgradeCelebrationDialog({
   plan,
   billingCycle,
   orgName,
+  isTrialing = false,
+  trialEndsAt = null,
   onRetryVerify,
   isRetrying = false,
 }: UpgradeCelebrationDialogProps) {
+  const formattedTrialEnd =
+    trialEndsAt && !Number.isNaN(Date.parse(trialEndsAt))
+      ? new Date(trialEndsAt).toLocaleDateString("en-GB", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        })
+      : null;
   const firedRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
   const tier = PLAN_ENTITLEMENTS[plan];
@@ -229,15 +241,28 @@ export function UpgradeCelebrationDialog({
           ) : (
             <>
               <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
-                Welcome to Stepfield {tier.name}
+                {isTrialing
+                  ? `Your 7-day ${tier.name} trial is active`
+                  : `Welcome to Stepfield ${tier.name}`}
               </DialogTitle>
               <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
-                <span className="font-medium text-foreground">{orgName}</span> is now on{" "}
-                {tier.name}
-                {billingCycle
-                  ? ` (${billingCycle === "annual" ? "billed annually" : "billed monthly"})`
-                  : ""}
-                . Your expanded quotas and retention windows are active immediately.
+                {isTrialing ? (
+                  <>
+                    <span className="font-medium text-foreground">{orgName}</span> has all{" "}
+                    {tier.name} limits unlocked immediately. You won&apos;t be charged{" "}
+                    {formattedTrialEnd ? `until ${formattedTrialEnd}` : "for 7 days"} —
+                    cancel anytime before then for $0.
+                  </>
+                ) : (
+                  <>
+                    <span className="font-medium text-foreground">{orgName}</span> is now on{" "}
+                    {tier.name}
+                    {billingCycle
+                      ? ` (${billingCycle === "annual" ? "billed annually" : "billed monthly"})`
+                      : ""}
+                    . Your expanded quotas and retention windows are active immediately.
+                  </>
+                )}
               </DialogDescription>
 
               {/* Hairline-divided 2x2 spec ledger (zero nested decorative card) */}

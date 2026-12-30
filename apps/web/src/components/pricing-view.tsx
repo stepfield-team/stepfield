@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useId, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import ArrowRight from "reicon-react/icons/ArrowRight";
@@ -70,8 +71,8 @@ const TIERS: PricingTier[] = [
       monthly: ["$19 / workspace / mo", "Billed monthly"],
       yearly: ["$15 / workspace / mo", "Billed yearly"],
     },
-    cta: "Get started with Pro",
-    tableCta: "Start Pro",
+    cta: "Start 7-day free trial",
+    tableCta: "Start 7-day trial",
     features: [
       "Unlimited mapped services on the Live Infra Board",
       "All 17 read-only hosting, DNS, data, job & analytics connectors",
@@ -94,8 +95,8 @@ const TIERS: PricingTier[] = [
       monthly: ["$59 / team / mo", "Billed monthly"],
       yearly: ["$47 / team / mo", "Billed yearly"],
     },
-    cta: "Get started with Team",
-    tableCta: "Start Team",
+    cta: "Start 7-day free trial",
+    tableCta: "Start 7-day trial",
     features: [
       "Everything in Pro",
       "Isolated client & environment workspaces",
@@ -124,6 +125,14 @@ const COMPARE_GROUPS: CompareGroup[] = [
           starter: "No card required",
           pro: "Starter +",
           team: "Pro +",
+        },
+      },
+      {
+        label: "Free trial",
+        values: {
+          starter: "—",
+          pro: "7 days",
+          team: "7 days",
         },
       },
       {
@@ -233,7 +242,7 @@ const EVERY_PLAN_GUARANTEES = [
   "Zero hosting migration",
   "Strictly read-only scopes",
   "Zero env-var reads",
-  "Cloudflare DNS-only read",
+  "7-day refund policy",
 ] as const;
 
 const SPRING = { type: "spring" as const, stiffness: 460, damping: 38 };
@@ -614,7 +623,16 @@ export function PricingView() {
                         strokeWidth={2}
                         aria-hidden="true"
                       />
-                      <span>{item}</span>
+                      {item === "7-day refund policy" ? (
+                        <Link
+                          href="/refund"
+                          className="underline decoration-foreground/30 underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground"
+                        >
+                          {item}
+                        </Link>
+                      ) : (
+                        <span>{item}</span>
+                      )}
                     </li>
                   ))}
                 </ul>

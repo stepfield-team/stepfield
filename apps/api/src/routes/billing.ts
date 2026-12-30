@@ -1,21 +1,30 @@
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
+  CancelAndRefundInputSchema,
   ChangePlanInputSchema,
   CreateCheckoutInputSchema,
   PreviewPlanChangeInputSchema,
+  TRIAL_PERIOD_DAYS,
   VerifyCheckoutInputSchema,
   classifyPlanTransition,
   getHighestPlan,
   getPlanEntitlements,
 } from "@stepfield/contracts/billing";
-import { eq } from "@stepfield/db/operators";
-import { organization, organizationSubscriptions, user } from "@stepfield/db/schema";
+import { count, eq } from "@stepfield/db/operators";
+import {
+  billingInvoices,
+  organization,
+  organizationSubscriptions,
+  user,
+} from "@stepfield/db/schema";
 import { Hono } from "hono";
 import type { ApiActor, ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import {
   BillingTenantMismatchError,
+  applyDodoSubscriptionState,
   extractScheduledChange,
+  formatInvoiceAmount,
   getOrgBillingSummary,
   getOrgPlanContext,
   reconcileDodoCheckoutReturn,
@@ -24,6 +33,7 @@ import {
   buildCheckoutCancelUrl,
   buildCheckoutReturnUrl,
   isPaymentLinkCapabilityError,
+  resolveChangePlanProrationMode,
 } from "../lib/dodo-payments";
 import { requireOrgAuth } from "../middleware/auth";
 
@@ -136,6 +146,16 @@ export function createBillingRouter(api: ApiServices) {
     );
     const cancelUrl = buildCheckoutCancelUrl(api.consoleOrigin, orgRow.slug, returnPath);
 
+    const [invCountRow] = await api.db
+      .select({ v: count() })
+      .from(billingInvoices)
+      .where(eq(billingInvoices.organizationId, actor.organizationId));
+    const trialEligible =
+      !subRow?.trialUsedAt &&
+      !subRow?.dodoSubscriptionId &&
+      Number(invCountRow?.v ?? 0) === 0;
+    const trialDays = trialEligible ? TRIAL_PERIOD_DAYS : 0;
+
     try {
       const session = await api.dodoBilling.createCheckoutSession({
         productId,
@@ -144,12 +164,14 @@ export function createBillingRouter(api: ApiServices) {
         existingCustomerId: subRow?.dodoCustomerId ?? null,
         returnUrl,
         cancelUrl,
+        trialPeriodDays: trialDays,
         metadata: {
           organization_id: orgRow.id,
           organization_slug: orgRow.slug,
           plan,
           billing_cycle: billingCycle,
           initiated_by_user_id: userRow.id,
+          trial_period_days: String(trialDays),
         },
       });
 
@@ -181,12 +203,13 @@ export function createBillingRouter(api: ApiServices) {
         resourceType: "billing_checkout",
         resourceId: session.sessionId,
         requestId,
-        metadata: { provider: "dodo", plan, billingCycle, productId },
+        metadata: { provider: "dodo", plan, billingCycle, productId, trialDays },
       });
 
       return c.json({
         checkoutUrl: session.checkoutUrl,
         sessionId: session.sessionId,
+        trialDays,
       });
     } catch (err) {
       return c.json(
@@ -358,18 +381,16 @@ export function createBillingRouter(api: ApiServices) {
     }
 
     try {
+      const effectiveAt =
+        transition.effectiveMode === "immediate_checkout"
+          ? "immediately"
+          : "next_billing_date";
       const preview = await api.dodoBilling.previewSubscriptionPlanChange(
         planCtx.dodoSubscriptionId!,
         {
           productId,
-          effectiveAt:
-            transition.effectiveMode === "immediate_checkout"
-              ? "immediately"
-              : "next_billing_date",
-          prorationBillingMode:
-            transition.effectiveMode === "immediate_checkout"
-              ? "prorated_immediately"
-              : "do_not_bill",
+          effectiveAt,
+          prorationBillingMode: resolveChangePlanProrationMode(effectiveAt),
         },
       );
 
@@ -538,6 +559,16 @@ export function createBillingRouter(api: ApiServices) {
     // If no active subscription yet, start a standard hosted Checkout Session.
     if (!subRow?.dodoSubscriptionId || subRow.status === "canceled") {
       try {
+        const [invCountRow] = await api.db
+          .select({ v: count() })
+          .from(billingInvoices)
+          .where(eq(billingInvoices.organizationId, actor.organizationId));
+        const trialEligible =
+          !subRow?.trialUsedAt &&
+          !subRow?.dodoSubscriptionId &&
+          Number(invCountRow?.v ?? 0) === 0;
+        const trialDays = trialEligible ? TRIAL_PERIOD_DAYS : 0;
+
         const session = await api.dodoBilling.createCheckoutSession({
           productId,
           customerEmail: userRow.email,
@@ -545,12 +576,14 @@ export function createBillingRouter(api: ApiServices) {
           existingCustomerId: subRow?.dodoCustomerId ?? null,
           returnUrl,
           cancelUrl,
+          trialPeriodDays: trialDays,
           metadata: {
             organization_id: orgRow.id,
             organization_slug: orgRow.slug,
             plan,
             billing_cycle: billingCycle,
             initiated_by_user_id: userRow.id,
+            trial_period_days: String(trialDays),
           },
         });
         return c.json({
@@ -656,6 +689,8 @@ export function createBillingRouter(api: ApiServices) {
           existingCustomerId: subRow.dodoCustomerId ?? null,
           returnUrl,
           cancelUrl,
+          // Never grant a second 7-day trial when replacing an existing subscription.
+          trialPeriodDays: 0,
           metadata: {
             organization_id: orgRow.id,
             organization_slug: orgRow.slug,
@@ -711,11 +746,12 @@ export function createBillingRouter(api: ApiServices) {
     }
 
     // Branch B: Downgrades / cycle downgrades schedule cleanly for next billing date.
-    // Zero cash refunds, $0 due today, full paid period honored.
+    // Dodo strictly requires `proration_billing_mode: "full_immediately"` with
+    // `effective_at: "next_billing_date"` (returning HTTP 422 for `"do_not_bill"`).
     try {
       await api.dodoBilling.changeSubscriptionPlan(currentSubId, {
         productId,
-        prorationBillingMode: "do_not_bill",
+        prorationBillingMode: resolveChangePlanProrationMode("next_billing_date"),
         effectiveAt: "next_billing_date",
         cancelScheduledChangePlan: true,
         metadata: {
@@ -1059,6 +1095,165 @@ export function createBillingRouter(api: ApiServices) {
       );
     }
   });
+
+  router.post(
+    "/cancel-and-refund",
+    requireOrgAuth(api, { project: ["read"] }),
+    async (c) => {
+      const actor = c.get("actor");
+      const requestId = c.get("requestId");
+
+      if (!canManageOrgBilling(actor)) {
+        return c.json(
+          {
+            error: {
+              code: "forbidden",
+              message: "Only workspace owners and admins can request a refund.",
+              requestId,
+            },
+          },
+          403,
+        );
+      }
+
+      const body = await c.req.json().catch(() => ({}));
+      const parsed = CancelAndRefundInputSchema.safeParse(body);
+      if (!parsed.success) {
+        return c.json(
+          {
+            error: {
+              code: "invalid_request",
+              message: "Invalid refund request details.",
+              requestId,
+            },
+          },
+          400,
+        );
+      }
+
+      const [subRow, currentSummary] = await Promise.all([
+        api.db
+          .select()
+          .from(organizationSubscriptions)
+          .where(eq(organizationSubscriptions.organizationId, actor.organizationId))
+          .limit(1)
+          .then((r) => r[0] ?? null),
+        getOrgBillingSummary(
+          api.db,
+          actor.organizationId,
+          actor.userId,
+          api.dodoBilling,
+          actor.role,
+        ),
+      ]);
+
+      const eligible = currentSummary.eligibleRefund;
+      if (!subRow?.dodoSubscriptionId || subRow.status === "canceled" || !eligible) {
+        return c.json(
+          {
+            error: {
+              code: "refund_window_expired",
+              message:
+                "No eligible charge is within the 7-day refund window. You can schedule cancellation at period end or email billing@stepfield.dev.",
+              requestId,
+            },
+          },
+          400,
+        );
+      }
+
+      const reason =
+        parsed.data.reason?.trim() ||
+        "Customer requested cancellation and refund within 7-day guarantee window";
+
+      try {
+        const refund = await api.dodoBilling.createRefund({
+          paymentId: eligible.paymentId,
+          reason,
+          metadata: {
+            organization_id: actor.organizationId,
+            requested_by_user_id: actor.userId ?? "",
+            policy: "7_day_refund",
+          },
+        });
+
+        await api.dodoBilling
+          .cancelSubscriptionImmediately(subRow.dodoSubscriptionId)
+          .catch((err) => {
+            console.warn(
+              JSON.stringify({
+                level: "warn",
+                service: "stepfield-api",
+                msg: "billing_cancel_after_refund_failed",
+                organizationId: actor.organizationId,
+                subscriptionId: subRow.dodoSubscriptionId,
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          });
+
+        await api.db
+          .update(billingInvoices)
+          .set({ status: "refunded" })
+          .where(eq(billingInvoices.id, eligible.paymentId));
+
+        await applyDodoSubscriptionState(api, {
+          organizationId: actor.organizationId,
+          ownerUserId: actor.userId,
+          plan: "starter",
+          status: "canceled",
+          dodoSubscriptionId: subRow.dodoSubscriptionId,
+          billingCycle: null,
+          cancelAtPeriodEnd: false,
+          scheduledChange: null,
+          trialEndsAt: null,
+          auditAction: "billing.refund_requested",
+          requestId,
+          metadata: {
+            refundId: refund.refund_id,
+            refundStatus: refund.status,
+            paymentId: eligible.paymentId,
+            amountCents: eligible.amountCents,
+            currency: eligible.currency,
+            reason,
+          },
+          notifyEmail: {
+            headline: "7-day refund submitted",
+            amountLabel: formatInvoiceAmount(eligible.amountCents, eligible.currency),
+            summary:
+              "Your subscription has been canceled and a full refund was submitted through Dodo Payments. Funds return to your original payment method in 5–10 business days (3–7 business days for UPI/RuPay).",
+          },
+        });
+
+        const summary = await getOrgBillingSummary(
+          api.db,
+          actor.organizationId,
+          actor.userId,
+          api.dodoBilling,
+          actor.role,
+        );
+
+        return c.json({
+          refundId: refund.refund_id,
+          refundStatus: refund.status,
+          amountCents: eligible.amountCents,
+          currency: eligible.currency,
+          summary,
+        });
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              code: "refund_failed",
+              message: err instanceof Error ? err.message : "Could not process refund request.",
+              requestId,
+            },
+          },
+          502,
+        );
+      }
+    },
+  );
 
   router.post("/resume", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");

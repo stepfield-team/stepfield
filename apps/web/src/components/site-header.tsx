@@ -10,6 +10,7 @@ import { Workflow } from "@stepfield/icons/Workflow";
 import ArrowDownRight from "reicon-react/icons/ArrowDownRight";
 import ArrowRight from "reicon-react/icons/ArrowRight";
 import ChevronDown from "reicon-react/icons/ChevronDown";
+import CreditCard from "reicon-react/icons/CreditCard";
 import Envelope from "reicon-react/icons/Envelope";
 import FileText from "reicon-react/icons/FileText";
 import Grid from "reicon-react/icons/Grid";
@@ -77,6 +78,12 @@ const RESOURCES_GROUPS = [
         desc: "Usage terms for Stepfield.",
         icon: FileText,
       },
+      {
+        href: "/refund",
+        label: "Refund Policy",
+        desc: "7-day trial & refund process.",
+        icon: CreditCard,
+      },
     ],
   },
   {
@@ -139,6 +146,12 @@ const RESOURCES_MENU_ITEMS = [
     label: "Terms of Service",
     desc: "Usage terms for Stepfield.",
     icon: FileText,
+  },
+  {
+    href: "/refund",
+    label: "Refund Policy",
+    desc: "7-day trial & refund process.",
+    icon: CreditCard,
   },
 ] as const;
 
@@ -323,7 +336,8 @@ export function SiteHeader() {
     pathname === "/changelog" ||
     pathname === "/contact" ||
     pathname === "/privacy" ||
-    pathname === "/terms";
+    pathname === "/terms" ||
+    pathname === "/refund";
 
   const hideMobileTopCta = pathname === "/" && !pastHero;
 

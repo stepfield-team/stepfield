@@ -104,13 +104,14 @@ Go to **Settings → Subscriptions → Collect Plan Change Payments by Payment L
 
 ---
 
-## 4. Database Schema (Migrations `0013` & `0014`)
+## 4. Database Schema (Migrations `0013`, `0014` & `0015`)
 
-Migrations [`packages/db/drizzle/0013_dodo_payments_billing.sql`](../packages/db/drizzle/0013_dodo_payments_billing.sql) and [`packages/db/drizzle/0014_billing_scheduled_changes.sql`](../packages/db/drizzle/0014_billing_scheduled_changes.sql) are strictly idempotent and auto-apply on API startup when `STEPFIELD_AUTO_MIGRATE=true`:
+Migrations [`packages/db/drizzle/0013_dodo_payments_billing.sql`](../packages/db/drizzle/0013_dodo_payments_billing.sql), [`packages/db/drizzle/0014_billing_scheduled_changes.sql`](../packages/db/drizzle/0014_billing_scheduled_changes.sql), and [`packages/db/drizzle/0015_billing_trials_and_refunds.sql`](../packages/db/drizzle/0015_billing_trials_and_refunds.sql) are strictly idempotent and auto-apply on API startup when `STEPFIELD_AUTO_MIGRATE=true`:
 
 - **`public.organization_subscriptions`** (extended):
   - `billing_provider` (`"dodo"`), `dodo_customer_id`, `dodo_subscription_id`, `dodo_product_id`, `billing_cycle` (`"monthly" | "annual" | null`), `cancel_at_period_end`, `last_checkout_session_id`, `last_payment_id`.
   - `scheduled_plan`, `scheduled_billing_cycle`, `scheduled_product_id`, `scheduled_effective_at` (migration `0014`) for pending downgrades scheduled at `next_billing_date`.
+  - `trial_ends_at`, `trial_used_at` (migration `0015`) for one-time 7-day free trial tracking on Pro and Team.
   - Legacy `stripe_customer_id` / `stripe_subscription_id` columns remain untouched for zero-downtime compatibility.
 - **`public.billing_invoices`** (new):
   - Stores payment/invoice rows keyed by Dodo `payment_id` (`amount_cents`, `currency`, `status`, `plan`, `billing_cycle`, `invoice_url`, `paid_at`).
@@ -123,24 +124,27 @@ Migrations [`packages/db/drizzle/0013_dodo_payments_billing.sql`](../packages/db
 
 | Transition | Direction | Effective Timing | Billing Behavior |
 | :--- | :--- | :--- | :--- |
-| `Starter → Pro / Team` | Upgrade | Immediate (after payment) | Hosted Dodo Checkout Session |
-| `Pro → Team` (same or longer cycle) | Upgrade | Immediate (after payment) | Prorated Payment Link (`collect_via_payment_link: true`) with Hosted Checkout replacement fallback — never off-session auto-charge |
-| `Pro / Team Monthly → Annual` | Cycle upgrade | Immediate (after payment) | Prorated Payment Link with Hosted Checkout replacement fallback |
-| `Team → Pro` | Downgrade | `next_billing_date` | `do_not_bill`, \$0 due today, zero cash refunds, full paid period honored |
-| `Annual → Monthly` | Cycle downgrade | `next_billing_date` | `do_not_bill`, \$0 due today, zero cash refunds, full paid period honored |
+| `Starter → Pro / Team` | Upgrade | Immediate (7-day trial if eligible) | Hosted Dodo Checkout Session (`subscription_data.trial_period_days: 7` on first-time workspaces; `0` otherwise) |
+| `Pro → Team` (same or longer cycle) | Upgrade | Immediate (after payment) | Prorated Payment Link (`collect_via_payment_link: true`) with Hosted Checkout replacement fallback (`trial_period_days: 0`) — never off-session auto-charge |
+| `Pro / Team Monthly → Annual` | Cycle upgrade | Immediate (after payment) | Prorated Payment Link with Hosted Checkout replacement fallback (`trial_period_days: 0`) |
+| `Team → Pro` | Downgrade | `next_billing_date` | `proration_billing_mode: "full_immediately"` (required by Dodo with `effective_at: "next_billing_date"`), \$0 due today, full paid period honored |
+| `Annual → Monthly` | Cycle downgrade | `next_billing_date` | `proration_billing_mode: "full_immediately"` (required by Dodo with `effective_at: "next_billing_date"`), \$0 due today, full paid period honored |
+
+Public legal & policy page: **`https://stepfield.dev/refund`** (`apps/web/src/app/refund/page.tsx`).
 
 | Method | Endpoint | Auth / Role | Purpose |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/billing` | Org member (`project:read`) | Returns plan, status, scheduled change, entitlements, live usage meters, Dodo availability flags, and latest 20 invoices. |
-| `POST` | `/api/v1/billing/checkout` | Session `owner` / `admin` | Creates a Dodo hosted checkout session with safe console `return_url` / `cancel_url`. |
+| `GET` | `/api/v1/billing` | Org member (`project:read`) | Returns plan, status, trial state (`trialEligible`, `isTrialing`, `trialEndsAt`), `eligibleRefund`, scheduled change, entitlements, live usage meters, Dodo availability flags, and latest 20 invoices. |
+| `POST` | `/api/v1/billing/checkout` | Session `owner` / `admin` | Creates a Dodo hosted checkout session (with 7-day trial for eligible first-time workspaces) and safe console `return_url` / `cancel_url`. |
 | `POST` | `/api/v1/billing/verify` | Session `owner` / `admin` / member | Reconciles return-URL `subscription_id` / `payment_id` / `session_id` with tenant ownership check. |
 | `POST` | `/api/v1/billing/preview-change` | Session `owner` / `admin` | Calls `subscriptions.previewChangePlan` to display live itemized proration, tax, credits, and effective date before checkout. |
 | `POST` | `/api/v1/billing/change-plan` | Session `owner` / `admin` | Upgrades via mandatory visual hosted checkout (never auto-charges or optimistically upgrades) or schedules downgrades at `next_billing_date`. |
 | `POST` | `/api/v1/billing/cancel-scheduled-change` | Session `owner` / `admin` | Calls `subscriptions.cancelChangePlan` and clears scheduled downgrade columns. |
 | `POST` | `/api/v1/billing/portal` | Session `owner` / `admin` | Generates a short-lived Dodo Customer Portal link. |
 | `POST` | `/api/v1/billing/cancel` | Session `owner` / `admin` | Sets `cancel_at_next_billing_date = true` so paid limits stay active through period end. |
+| `POST` | `/api/v1/billing/cancel-and-refund` | Session `owner` / `admin` | Submits a full Dodo refund for the latest paid charge within 7 calendar days, cancels immediately, returns org to Starter, and emails owner confirmation. |
 | `POST` | `/api/v1/billing/resume` | Session `owner` / `admin` | Clears scheduled cancellation so the subscription renews normally. |
-| `POST` | `/api/v1/webhooks/dodo` | Standard Webhooks HMAC | Verifies signature on raw body, deduplicates, guards against superseded subscription events, updates DB, writes audit event, emits SSE `billing.updated`, and sends owner billing email via Resend. |
+| `POST` | `/api/v1/webhooks/dodo` | Standard Webhooks HMAC | Verifies signature on raw body, deduplicates, guards against superseded subscription events, tracks trial conversion & refunds, updates DB, writes audit event, emits SSE `billing.updated`, and sends owner billing email via Resend. |
 
 ---
 

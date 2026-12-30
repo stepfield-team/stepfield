@@ -68,11 +68,11 @@ const TERMS_SECTIONS: readonly LegalSection[] = [
       headers: ["Plan", "Monthly", "Yearly (per month)", "Notes"],
       rows: [
         ["Starter", "$0", "$0", "No card required; core read-only workspace"],
-        ["Pro", "$19", "$15", "Expanded projects, connectors, and analytics history"],
-        ["Team", "$59", "$47", "Multi-member workspaces, RBAC, and extended audit"],
+        ["Pro", "$19", "$15", "7-day free trial for first-time workspaces"],
+        ["Team", "$59", "$47", "7-day free trial; multi-member RBAC & extended audit"],
       ],
     },
-    note: "Paid subscriptions renew automatically for the selected billing interval unless canceled prior to renewal. For invoices, plan changes, or billing inquiries, email billing@stepfield.dev.",
+    note: "Paid subscriptions are processed by Dodo Payments (Merchant of Record) and renew automatically unless canceled prior to renewal. Eligible first-time charges may be refunded within 7 calendar days under our Refund Policy at stepfield.dev/refund. For invoices, plan changes, or billing inquiries, email billing@stepfield.dev.",
   },
   {
     id: "acceptable-use",
@@ -149,7 +149,7 @@ export default function TermsPage() {
       breadcrumbLabel="Terms of Service"
       title="Terms of Service"
       coverTitle="Terms of Service"
-      lastUpdated="December 26, 2026"
+      lastUpdated="December 30, 2026"
       scopeLabel="stepfield.dev & Console"
       palette="cobalt-steel"
       seed={4.1}

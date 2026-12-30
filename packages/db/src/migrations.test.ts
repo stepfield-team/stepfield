@@ -132,3 +132,14 @@ test("migration 0014 uses idempotent ADD COLUMN IF NOT EXISTS for scheduled plan
   assert.match(sql, /"scheduled_product_id"/i);
   assert.match(sql, /"scheduled_effective_at"/i);
 });
+
+test("migration 0015 uses idempotent ADD COLUMN IF NOT EXISTS for trial tracking", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0015_billing_trials_and_refunds.sql"),
+    "utf8",
+  );
+  const addCols = sql.match(/ADD COLUMN\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(addCols.length, 0, "all ADD COLUMN statements in 0015 must use IF NOT EXISTS");
+  assert.match(sql, /"trial_ends_at"/i);
+  assert.match(sql, /"trial_used_at"/i);
+});

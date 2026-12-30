@@ -18,6 +18,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Input,
   SegmentedTabs,
   toast,
 } from "@stepfield/ui";
@@ -41,6 +42,7 @@ import {
   type UpgradeDialogPhase,
 } from "~/components/upgrade-celebration-dialog";
 import { api } from "~/lib/api";
+import { CONSOLE_CONFIG } from "~/lib/config";
 
 export type BillingSubTab = "overview" | "plan";
 type PlanSectionTab = "usage" | "invoices";
@@ -297,18 +299,24 @@ export function BillingPanel({
     cycle: BillingCycle;
   } | null>(null);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [cancelMode, setCancelMode] = useState<"period_end" | "refund_now">("period_end");
+  const [refundReason, setRefundReason] = useState("");
 
   const [celebrationState, setCelebrationState] = useState<{
     open: boolean;
     phase: UpgradeDialogPhase;
     plan: PaidPlanTier;
     cycle: BillingCycle | null;
+    isTrialing: boolean;
+    trialEndsAt: string | null;
     params: { subscriptionId?: string; paymentId?: string; sessionId?: string };
   }>({
     open: false,
     phase: "verifying",
     plan: "pro",
     cycle: null,
+    isTrialing: false,
+    trialEndsAt: null,
     params: {},
   });
   const verifiedReturnRef = useRef(false);
@@ -370,7 +378,7 @@ export function BillingPanel({
 
           const planReached =
             PLAN_RANK[res.summary.plan] >= PLAN_RANK[fallbackPlan] &&
-            res.summary.status === "active";
+            (res.summary.status === "active" || res.summary.status === "trialing");
           const cycleReached =
             !fallbackCycle || res.summary.billingCycle === fallbackCycle;
 
@@ -380,6 +388,8 @@ export function BillingPanel({
               phase: "upgraded",
               plan: res.summary.plan as PaidPlanTier,
               cycle: res.summary.billingCycle ?? fallbackCycle,
+              isTrialing: res.summary.isTrialing,
+              trialEndsAt: res.summary.trialEndsAt,
               params: verifyParams,
             });
             cleanCheckoutQueryParams();
@@ -402,6 +412,8 @@ export function BillingPanel({
         phase: "pending",
         plan: fallbackPlan,
         cycle: fallbackCycle,
+        isTrialing: false,
+        trialEndsAt: null,
         params: verifyParams,
       });
     },
@@ -440,6 +452,8 @@ export function BillingPanel({
         phase: "verifying",
         plan: targetPlan,
         cycle,
+        isTrialing: false,
+        trialEndsAt: null,
         params: { subscriptionId, paymentId, sessionId },
       });
 
@@ -541,6 +555,8 @@ export function BillingPanel({
     mutationFn: () => api.cancelBillingSubscription(orgId),
     onSuccess: (res) => {
       setCancelConfirmOpen(false);
+      setCancelMode("period_end");
+      setRefundReason("");
       queryClient.setQueryData(["billing", orgId], res.summary);
       invalidateBillingScope();
       toast.success("Cancellation scheduled", {
@@ -552,6 +568,29 @@ export function BillingPanel({
     onError: (err) => {
       toast.error("Could not cancel subscription", {
         description: err instanceof Error ? err.message : "Please try again.",
+      });
+    },
+  });
+
+  const cancelAndRefundMutation = useMutation({
+    mutationFn: (reason?: string) =>
+      api.cancelAndRefundBillingSubscription(
+        reason?.trim() ? { reason: reason.trim() } : {},
+        orgId,
+      ),
+    onSuccess: (res) => {
+      setCancelConfirmOpen(false);
+      setCancelMode("period_end");
+      setRefundReason("");
+      queryClient.setQueryData(["billing", orgId], res.summary);
+      invalidateBillingScope();
+      toast.success("Refund submitted", {
+        description: `Full refund of ${formatCurrency(res.amountCents, res.currency)} submitted to Dodo Payments. Your workspace is now on Starter.`,
+      });
+    },
+    onError: (err) => {
+      toast.error("Could not process refund", {
+        description: err instanceof Error ? err.message : "Please email billing@stepfield.dev.",
       });
     },
   });
@@ -661,6 +700,7 @@ export function BillingPanel({
     cancelScheduledChangeMutation.isPending ||
     portalMutation.isPending ||
     cancelMutation.isPending ||
+    cancelAndRefundMutation.isPending ||
     resumeMutation.isPending;
 
   return (
@@ -710,15 +750,22 @@ export function BillingPanel({
                       · {data.billingCycle}
                     </span>
                   ) : null}
+                  {data.isTrialing ? (
+                    <span className="ml-2 text-xs font-normal text-accent">
+                      · 7-day trial
+                    </span>
+                  ) : null}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {data.cancelAtPeriodEnd && data.currentPeriodEnd
                     ? `Cancels on ${formatDate(data.currentPeriodEnd)}`
-                    : data.currentPeriodEnd
-                      ? `Next bill on ${formatDate(data.currentPeriodEnd)}`
-                      : data.plan === "starter"
-                        ? "Free tier · no renewal date"
-                        : `Status: ${data.status}`}
+                    : data.isTrialing && data.trialEndsAt
+                      ? `Trial ends ${formatDate(data.trialEndsAt)} · cancel before then for $0`
+                      : data.currentPeriodEnd
+                        ? `Next bill on ${formatDate(data.currentPeriodEnd)}`
+                        : data.plan === "starter"
+                          ? "Free tier · no renewal date"
+                          : `Status: ${data.status}`}
                 </p>
 
                 <div className="mt-4 space-y-3">
@@ -920,6 +967,11 @@ export function BillingPanel({
                     {data.billingCycle ? (
                       <span className="ml-2 text-xs font-normal capitalize text-muted-foreground">
                         · {data.billingCycle}
+                      </span>
+                    ) : null}
+                    {data.isTrialing ? (
+                      <span className="ml-2 text-xs font-normal text-accent">
+                        · 7-day trial
                       </span>
                     ) : null}
                   </h3>
@@ -1149,7 +1201,9 @@ export function BillingPanel({
                           : transition?.direction === "cycle_downgrade"
                             ? "Switch to Monthly"
                             : transition?.direction === "upgrade"
-                              ? `Upgrade to ${tier.name}`
+                              ? !data.hasActiveSubscription && data.trialEligible
+                                ? "Start 7-day free trial"
+                                : `Upgrade to ${tier.name}`
                               : `Downgrade to ${tier.name}`;
 
                   return (
@@ -1201,6 +1255,11 @@ export function BillingPanel({
                           </>
                         ) : null}
                       </div>
+                      {isPaid && !data.hasActiveSubscription && data.trialEligible ? (
+                        <p className="mt-1.5 text-xs text-muted-foreground">
+                          7-day free trial included · $0 today
+                        </p>
+                      ) : null}
 
                       {/* Quota spec table */}
                       <dl className="mt-4 divide-y divide-sf-line border-t border-b border-sf-line text-xs">
@@ -1327,14 +1386,22 @@ export function BillingPanel({
                 {[
                   "Zero hosting migration",
                   "Strictly read-only scopes",
-                  "Zero env-var reads",
-                  "Append-only audit log",
+                  "7-day free trial on Pro & Team",
                 ].map((perk) => (
                   <span key={perk} className="inline-flex items-center gap-1.5 text-muted-foreground">
                     <Check size={12} className="shrink-0 text-foreground/70" aria-hidden />
                     <span>{perk}</span>
                   </span>
                 ))}
+                <a
+                  href={`${CONSOLE_CONFIG.webUrl}/refund`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-muted-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground"
+                >
+                  <span>7-day refund policy</span>
+                  <ExternalLink className="size-3" aria-hidden />
+                </a>
               </div>
             </div>
           </div>
@@ -1492,38 +1559,138 @@ export function BillingPanel({
         </DialogContent>
       </Dialog>
 
-      {/* Cancel Subscription Confirmation Dialog */}
-      <Dialog open={cancelConfirmOpen} onOpenChange={setCancelConfirmOpen}>
-        <DialogContent className="max-w-sm">
+      {/* Cancel Subscription / 7-Day Refund Confirmation Dialog */}
+      <Dialog
+        open={cancelConfirmOpen}
+        onOpenChange={(open) => {
+          setCancelConfirmOpen(open);
+          if (!open) {
+            setCancelMode("period_end");
+            setRefundReason("");
+          }
+        }}
+      >
+        <DialogContent className={data.eligibleRefund ? "max-w-md" : "max-w-sm"}>
           <DialogHeader>
             <DialogTitle>Cancel subscription?</DialogTitle>
             <DialogDescription>
-              {data.currentPeriodEnd
-                ? `${orgName} will keep all ${data.planName} limits until ${formatDate(data.currentPeriodEnd)}, then return to the Starter plan.`
-                : `${orgName} will stop renewing and return to the Starter plan at the end of the current cycle.`}{" "}
-              Your projects and read-only connections stay intact.
+              {data.isTrialing && data.trialEndsAt
+                ? `Canceling ends your 7-day trial on ${formatDate(data.trialEndsAt)} with $0 charged. Your projects and read-only connections stay intact.`
+                : data.eligibleRefund
+                  ? `You are within the ${data.refundWindowDays}-day refund window for your last payment. Choose how you would like to cancel.`
+                  : data.currentPeriodEnd
+                    ? `${orgName} will keep all ${data.planName} limits until ${formatDate(data.currentPeriodEnd)}, then return to the Starter plan. Your projects and read-only connections stay intact.`
+                    : `${orgName} will stop renewing and return to the Starter plan at the end of the current cycle. Your projects and read-only connections stay intact.`}
             </DialogDescription>
           </DialogHeader>
+
+          {data.eligibleRefund ? (
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setCancelMode("period_end")}
+                className={`w-full cursor-pointer rounded-xl border px-3.5 py-3 text-left transition-colors ${
+                  cancelMode === "period_end"
+                    ? "border-foreground/40 bg-sf-inset"
+                    : "border-sf-line bg-transparent hover:bg-sf-hover"
+                }`}
+              >
+                <p className="text-[13px] font-medium text-foreground">
+                  Cancel at period end
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Keep {data.planName} limits until{" "}
+                  {data.currentPeriodEnd ? formatDate(data.currentPeriodEnd) : "period end"}, no refund.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCancelMode("refund_now")}
+                className={`w-full cursor-pointer rounded-xl border px-3.5 py-3 text-left transition-colors ${
+                  cancelMode === "refund_now"
+                    ? "border-foreground/40 bg-sf-inset"
+                    : "border-sf-line bg-transparent hover:bg-sf-hover"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[13px] font-medium text-foreground">
+                    Cancel now &amp; request 7-day full refund
+                  </p>
+                  <span className="font-mono text-xs tabular-nums text-foreground">
+                    {formatCurrency(
+                      data.eligibleRefund.amountCents,
+                      data.eligibleRefund.currency,
+                    )}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {data.eligibleRefund.daysRemaining}d left in refund window. Moves to Starter
+                  immediately; funds settle in 5–10 business days via Dodo Payments.
+                </p>
+              </button>
+
+              {cancelMode === "refund_now" ? (
+                <div className="pt-1">
+                  <Input
+                    value={refundReason}
+                    onChange={(e) => setRefundReason(e.target.value)}
+                    placeholder="Optional reason for refund"
+                    maxLength={500}
+                    aria-label="Optional reason for refund"
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="text-xs text-muted-foreground">
+            Read our{" "}
+            <a
+              href={`${CONSOLE_CONFIG.webUrl}/refund`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
+            >
+              7-day refund policy
+            </a>
+            .
+          </div>
+
           <DialogFooter>
             <Button
               variant="secondary"
               size="sm"
-              disabled={cancelMutation.isPending}
+              disabled={cancelMutation.isPending || cancelAndRefundMutation.isPending}
               onClick={() => setCancelConfirmOpen(false)}
             >
               Keep plan
             </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={cancelMutation.isPending}
-              onClick={() => cancelMutation.mutate()}
-            >
-              {cancelMutation.isPending ? (
-                <Loader2 className="size-3.5 animate-spin" aria-hidden />
-              ) : null}
-              Schedule cancellation
-            </Button>
+            {data.eligibleRefund && cancelMode === "refund_now" ? (
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={cancelAndRefundMutation.isPending}
+                onClick={() => cancelAndRefundMutation.mutate(refundReason)}
+              >
+                {cancelAndRefundMutation.isPending ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                ) : null}
+                Cancel &amp; request refund
+              </Button>
+            ) : (
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={cancelMutation.isPending}
+                onClick={() => cancelMutation.mutate()}
+              >
+                {cancelMutation.isPending ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                ) : null}
+                Schedule cancellation
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1536,6 +1703,8 @@ export function BillingPanel({
         plan={celebrationState.plan}
         billingCycle={celebrationState.cycle}
         orgName={orgName}
+        isTrialing={celebrationState.isTrialing}
+        trialEndsAt={celebrationState.trialEndsAt}
         isRetrying={false}
         onRetryVerify={() =>
           void runVerifyCheckout(
