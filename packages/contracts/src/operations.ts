@@ -15,6 +15,24 @@ export const ProjectRepositorySchema = z.object({
 });
 export type ProjectRepository = z.infer<typeof ProjectRepositorySchema>;
 
+export const PollIntervalSecondsSchema = z.union([
+  z.literal(30),
+  z.literal(60),
+  z.literal(120),
+  z.literal(300),
+  z.literal(600),
+]);
+export type PollIntervalSeconds = z.infer<typeof PollIntervalSecondsSchema>;
+
+export const ProjectSettingsSchema = z.object({
+  pollIntervalSeconds: PollIntervalSecondsSchema.default(30),
+  backfillDays: z.number().int().min(1).max(30).default(14),
+  notifyOnDeployFailure: z.boolean().default(true),
+  notifyOnSpikes: z.boolean().default(true),
+  defaultNotificationEmail: z.string().trim().email().max(160).nullable().optional(),
+});
+export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
+
 export const ProjectSchema = z.object({
   id: z.string(),
   organizationId: z.string(),
@@ -25,6 +43,7 @@ export const ProjectSchema = z.object({
   repoFullName: z.string().nullable(),
   defaultBranch: z.string().nullable(),
   repositories: z.array(ProjectRepositorySchema).default([]),
+  settings: ProjectSettingsSchema.optional(),
   status: ProjectStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -81,6 +100,7 @@ export const UpdateProjectSchema = CreateProjectBaseSchema.partial().extend({
     .nullable()
     .or(z.literal("")),
   repositories: z.array(ProjectRepositorySchema).max(10).optional(),
+  settings: ProjectSettingsSchema.partial().optional(),
   status: ProjectStatusSchema.optional(),
 });
 export type UpdateProjectInput = z.infer<typeof UpdateProjectSchema>;

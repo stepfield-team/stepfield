@@ -537,8 +537,18 @@ if (worker && services.inngestEnabled)
   throw new Error("Choose either Inngest scheduling or a dedicated worker.");
 if (!services.inngestEnabled && !services.backgroundPollingExternal) {
   periodic("alerts", 60000, () => evaluateAlerts(services));
-  if (telemetry.vm.isConfigured() || telemetry.clickhouse.isConfigured())
-    periodic("poll", 120000, () => pollDueOrganizationsTelemetry(services));
+  if (telemetry.vm.isConfigured() || telemetry.clickhouse.isConfigured()) {
+    periodic("poll", 30_000, () => pollDueOrganizationsTelemetry(services));
+    if (!worker) {
+      const bootTimer = setTimeout(() => {
+        void pollDueOrganizationsTelemetry(services).catch(() =>
+          logJson("warn", { msg: "startup_poll_failed" }),
+        );
+      }, 5_000);
+      bootTimer.unref();
+      timers.push(bootTimer);
+    }
+  }
   const days = services.backfillDays;
   if (days) periodic("backfill", 600000, () => backfillProviderMetrics(services, days));
 }

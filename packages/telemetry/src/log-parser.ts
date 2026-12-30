@@ -51,6 +51,7 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HEX_ID_RE = /^[0-9a-f]{20,}$/i;
 const NUMERIC_ID_RE = /^\d+$/;
+const SLUG_ID_RE = /^[a-z0-9][a-z0-9-]{2,}-\d+$/i;
 const OPAQUE_TOKEN_RE =
   /^(?:[a-zA-Z0-9_-]{22,}|(?:usr|org|prj|srv|dep|con|inc|evt|req|tok|key)_[a-zA-Z0-9_-]{6,})$/;
 
@@ -121,6 +122,7 @@ export function normalizeRoutePattern(rawPath: string): string | null {
     if (UUID_RE.test(seg)) return ":uuid";
     if (NUMERIC_ID_RE.test(seg)) return ":id";
     if (HEX_ID_RE.test(seg)) return ":id";
+    if (SLUG_ID_RE.test(seg)) return ":slug";
     if (OPAQUE_TOKEN_RE.test(seg)) return ":id";
     return seg;
   });

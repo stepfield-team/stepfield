@@ -393,6 +393,7 @@ export function ProjectAnalyticsPanel({
   projectName,
   services,
   deployments = [],
+  pollIntervalSeconds = 30,
   onOpenAddService,
 }: {
   view: ProjectAnalyticsView;
@@ -404,6 +405,7 @@ export function ProjectAnalyticsPanel({
   projectName: string;
   services: Service[];
   deployments?: Deployment[];
+  pollIntervalSeconds?: number;
   onOpenAddService: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -434,6 +436,8 @@ export function ProjectAnalyticsPanel({
         granularity,
       }),
     enabled: Boolean(orgId && projectId),
+    refetchInterval: Math.max(30_000, pollIntervalSeconds * 1000),
+    refetchIntervalInBackground: false,
   });
 
   const refreshMutation = useMutation({
@@ -453,7 +457,7 @@ export function ProjectAnalyticsPanel({
         });
       } else if (res.sync.skipped) {
         toast.info(`${projectName} already up to date`, {
-          description: "Telemetry was refreshed less than 30 seconds ago.",
+          description: "Telemetry was refreshed less than 10 seconds ago.",
         });
       } else {
         const metricsWritten = res.sync.metricsWritten ?? 0;

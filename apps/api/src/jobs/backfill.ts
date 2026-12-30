@@ -1,8 +1,12 @@
-import { getConnector } from "@stepfield/connectors";
+import { getConnector, type SyncedService } from "@stepfield/connectors";
 import type { ProviderId } from "@stepfield/contracts";
 import { and, asc, eq } from "@stepfield/db/operators";
 import { providerConnections, services, projectServices, projects } from "@stepfield/db/schema";
-import { normalizeConnectorSamples, type ServiceLookupMeta } from "@stepfield/telemetry";
+import {
+  normalizeConnectorSamples,
+  normalizeLogBatch,
+  type ServiceLookupMeta,
+} from "@stepfield/telemetry";
 import type { ApiServices } from "../context";
 import { getFreshCredentials } from "../lib/credentials";
 import { getOrgPlanContext } from "../lib/billing";
@@ -18,13 +22,26 @@ const supportsRange = new Set([
   "google_analytics",
   "sentry",
   "better_stack",
+  "cloudflare_dns",
+  "upstash",
 ]);
+
+const COOLIFY_LOG_KINDS = new Set([
+  "api",
+  "fullstack",
+  "frontend",
+  "worker",
+  "database",
+  "cache",
+  "queue",
+]);
+
 export async function backfillProviderMetrics(
   api: ApiServices,
   maxDays: number,
   scope?: { organizationId?: string; projectId?: string | null },
 ): Promise<{ backfilledServices: number; pointsWritten: number }> {
-  if (!maxDays || !api.telemetry.vm.isConfigured()) {
+  if (!maxDays || (!api.telemetry.vm.isConfigured() && !api.telemetry.clickhouse.isConfigured())) {
     return { backfilledServices: 0, pointsWritten: 0 };
   }
   const connections = await api.db
@@ -41,11 +58,112 @@ export async function backfillProviderMetrics(
   let backfilledServices = 0;
   let pointsWritten = 0;
   for (const conn of connections) {
-    if (!supportsRange.has(conn.provider)) continue;
     const provider = conn.provider as ProviderId;
     const connector = getConnector(provider);
-    if (!connector.fetchAnalytics) continue;
     const orgId = conn.organizationId;
+
+    // Deep log backfill for Coolify services (up to 5,000 lines with `since`)
+    if (provider === "coolify" && api.telemetry.clickhouse.isConfigured()) {
+      const mapped = await api.db
+        .select({
+          id: services.id,
+          externalId: services.externalId,
+          name: services.name,
+          kind: services.kind,
+          metadata: services.metadata,
+          projectId: projectServices.projectId,
+        })
+        .from(services)
+        .innerJoin(projectServices, eq(services.id, projectServices.serviceId))
+        .innerJoin(projects, eq(projectServices.projectId, projects.id))
+        .where(
+          and(
+            eq(services.organizationId, orgId),
+            eq(projectServices.organizationId, orgId),
+            eq(services.providerConnectionId, conn.id),
+            eq(projects.organizationId, orgId),
+            eq(projects.status, "active"),
+            ...(scope?.projectId ? [eq(projectServices.projectId, scope.projectId)] : []),
+          ),
+        )
+        .orderBy(asc(projectServices.createdAt));
+
+      const uniqueSvcs = new Map<string, typeof mapped[number]>();
+      for (const s of mapped) {
+        if (!uniqueSvcs.has(s.id) && COOLIFY_LOG_KINDS.has(s.kind)) {
+          uniqueSvcs.set(s.id, s);
+        }
+      }
+      if (uniqueSvcs.size > 0) {
+        const { entitlements } = await getOrgPlanContext(api.db, orgId);
+        const days = Math.min(30, maxDays, entitlements.logRetentionDays);
+        const since = new Date(Date.now() - days * 86_400_000);
+        try {
+          const creds = await getFreshCredentials(api, conn);
+          const queue = [...uniqueSvcs.values()];
+          const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+            while (queue.length > 0) {
+              const svc = queue.shift();
+              if (!svc) break;
+              const flagKey = `telemetry:log-backfill:${svc.id}`;
+              const alreadyDone = await api.redis.get(flagKey).catch(() => null);
+              if (alreadyDone === "complete") continue;
+              try {
+                const rawMeta = (svc.metadata ?? {}) as Record<string, unknown>;
+                const logBatch = await connector.tailLogs(creds, {
+                  resourceId: svc.externalId,
+                  limit: 5000,
+                  since,
+                  serviceKind: svc.kind as SyncedService["kind"],
+                  runtimeOnly: true,
+                  metadata: { ...rawMeta, serviceName: svc.name },
+                });
+                if (logBatch.length > 0) {
+                  const normalized = normalizeLogBatch({
+                    logs: logBatch,
+                    orgId,
+                    projectId: svc.projectId,
+                    serviceId: svc.id,
+                    serviceName: svc.name,
+                    serviceKind: svc.kind,
+                    provider: "coolify",
+                    retentionDays: entitlements.logRetentionDays,
+                  });
+                  const [logsWritten, routesWritten, metricsWritten] = await Promise.all([
+                    normalized.logEvents.length > 0
+                      ? api.telemetry.clickhouse.insertLogs(normalized.logEvents).catch(() => 0)
+                      : Promise.resolve(0),
+                    normalized.routeEvents.length > 0
+                      ? api.telemetry.clickhouse
+                          .insertRouteEvents(normalized.routeEvents)
+                          .catch(() => 0)
+                      : Promise.resolve(0),
+                    api.telemetry.vm.isConfigured() && normalized.httpMetrics.length > 0
+                      ? api.telemetry.vm.writeMetrics(normalized.httpMetrics).catch(() => 0)
+                      : Promise.resolve(0),
+                  ]);
+                  if (logsWritten > 0 || routesWritten > 0 || metricsWritten > 0) {
+                    backfilledServices++;
+                    pointsWritten += metricsWritten;
+                  }
+                }
+                await api.redis.set(flagKey, "complete", "EX", 7 * 86_400).catch(() => undefined);
+              } catch {
+                // Non-fatal per service
+              }
+            }
+          });
+          await Promise.all(workers);
+        } catch {
+          console.warn("Historical Coolify logs unavailable");
+        }
+      }
+      continue;
+    }
+
+    if (!api.telemetry.vm.isConfigured()) continue;
+    if (!supportsRange.has(conn.provider)) continue;
+    if (!connector.fetchAnalytics) continue;
     const mapped = await api.db
       .select({
         id: services.id,

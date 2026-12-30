@@ -4,6 +4,7 @@ import { alertRule } from "@stepfield/contracts";
 import { redactSecrets } from "@stepfield/crypto";
 import { evaluateRule, metricExpression } from "./lib/monitoring";
 import { validDestination } from "./jobs/alerts";
+import { maskNotificationDestination } from "./routes/monitoring";
 
 test("metric builder enforces tenant and service even for custom metric names", () => {
   const expr = metricExpression("abc", "service", { metric: "app_latency", route: '/api/"test' });
@@ -81,4 +82,25 @@ test("reject unexpected webhook hosts, credentials, insecure schemes and ports",
   assert.equal(validDestination("webhook", "https://example.org/events"), true);
   assert.equal(redactSecrets("sf_ingest_" + "a".repeat(42) + "-"), "[REDACTED]");
   assert(!redactSecrets("sf_ingest_" + "a".repeat(43)).includes("sf_ingest_"));
+});
+
+test("masks notification destinations cleanly without leaking secrets", () => {
+  assert.equal(maskNotificationDestination("email", "abhas@stepfield.dev"), "ab***@stepfield.dev");
+  assert.equal(maskNotificationDestination("email", "a@b.io"), "a***@b.io");
+  assert.equal(
+    maskNotificationDestination("slack", "https://hooks.slack.com/services/T1/B2/SECRET9f2a"),
+    "hooks.slack.com/…/9f2a",
+  );
+  assert.equal(
+    maskNotificationDestination("discord", "https://discord.com/api/webhooks/123/xyzABCD"),
+    "discord.com/…/ABCD",
+  );
+  assert.equal(
+    maskNotificationDestination("pagerduty", "1234567890123456789012345678wxyz"),
+    "PagerDuty ••••wxyz",
+  );
+  assert.equal(
+    maskNotificationDestination("webhook", "https://alerts.acme.io/hooks/stepfield-1234"),
+    "alerts.acme.io/…/1234",
+  );
 });

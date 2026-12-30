@@ -2308,6 +2308,7 @@ export function createCoolifyConnector(
                 coolifyType: "service_app",
                 serviceStack: stack.name,
                 serviceStackUuid: stack.uuid,
+                serviceName: sub.name,
                 image: sub.image ?? null,
                 rawStatus: sub.status ?? null,
                 healthCode: h.healthCode,
@@ -2330,6 +2331,7 @@ export function createCoolifyConnector(
                 coolifyType: "service_db",
                 serviceStack: stack.name,
                 serviceStackUuid: stack.uuid,
+                serviceName: db.name,
                 image: db.image ?? null,
                 rawStatus: db.status ?? null,
                 healthCode: h.healthCode,
@@ -2468,7 +2470,7 @@ export function createCoolifyConnector(
       options,
     ): Promise<ConnectorLogEntry[]> {
       const base = normalizeCoolifyBaseUrl(creds.regionUrl);
-      const limit = Math.min(options?.limit ?? 60, 200);
+      const limit = Math.min(options?.limit ?? 200, 5000);
       const appUuid = options?.resourceId;
       if (!appUuid) return [];
 
@@ -2476,25 +2478,59 @@ export function createCoolifyConnector(
         typeof options?.metadata?.coolifyType === "string"
           ? options.metadata.coolifyType
           : undefined;
+      const serviceStackUuid =
+        typeof options?.metadata?.serviceStackUuid === "string"
+          ? options.metadata.serviceStackUuid
+          : undefined;
+      const subServiceName =
+        typeof options?.metadata?.serviceName === "string"
+          ? options.metadata.serviceName
+          : undefined;
       const preferDb =
         options?.serviceKind === "database" ||
         options?.serviceKind === "cache" ||
         coolifyType === "database";
+      const validSince =
+        options?.since && !Number.isNaN(options.since.getTime())
+          ? options.since.toISOString()
+          : undefined;
+
+      const withSince = (url: string, includeSince: boolean): string =>
+        includeSince && validSince ? `${url}&since=${encodeURIComponent(validSince)}` : url;
 
       const encoded = encodeURIComponent(appUuid);
       const appUrl = `${base.apiBase}/applications/${encoded}/logs?lines=${limit}&show_timestamps=true`;
       const dbUrl = `${base.apiBase}/databases/${encoded}/logs?lines=${limit}&show_timestamps=true`;
-      const candidates = preferDb
-        ? [dbUrl, appUrl]
-        : coolifyType === "application"
-          ? [appUrl]
-          : [appUrl, dbUrl];
+      const composeUrl = serviceStackUuid
+        ? `${base.apiBase}/services/${encodeURIComponent(serviceStackUuid)}/logs?lines=${limit}&show_timestamps=true${subServiceName ? `&sub_service_name=${encodeURIComponent(subServiceName)}` : ""}`
+        : null;
+
+      const candidates: string[] = [];
+      if (composeUrl && (coolifyType === "service_app" || coolifyType === "service_db")) {
+        candidates.push(composeUrl);
+      }
+      if (preferDb) {
+        candidates.push(dbUrl, appUrl);
+      } else if (coolifyType === "application") {
+        candidates.push(appUrl);
+      } else {
+        candidates.push(appUrl, dbUrl);
+      }
+      if (composeUrl && !candidates.includes(composeUrl)) {
+        candidates.push(composeUrl);
+      }
 
       let rawLogs = "";
+      const headers = coolifyHeaders(creds);
       for (const candidate of candidates) {
-        const res = await providerFetch(fetchImpl, candidate, {
-          headers: coolifyHeaders(creds),
+        let res = await providerFetch(fetchImpl, withSince(candidate, true), {
+          headers,
         });
+        if (validSince && (res.status === 400 || res.status === 422)) {
+          res = await providerFetch(fetchImpl, withSince(candidate, false), {
+            headers,
+          });
+        }
         const parsed = await readCoolifyJson<{ logs?: string }>(res, base.host);
         if (!parsed.ok) {
           if (parsed.gateError) throw new Error(parsed.gateError);

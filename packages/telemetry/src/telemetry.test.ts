@@ -26,6 +26,15 @@ describe("@stepfield/telemetry log parser & plan-based TTL", () => {
       normalizeRoutePattern("/api/v1/projects/[REDACTED]/board"),
       "/api/v1/projects/:slug/board",
     );
+    assert.equal(
+      normalizeRoutePattern("/api/watch/one-piece-100"),
+      "/api/watch/:slug",
+    );
+    assert.equal(
+      normalizeRoutePattern("/api/watch/solo-leveling-season-2-19413"),
+      "/api/watch/:slug",
+    );
+    assert.equal(normalizeRoutePattern("/v1/projects"), "/v1/projects");
     assert.equal(normalizeRoutePattern("/_next/static/chunk.js"), null);
   });
 

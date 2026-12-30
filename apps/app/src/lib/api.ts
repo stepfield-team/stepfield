@@ -28,6 +28,7 @@ import type {
   Project,
   ProjectBoardResponse,
   ProjectDetectedAppsResponse,
+  ProjectSettingsSummary,
   SaveBoardLayoutInput,
   Service,
   ServiceMetricsDetail,
@@ -142,6 +143,12 @@ export const api = {
       `/api/v1/projects/${encodeURIComponent(project)}/monitoring`,
       {},
       org,
+    ),
+  getProjectSettingsSummary: (projectId: string, orgId?: string) =>
+    apiRequest<ProjectSettingsSummary>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/settings-summary`,
+      {},
+      orgId,
     ),
   createMonitor: (org: string, project: string, input: MonitorInput) =>
     apiRequest<{ id: string; token?: string }>(

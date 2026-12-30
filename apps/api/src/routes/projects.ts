@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import { isWithinLimit } from "@stepfield/contracts/billing";
-import { CreateProjectSchema, UpdateProjectSchema } from "@stepfield/contracts";
+import {
+  CreateProjectSchema,
+  UpdateProjectSchema,
+  type AlertRule,
+  type PollIntervalSeconds,
+  type ProjectSettings,
+  type ProjectSettingsLastSyncStats,
+  type ProjectSettingsSummary,
+} from "@stepfield/contracts";
 import {
   deployments,
   incidents,
+  monitors,
   projectServices,
   projects,
   providerConnections,
@@ -48,6 +57,51 @@ export function normalizeProjectRepositories(
   return out;
 }
 
+const VALID_POLL_INTERVALS = new Set<number>([30, 60, 120, 300, 600]);
+const LOG_CAPABLE_PROVIDERS = new Set([
+  "coolify",
+  "vercel",
+  "render",
+  "railway",
+  "fly",
+  "supabase",
+]);
+const METRIC_CAPABLE_PROVIDERS = new Set([
+  "vercel",
+  "railway",
+  "render",
+  "fly",
+  "neon",
+  "supabase",
+  "upstash",
+  "cloudflare_dns",
+  "posthog",
+  "google_analytics",
+  "sentry",
+  "better_stack",
+]);
+
+function normalizeProjectSettings(raw: unknown): ProjectSettings {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const rawPoll = typeof obj.pollIntervalSeconds === "number" ? obj.pollIntervalSeconds : 30;
+  const pollIntervalSeconds = (
+    VALID_POLL_INTERVALS.has(rawPoll) ? rawPoll : 30
+  ) as PollIntervalSeconds;
+  const rawDays = typeof obj.backfillDays === "number" ? Math.round(obj.backfillDays) : 14;
+  const backfillDays = Math.max(1, Math.min(30, rawDays));
+  const defaultNotificationEmail =
+    typeof obj.defaultNotificationEmail === "string" && obj.defaultNotificationEmail.trim()
+      ? obj.defaultNotificationEmail.trim()
+      : null;
+  return {
+    pollIntervalSeconds,
+    backfillDays,
+    notifyOnDeployFailure: obj.notifyOnDeployFailure !== false,
+    notifyOnSpikes: obj.notifyOnSpikes !== false,
+    defaultNotificationEmail,
+  };
+}
+
 function serializeProject(
   row: typeof projects.$inferSelect,
   stats?: {
@@ -73,6 +127,7 @@ function serializeProject(
     repoFullName: repositories[0]?.repoFullName ?? row.repoFullName,
     defaultBranch: repositories[0]?.defaultBranch ?? row.defaultBranch,
     repositories,
+    settings: normalizeProjectSettings(row.settings),
     status: (row.status === "archived" ? "archived" : "active") as "active" | "archived",
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -533,6 +588,30 @@ export function createProjectsRouter(api: ApiServices) {
 
     if (parsed.data.status !== undefined) patch.status = parsed.data.status;
 
+    let clearedCooldown = false;
+    if (parsed.data.settings !== undefined) {
+      const [existingProj] = await api.db
+        .select({ settings: projects.settings })
+        .from(projects)
+        .where(and(eq(projects.id, id), eq(projects.organizationId, actor.organizationId)))
+        .limit(1);
+      if (!existingProj) {
+        return c.json(
+          { error: { code: "not_found", message: "Project not found.", requestId } },
+          404,
+        );
+      }
+      const prevSettings = normalizeProjectSettings(existingProj.settings);
+      const mergedSettings = normalizeProjectSettings({
+        ...prevSettings,
+        ...parsed.data.settings,
+      });
+      patch.settings = mergedSettings;
+      if (mergedSettings.pollIntervalSeconds < prevSettings.pollIntervalSeconds) {
+        clearedCooldown = true;
+      }
+    }
+
     const [updated] = await api.db
       .update(projects)
       .set(patch)
@@ -544,6 +623,10 @@ export function createProjectsRouter(api: ApiServices) {
         { error: { code: "not_found", message: "Project not found.", requestId } },
         404,
       );
+    }
+
+    if (clearedCooldown) {
+      await api.redis.del(`telemetry:sync:auto:${actor.organizationId}`).catch(() => undefined);
     }
 
     // Ensure newly attached repositories appear as source nodes on the Infra Board
@@ -620,6 +703,163 @@ export function createProjectsRouter(api: ApiServices) {
     });
 
     return c.json(serializeProject(updated));
+  });
+
+  router.get("/:id/settings-summary", requireOrgAuth(api, { project: ["read"] }), async (c) => {
+    const actor = c.get("actor");
+    const requestId = c.get("requestId");
+    const id = c.req.param("id");
+    const orgId = actor.organizationId;
+
+    const [project] = await api.db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, id), eq(projects.organizationId, orgId)))
+      .limit(1);
+
+    if (!project) {
+      return c.json(
+        { error: { code: "not_found", message: "Project not found.", requestId } },
+        404,
+      );
+    }
+
+    const [planCtx, mappedSvcs, monitorRows, engineHealth, projSyncRaw, orgSyncRaw] =
+      await Promise.all([
+        getOrgPlanContext(api.db, orgId),
+        api.db
+          .select({
+            id: services.id,
+            name: services.name,
+            provider: services.provider,
+            kind: services.kind,
+            url: services.url,
+            status: services.status,
+            lastSeenAt: services.lastSeenAt,
+          })
+          .from(projectServices)
+          .innerJoin(services, eq(projectServices.serviceId, services.id))
+          .where(
+            and(
+              eq(projectServices.organizationId, orgId),
+              eq(projectServices.projectId, id),
+              eq(services.organizationId, orgId),
+            ),
+          ),
+        api.db
+          .select({
+            id: monitors.id,
+            kind: monitors.kind,
+            config: monitors.config,
+            serviceId: projectServices.serviceId,
+          })
+          .from(monitors)
+          .innerJoin(projectServices, eq(monitors.linkId, projectServices.id))
+          .where(
+            and(
+              eq(monitors.organizationId, orgId),
+              eq(projectServices.organizationId, orgId),
+              eq(projectServices.projectId, id),
+            ),
+          ),
+        api.telemetry.checkHealth().catch(() => ({ metricsOnline: false, logsOnline: false })),
+        api.redis.get(`telemetry:last-synced:${orgId}:${id}`).catch(() => null),
+        api.redis.get(`telemetry:last-synced:${orgId}`).catch(() => null),
+      ]);
+
+    const settings = normalizeProjectSettings(project.settings);
+
+    let lastSyncedAt: string | null = null;
+    let lastSyncStats: ProjectSettingsLastSyncStats | null = null;
+    const rawSync = projSyncRaw ?? orgSyncRaw;
+    if (rawSync) {
+      try {
+        const parsed = JSON.parse(rawSync) as {
+          at?: string;
+          mode?: string;
+          metricsWritten?: number;
+          logsWritten?: number;
+          routeEventsWritten?: number;
+          probesRecorded?: number;
+        };
+        if (typeof parsed.at === "string") lastSyncedAt = parsed.at;
+        lastSyncStats = {
+          mode: parsed.mode === "manual" ? "manual" : "auto",
+          metricsWritten: Number(parsed.metricsWritten ?? 0),
+          logsWritten: Number(parsed.logsWritten ?? 0),
+          routeEventsWritten: Number(parsed.routeEventsWritten ?? 0),
+          probesRecorded: Number(parsed.probesRecorded ?? 0),
+        };
+      } catch {
+        lastSyncedAt = null;
+        lastSyncStats = null;
+      }
+    }
+
+    const keysBySvc = new Set<string>();
+    const channelCounts = new Map<AlertRule["channel"], number>();
+    let activeRuleCount = 0;
+    for (const m of monitorRows) {
+      if (m.kind === "key") {
+        keysBySvc.add(m.serviceId);
+      } else if (m.kind === "rule") {
+        activeRuleCount++;
+        const ch = (m.config as { channel?: AlertRule["channel"] }).channel ?? "webhook";
+        channelCounts.set(ch, (channelCounts.get(ch) ?? 0) + 1);
+      }
+    }
+
+    const serviceCoverage = mappedSvcs
+      .filter((s) => s.kind !== "repo")
+      .map((s) => ({
+        serviceId: s.id,
+        serviceName: s.name,
+        provider: s.provider,
+        kind: s.kind,
+        status: s.status,
+        collectsLogs: LOG_CAPABLE_PROVIDERS.has(s.provider),
+        collectsProviderMetrics: METRIC_CAPABLE_PROVIDERS.has(s.provider),
+        collectsSyntheticProbes: Boolean(s.url && /^https?:\/\//i.test(s.url)),
+        hasIngestKey: keysBySvc.has(s.id),
+        lastSeenAt: s.lastSeenAt.toISOString(),
+      }));
+
+    const payload: ProjectSettingsSummary = {
+      polling: {
+        configuredIntervalSeconds: settings.pollIntervalSeconds,
+        effectiveIntervalSeconds: settings.pollIntervalSeconds,
+        scheduler: api.inngestEnabled
+          ? "inngest"
+          : api.backgroundPollingExternal
+            ? "worker"
+            : "built_in_loop",
+        lastSyncedAt,
+        lastSyncStats,
+        backfillDays: Math.min(settings.backfillDays, planCtx.entitlements.metricRetentionDays),
+      },
+      stores: {
+        metricsOnline: engineHealth.metricsOnline,
+        logsOnline: engineHealth.logsOnline,
+        planTier: planCtx.plan,
+        planName: planCtx.entitlements.name,
+        metricRetentionDays: planCtx.entitlements.metricRetentionDays,
+        logRetentionDays: planCtx.entitlements.logRetentionDays,
+      },
+      notifications: {
+        emailDeliveryConfigured: Boolean(api.emailSender),
+        defaultNotificationEmail: settings.defaultNotificationEmail ?? null,
+        notifyOnDeployFailure: settings.notifyOnDeployFailure,
+        notifyOnSpikes: settings.notifyOnSpikes,
+        activeRuleCount,
+        channelSummary: Array.from(channelCounts.entries()).map(([channel, count]) => ({
+          channel,
+          count,
+        })),
+      },
+      serviceCoverage,
+    };
+
+    return c.json(payload);
   });
 
   router.delete("/:id", requireOrgAuth(api, { project: ["delete"] }), async (c) => {

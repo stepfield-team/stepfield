@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import { explorerQuery, monitorInput, type ExplorerResult } from "@stepfield/contracts";
-import { buildVaultAad, encryptSecret } from "@stepfield/crypto";
+import { buildVaultAad, decryptSecret, encryptSecret } from "@stepfield/crypto";
 import { and, desc, eq, gte, sql } from "@stepfield/db/operators";
 import { deployments, monitors, projects, projectServices, services } from "@stepfield/db/schema";
 import type { ApiEnvVariables, ApiServices } from "../context";
@@ -10,6 +10,31 @@ import { requireOrgAuth } from "../middleware/auth";
 import { getOrgPlanContext } from "../lib/billing";
 import { ingestDigest, metricExpression } from "../lib/monitoring";
 import { validDestination } from "../jobs/alerts";
+
+export function maskNotificationDestination(channel: string, raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Configured";
+  if (channel === "email") {
+    const at = trimmed.indexOf("@");
+    if (at <= 0) return "•••";
+    const local = trimmed.slice(0, at);
+    const domain = trimmed.slice(at + 1);
+    const prefix = local.slice(0, Math.min(2, local.length));
+    return `${prefix}***@${domain}`;
+  }
+  if (channel === "pagerduty") {
+    return `PagerDuty ••••${trimmed.slice(-4)}`;
+  }
+  try {
+    const u = new URL(trimmed);
+    const last4 = trimmed.slice(-4);
+    if (channel === "slack") return `hooks.slack.com/…/${last4}`;
+    if (channel === "discord") return `discord.com/…/${last4}`;
+    return `${u.hostname}/…/${last4}`;
+  } catch {
+    return `••••${trimmed.slice(-4)}`;
+  }
+}
 
 export function createMonitoringRouter(api: ApiServices) {
   const router = new Hono<{ Variables: ApiEnvVariables }>();
@@ -44,6 +69,7 @@ export function createMonitoringRouter(api: ApiServices) {
         lastSeen: monitors.lastSeen,
         serviceId: projectServices.serviceId,
         config: monitors.config,
+        destination: monitors.destination,
       })
       .from(monitors)
       .innerJoin(projectServices, eq(monitors.linkId, projectServices.id))
@@ -57,10 +83,34 @@ export function createMonitoringRouter(api: ApiServices) {
       .orderBy(desc(monitors.createdAt));
     return c.json({
       canManage: actor.actorType === "user" && ["owner", "admin"].includes(actor.role),
-      items: items.map(({ config, ...row }) => ({
-        ...row,
-        ...(row.kind === "rule" ? { rule: config } : row.kind === "view" ? { query: config } : {}),
-      })),
+      items: items.map(({ config, destination, ...row }) => {
+        let destinationPreview: string | null = null;
+        if (row.kind === "rule" && destination && api.kekRing) {
+          try {
+            const raw = decryptSecret(
+              destination,
+              buildVaultAad({
+                organizationId: actor.organizationId,
+                provider: "alert",
+                externalAccountId: row.id,
+              }),
+              api.kekRing,
+            );
+            const ch = typeof config.channel === "string" ? config.channel : "webhook";
+            destinationPreview = maskNotificationDestination(ch, raw);
+          } catch {
+            destinationPreview = "Encrypted";
+          }
+        }
+        return {
+          ...row,
+          ...(row.kind === "rule"
+            ? { rule: config, destinationPreview }
+            : row.kind === "view"
+              ? { query: config }
+              : {}),
+        };
+      }),
     });
   });
 

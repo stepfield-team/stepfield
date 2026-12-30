@@ -54,8 +54,58 @@ export interface MonitorItem {
   kind: MonitorInput["kind"];
   query?: ExplorerQuery;
   rule?: AlertRule;
+  destinationPreview?: string | null;
   state: string;
   lastSeen: string | null;
+}
+
+export interface ProjectSettingsLastSyncStats {
+  mode: "manual" | "auto";
+  metricsWritten: number;
+  logsWritten: number;
+  routeEventsWritten: number;
+  probesRecorded: number;
+}
+
+export interface ProjectServiceTelemetryCoverage {
+  serviceId: string;
+  serviceName: string;
+  provider: string;
+  kind: string;
+  status: string;
+  collectsLogs: boolean;
+  collectsProviderMetrics: boolean;
+  collectsSyntheticProbes: boolean;
+  hasIngestKey: boolean;
+  lastSeenAt: string;
+}
+
+export interface ProjectSettingsSummary {
+  polling: {
+    configuredIntervalSeconds: number;
+    effectiveIntervalSeconds: number;
+    scheduler: "inngest" | "worker" | "built_in_loop";
+    lastSyncedAt: string | null;
+    lastSyncStats: ProjectSettingsLastSyncStats | null;
+    backfillDays: number;
+  };
+  stores: {
+    metricsOnline: boolean;
+    logsOnline: boolean;
+    planTier: string;
+    planName: string;
+    metricRetentionDays: number;
+    logRetentionDays: number;
+  };
+  notifications: {
+    emailDeliveryConfigured: boolean;
+    defaultNotificationEmail: string | null;
+    notifyOnDeployFailure: boolean;
+    notifyOnSpikes: boolean;
+    activeRuleCount: number;
+    channelSummary: Array<{ channel: AlertRule["channel"]; count: number }>;
+  };
+  serviceCoverage: ProjectServiceTelemetryCoverage[];
 }
 export interface TraceSpan {
   traceId: string;

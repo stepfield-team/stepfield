@@ -4,6 +4,7 @@ import type { ProviderId } from "@stepfield/contracts";
 import {
   deployments,
   incidents,
+  projects,
   projectServices,
   providerConnections,
   services,
@@ -28,7 +29,7 @@ import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials } from "../lib/credentials";
 import { runOrganizationSyntheticProbes } from "./synthetic-probes";
 
-const MANUAL_COOLDOWN_SEC = 30;
+const MANUAL_COOLDOWN_SEC = 10;
 const LOG_COLLECT_PROVIDERS = new Set<ProviderId>([
   "coolify",
   "vercel",
@@ -37,6 +38,19 @@ const LOG_COLLECT_PROVIDERS = new Set<ProviderId>([
   "fly",
   "supabase",
 ]);
+
+function readPollIntervalSeconds(rawSettings: unknown): number {
+  if (!rawSettings || typeof rawSettings !== "object") return 30;
+  const val = (rawSettings as Record<string, unknown>).pollIntervalSeconds;
+  if (val === 30 || val === 60 || val === 120 || val === 300 || val === 600) {
+    return val;
+  }
+  return 30;
+}
+
+function escapeHtml(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
 
 /**
  * Reconciles detected telemetry spikes against `incidents` (`source = "telemetry_spike"`),
@@ -86,6 +100,7 @@ async function reconcileTelemetrySpikeIncidents(
   const now = new Date();
   let opened = 0;
   let resolved = 0;
+  const newlyOpened: DetectedSpike[] = [];
 
   for (const spike of spikes) {
     const matchedDep =
@@ -139,6 +154,7 @@ async function reconcileTelemetrySpikeIncidents(
         updatedAt: now,
       });
       opened++;
+      newlyOpened.push(spike);
     }
   }
 
@@ -156,6 +172,49 @@ async function reconcileTelemetrySpikeIncidents(
     api.events.publish(
       makeStreamEvent(organizationId, "incident.updated", { opened, resolved }),
     );
+  }
+
+  // Send concise email alerts for newly opened spikes when project settings opt in
+  if (newlyOpened.length > 0 && api.emailSender) {
+    try {
+      const orgProjects = await api.db
+        .select({ id: projects.id, name: projects.name, settings: projects.settings })
+        .from(projects)
+        .where(eq(projects.organizationId, organizationId));
+      const projectMeta = new Map(orgProjects.map((p) => [p.id, p]));
+      for (const spike of newlyOpened) {
+        if (!spike.projectId) continue;
+        const proj = projectMeta.get(spike.projectId);
+        if (!proj) continue;
+        const settings = (proj.settings ?? {}) as Record<string, unknown>;
+        if (settings.notifyOnSpikes === false) continue;
+        const to =
+          typeof settings.defaultNotificationEmail === "string"
+            ? settings.defaultNotificationEmail.trim()
+            : "";
+        if (!to || !to.includes("@")) continue;
+        const guardKey = `alerts:spike-email:${proj.id}:${spike.key}`;
+        const canSend = await api.redis
+          .set(guardKey, "1", "EX", 900, "NX")
+          .then((r) => r === "OK")
+          .catch(() => false);
+        if (!canSend) continue;
+        const subject = `Stepfield spike alert · ${proj.name} · ${spike.title}`;
+        const text = `Stepfield detected a ${spike.severity} spike in ${proj.name}: ${spike.title}. ${spike.summary}`;
+        await api.emailSender
+          .sendRendered({
+            to,
+            email: {
+              subject,
+              text,
+              html: `<p>${escapeHtml(text)}</p>`,
+            },
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Non-fatal
+    }
   }
 
   return { opened, resolved };
@@ -319,13 +378,25 @@ export async function syncOrganizationAnalytics(
 }> {
   const planCtx = await getOrgPlanContext(api.db, organizationId);
   const entitlements = planCtx.entitlements;
-  const planPollSec = Math.max(60, entitlements.telemetryPollIntervalMinutes * 60);
+
+  const activeProjects = await api.db
+    .select({ id: projects.id, settings: projects.settings })
+    .from(projects)
+    .where(and(eq(projects.organizationId, organizationId), eq(projects.status, "active")));
+  const targetProjects = options?.projectId
+    ? activeProjects.filter((p) => p.id === options.projectId)
+    : activeProjects;
+  const intervals = targetProjects.map((p) => readPollIntervalSeconds(p.settings));
+  const effectivePollSec = Math.max(
+    30,
+    Math.min(600, intervals.length > 0 ? Math.min(...intervals) : 30),
+  );
 
   const scopeSuffix = options?.projectId ? `:${options.projectId}` : "";
   const cooldownKey = options?.force
     ? `telemetry:sync:manual:${organizationId}${scopeSuffix}`
     : `telemetry:sync:auto:${organizationId}`;
-  const ttl = options?.force ? MANUAL_COOLDOWN_SEC : planPollSec;
+  const ttl = options?.force ? MANUAL_COOLDOWN_SEC : Math.max(25, effectivePollSec - 5);
 
   const acquired = await api.redis
     .set(cooldownKey, "1", "EX", ttl, "NX")
@@ -424,7 +495,15 @@ export async function syncOrganizationAnalytics(
       }
       const resourceIds = providerSvcs.map((s) => s.externalId);
 
-      const logEligibleKinds = new Set(["api", "fullstack", "frontend", "worker", "database", "cache"]);
+      const logEligibleKinds = new Set([
+        "api",
+        "fullstack",
+        "frontend",
+        "worker",
+        "database",
+        "cache",
+        "queue",
+      ]);
       const shouldCollectLogs =
         LOG_COLLECT_PROVIDERS.has(provider) &&
         providerSvcs.some(
@@ -496,7 +575,7 @@ export async function syncOrganizationAnalytics(
                 Boolean(s.projectId || primaryProjectByService.has(s.id)) &&
                 logEligibleKinds.has(s.kind),
             )
-            .slice(0, 8);
+            .slice(0, 20);
 
           const logQueue = [...targetSvcs];
           const logWorkers = Array.from(
@@ -509,17 +588,27 @@ export async function syncOrganizationAnalytics(
                   const cursorKey = `telemetry:log-cursor:${svc.id}`;
                   const seenKey = `telemetry:log-seen:${svc.id}`;
                   const pendingKey = `telemetry:log-pending:${svc.id}`;
+                  const backfillKey = `telemetry:log-backfill:${svc.id}`;
+                  const deepCooldownKey = `telemetry:log-deep-cooldown:${svc.id}`;
 
-                  const [lastCursorIso, seenMembers, pendingRaw] = await Promise.all([
-                    api.redis.get(cursorKey).catch(() => null),
-                    api.redis.smembers(seenKey).catch(() => [] as string[]),
-                    api.redis.get(pendingKey).catch(() => null),
-                  ]);
+                  const [lastCursorIso, seenMembers, pendingRaw, backfillDone, deepCooldown] =
+                    await Promise.all([
+                      api.redis.get(cursorKey).catch(() => null),
+                      api.redis.smembers(seenKey).catch(() => [] as string[]),
+                      api.redis.get(pendingKey).catch(() => null),
+                      api.redis.get(backfillKey).catch(() => null),
+                      api.redis.get(deepCooldownKey).catch(() => null),
+                    ]);
+
+                  const shouldDeepBackfill =
+                    !backfillDone ||
+                    Boolean(options?.force && days >= 7 && !deepCooldown);
 
                   const lastCursorMs = lastCursorIso ? Date.parse(lastCursorIso) : 0;
-                  const overlapSince =
-                    Number.isFinite(lastCursorMs) && lastCursorMs > 0
-                      ? new Date(lastCursorMs - 1000)
+                  const overlapSince = shouldDeepBackfill
+                    ? new Date(Date.now() - days * 86_400_000)
+                    : Number.isFinite(lastCursorMs) && lastCursorMs > 0
+                      ? new Date(lastCursorMs - 2000)
                       : undefined;
                   const seenKeys = new Set(Array.isArray(seenMembers) ? seenMembers : []);
                   let pendingRequests: Record<string, PendingHttpRequest> = {};
@@ -534,20 +623,31 @@ export async function syncOrganizationAnalytics(
                     }
                   }
 
+                  const rawMeta = (svc.metadata ?? {}) as Record<string, unknown>;
+                  const logLimit = shouldDeepBackfill
+                    ? Math.min(5000, Math.max(2500, entitlements.maxLogLinesPerPoll * 5))
+                    : Math.min(1000, entitlements.maxLogLinesPerPoll);
+
                   const logBatch = await connector.tailLogs(creds, {
                     resourceId: svc.externalId,
-                    limit: Math.min(1000, entitlements.maxLogLinesPerPoll),
+                    limit: logLimit,
                     since: overlapSince,
                     serviceKind: svc.kind as SyncedService["kind"],
                     runtimeOnly: true,
-                    metadata: (svc.metadata ?? {}) as Record<string, unknown>,
+                    metadata: { ...rawMeta, serviceName: svc.name },
                   });
+                  if (shouldDeepBackfill) {
+                    await Promise.all([
+                      api.redis.set(backfillKey, "complete", "EX", 7 * 86_400).catch(() => undefined),
+                      api.redis.set(deepCooldownKey, "1", "EX", 6 * 3600).catch(() => undefined),
+                    ]);
+                  }
                   if (logBatch.length === 0) continue;
 
-                  // Keep a 1s overlap window so burst lines at cursor boundary and split
-                  // 2-line request/response pairs are never dropped; exact dedup runs inside normalizeLogBatch.
+                  // On deep backfills pass all returned lines so historical data is ingested;
+                  // rely on seenKeys + ClickHouse ReplacingMergeTree dedup.
                   const candidateLogs =
-                    overlapSince !== undefined
+                    !shouldDeepBackfill && overlapSince !== undefined
                       ? logBatch.filter((l) => {
                           const t = Date.parse(l.timestamp);
                           return Number.isNaN(t) || t >= overlapSince.getTime();
@@ -677,6 +777,33 @@ export async function syncOrganizationAnalytics(
     // Non-fatal
   }
 
+  const lastSyncPayload = JSON.stringify({
+    at: new Date().toISOString(),
+    mode: options?.force ? "manual" : "auto",
+    metricsWritten,
+    logsWritten,
+    routeEventsWritten,
+    probesRecorded,
+  });
+  await api.redis
+    .set(`telemetry:last-synced:${organizationId}`, lastSyncPayload, "EX", 7 * 86_400)
+    .catch(() => undefined);
+  const touchedProjectIds = options?.projectId
+    ? [options.projectId]
+    : Array.from(new Set(targetProjects.map((p) => p.id)));
+  await Promise.all(
+    touchedProjectIds.map((projId) =>
+      api.redis
+        .set(
+          `telemetry:last-synced:${organizationId}:${projId}`,
+          lastSyncPayload,
+          "EX",
+          7 * 86_400,
+        )
+        .catch(() => undefined),
+    ),
+  );
+
   api.events.publish(
     makeStreamEvent(organizationId, "analytics.synced", {
       metricsWritten,
@@ -714,7 +841,7 @@ export async function pollDueOrganizationsTelemetry(api: ApiServices): Promise<{
   syncedOrgs: number;
 }> {
   const lockAcquired = await api.redis
-    .set("telemetry:global-poll-lock", "1", "EX", 95, "NX")
+    .set("telemetry:global-poll-lock", "1", "EX", 25, "NX")
     .then((res) => res === "OK")
     .catch(() => false);
   if (!lockAcquired) return { checkedOrgs: 0, syncedOrgs: 0 };

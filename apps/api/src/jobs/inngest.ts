@@ -69,12 +69,17 @@ export function createStepfieldInngest(
     {
       id: "poll-all-orgs-telemetry",
       retries: 1,
-      triggers: [{ cron: "*/2 * * * *" }],
+      triggers: [{ cron: "* * * * *" }],
     },
     async ({ step }) => {
-      return await step.run("poll-due-orgs", () =>
+      const first = await step.run("poll-due-orgs-0", () =>
         pollDueOrganizationsTelemetry(api),
       );
+      await step.sleep("wait-30s", "30s");
+      const second = await step.run("poll-due-orgs-30", () =>
+        pollDueOrganizationsTelemetry(api),
+      );
+      return { first, second };
     },
   );
 
