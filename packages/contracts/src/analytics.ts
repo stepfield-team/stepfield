@@ -506,6 +506,15 @@ export const DailyLatencyBarSchema = z.object({
 });
 export type DailyLatencyBar = z.infer<typeof DailyLatencyBarSchema>;
 
+export const AnalyticsDataCoverageSchema = z.object({
+  earliestDataAt: z.string().nullable(),
+  dataSpanHours: z.number(),
+  recommendedRange: AnalyticsRangeSchema,
+  recommendedGranularity: AnalyticsGranularitySchema,
+  isAutoSelected: z.boolean().optional(),
+});
+export type AnalyticsDataCoverage = z.infer<typeof AnalyticsDataCoverageSchema>;
+
 export const AnalyticsSummarySchema = z.object({
   scope: z.enum(["organization", "project"]),
   organizationId: z.string(),
@@ -514,6 +523,7 @@ export const AnalyticsSummarySchema = z.object({
   granularity: AnalyticsGranularitySchema.optional(),
   windowStart: z.string().optional(),
   windowEnd: z.string().optional(),
+  dataCoverage: AnalyticsDataCoverageSchema.optional(),
   generatedAt: z.string(),
   stackProfile: ProjectStackProfileSchema,
   dora: DoraMetricsSchema,

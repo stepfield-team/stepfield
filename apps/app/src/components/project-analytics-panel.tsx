@@ -69,6 +69,11 @@ import {
   type DateRangeSelection,
 } from "~/components/date-range-picker";
 import { formatRelative } from "~/components/ui";
+import {
+  loadSavedAnalyticsWindow,
+  saveAnalyticsWindow,
+  type SavedAnalyticsWindow,
+} from "~/lib/analytics-window";
 import { api } from "~/lib/api";
 import { CONSOLE_CONFIG } from "~/lib/config";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
@@ -409,43 +414,69 @@ export function ProjectAnalyticsPanel({
   onOpenAddService: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [dateSelection, setDateSelection] = useState<DateRangeSelection>({ range: "14d" });
-  const [granularity, setGranularity] = useState<AnalyticsGranularity>("day");
+  const scopeKey = `project:${projectId}`;
+  const [savedPref, setSavedPref] = useState<SavedAnalyticsWindow | null>(() =>
+    loadSavedAnalyticsWindow(scopeKey),
+  );
 
-  const handleDateSelectionChange = (next: DateRangeSelection) => {
-    setDateSelection(next);
-    setGranularity(defaultGranularityForSelection(next));
-  };
+  const requestedRange = savedPref ? savedPref.selection.range : "auto";
+  const requestedFrom = savedPref?.selection.from;
+  const requestedTo = savedPref?.selection.to;
+  const requestedGranularity = savedPref?.granularity ?? null;
 
   const windowQueryKey = [
     "analytics",
     orgId,
     projectId,
-    dateSelection.range,
-    dateSelection.from ?? "",
-    dateSelection.to ?? "",
-    granularity,
+    requestedRange,
+    requestedFrom ?? "",
+    requestedTo ?? "",
+    requestedGranularity ?? "auto",
   ] as const;
 
   const analyticsQuery = useQuery({
     queryKey: windowQueryKey,
     queryFn: () =>
-      api.getAnalyticsSummary(dateSelection.range, projectId, orgId, {
-        from: dateSelection.from,
-        to: dateSelection.to,
-        granularity,
+      api.getAnalyticsSummary(requestedRange, projectId, orgId, {
+        from: requestedFrom,
+        to: requestedTo,
+        granularity: requestedGranularity,
       }),
     enabled: Boolean(orgId && projectId),
     refetchInterval: Math.max(30_000, pollIntervalSeconds * 1000),
     refetchIntervalInBackground: false,
   });
 
+  const summary = analyticsQuery.data;
+
+  const dateSelection: DateRangeSelection = useMemo(
+    () =>
+      savedPref
+        ? savedPref.selection
+        : { range: summary?.range ?? "24h" },
+    [savedPref, summary?.range],
+  );
+  const granularity: AnalyticsGranularity =
+    savedPref?.granularity ?? summary?.granularity ?? "hour";
+
+  const handleDateSelectionChange = (next: DateRangeSelection) => {
+    const nextGranularity = defaultGranularityForSelection(next);
+    setSavedPref({ selection: next, granularity: nextGranularity });
+    saveAnalyticsWindow(scopeKey, next, nextGranularity);
+  };
+
+  const handleGranularityChange = (next: AnalyticsGranularity) => {
+    const currentSel = savedPref?.selection ?? { range: summary?.range ?? "24h" };
+    setSavedPref({ selection: currentSel, granularity: next });
+    saveAnalyticsWindow(scopeKey, currentSel, next);
+  };
+
   const refreshMutation = useMutation({
     mutationFn: () =>
-      api.refreshAnalytics(dateSelection.range, projectId, orgId, {
-        from: dateSelection.from,
-        to: dateSelection.to,
-        granularity,
+      api.refreshAnalytics(requestedRange, projectId, orgId, {
+        from: requestedFrom,
+        to: requestedTo,
+        granularity: requestedGranularity,
       }),
     onSuccess: (res) => {
       queryClient.setQueryData(windowQueryKey, res.summary);
@@ -489,9 +520,8 @@ export function ProjectAnalyticsPanel({
     },
   });
 
-  const summary = analyticsQuery.data;
-  const connectionsHref = buildWorkspacePath(orgSlug, "connections");
-  const logsHref = buildWorkspacePath(orgSlug, "logs");
+  const connectionsHref = `${buildWorkspacePath(orgSlug, `projects/${projectSlug}`)}?tab=connections`;
+  const logsHref = `${buildWorkspacePath(orgSlug, `projects/${projectSlug}`)}?tab=logs`;
   const mcpHref = buildWorkspacePath(orgSlug, "mcp");
   const boardHref = buildWorkspacePath(orgSlug, `projects/${projectSlug}`);
 
@@ -582,14 +612,14 @@ export function ProjectAnalyticsPanel({
           title: "Top endpoints",
           subtitle: `Requests and p95 latency (${rangeShort(dateSelection)})`,
           actionLabel: "Logs",
-          actionHref: `${logsHref}?projectId=${encodeURIComponent(projectId)}`,
+          actionHref: logsHref,
           rows: eps.slice(0, 5).map((ep) => ({
             id: `${ep.serviceId}:${ep.method}:${ep.routePattern}`,
             label: `${ep.method} ${ep.routePattern}`,
             secondary: ep.p95Ms !== null ? `p95 ${formatMs(ep.p95Ms)}` : undefined,
             value: ep.requestCount,
             valueLabel: formatCompactNumber(ep.requestCount),
-            href: `${logsHref}?route=${encodeURIComponent(ep.routePattern)}&projectId=${encodeURIComponent(projectId)}`,
+            href: `${logsHref}&route=${encodeURIComponent(ep.routePattern)}`,
             mono: true,
           })),
           emptyMessage: "No endpoint route metrics captured yet.",
@@ -708,14 +738,14 @@ export function ProjectAnalyticsPanel({
         title: "Where traffic goes",
         subtitle: `Top endpoints (${rangeShort(dateSelection)})`,
         actionLabel: "Logs",
-        actionHref: `${logsHref}?projectId=${encodeURIComponent(projectId)}`,
+        actionHref: logsHref,
         rows: summary.httpApi.endpoints.slice(0, 5).map((ep) => ({
           id: `${ep.serviceId}:${ep.method}:${ep.routePattern}`,
           label: ep.routePattern,
           secondary: `${formatCompactNumber(ep.requestCount)} req`,
           value: ep.requestCount,
           valueLabel: ep.p95Ms !== null ? formatMs(ep.p95Ms) : `${ep.errorRatePct}%`,
-          href: `${logsHref}?route=${encodeURIComponent(ep.routePattern)}&projectId=${encodeURIComponent(projectId)}`,
+          href: `${logsHref}&route=${encodeURIComponent(ep.routePattern)}`,
           mono: true,
         })),
         emptyMessage: "No route traffic recorded yet.",
@@ -1333,7 +1363,7 @@ export function ProjectAnalyticsPanel({
                   <ApiTrafficStatusCard
                     httpApi={summary.httpApi}
                     granularity={granularity}
-                    onGranularityChange={setGranularity}
+                    onGranularityChange={handleGranularityChange}
                     windowLabel={windowShortLabel}
                   />
                 </div>
@@ -1392,7 +1422,7 @@ export function ProjectAnalyticsPanel({
                     series={trend.series}
                     valueFormatter={trend.valueFormatter}
                     granularity={granularity}
-                    onGranularityChange={setGranularity}
+                    onGranularityChange={handleGranularityChange}
                     emptyMessage={trend.emptyMessage}
                   />
                 </div>
@@ -1440,7 +1470,7 @@ export function ProjectAnalyticsPanel({
                     series={trend.series}
                     valueFormatter={trend.valueFormatter}
                     granularity={granularity}
-                    onGranularityChange={setGranularity}
+                    onGranularityChange={handleGranularityChange}
                     emptyMessage={trend.emptyMessage}
                   />
                 </div>
@@ -1458,7 +1488,7 @@ export function ProjectAnalyticsPanel({
                   <CacheHitMissCard
                     cache={summary.cache}
                     granularity={granularity}
-                    onGranularityChange={setGranularity}
+                    onGranularityChange={handleGranularityChange}
                     windowLabel={windowShortLabel}
                   />
                 </div>
@@ -1480,7 +1510,7 @@ export function ProjectAnalyticsPanel({
                   <JobsOutcomeCard
                     jobs={summary.jobs}
                     granularity={granularity}
-                    onGranularityChange={setGranularity}
+                    onGranularityChange={handleGranularityChange}
                     windowLabel={windowShortLabel}
                   />
                 </div>
@@ -1519,7 +1549,7 @@ export function ProjectAnalyticsPanel({
                     series={trend.series}
                     valueFormatter={trend.valueFormatter}
                     granularity={granularity}
-                    onGranularityChange={setGranularity}
+                    onGranularityChange={handleGranularityChange}
                     emptyMessage={trend.emptyMessage}
                   />
                 </div>

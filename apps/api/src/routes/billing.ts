@@ -52,6 +52,7 @@ export function createBillingRouter(api: ApiServices) {
       actor.userId,
       api.dodoBilling,
       actor.actorType === "user" ? actor.role : null,
+      api.redis,
     );
     return c.json(summary);
   });

@@ -128,11 +128,20 @@ type ProjectTabId =
   | "cache"
   | "jobs"
   | "deployments"
+  | "logs"
   | "incidents"
+  | "connections"
   | "spend"
   | "settings";
 
-type SidebarProjectItemId = "board" | "overview" | "deployments" | "incidents" | "settings";
+type SidebarProjectItemId =
+  | "board"
+  | "overview"
+  | "deployments"
+  | "logs"
+  | "incidents"
+  | "connections"
+  | "settings";
 
 const PROJECT_NAV_ITEMS: ReadonlyArray<{
   id: SidebarProjectItemId;
@@ -143,9 +152,20 @@ const PROJECT_NAV_ITEMS: ReadonlyArray<{
   { id: "board", label: "Infra Board", icon: Layers },
   { id: "overview", label: "Overview", icon: Chart4, filledIcon: Chart2 },
   { id: "deployments", label: "Deployments", icon: Rocket },
-  { id: "incidents", label: "Logs & Incidents", icon: Warning },
+  { id: "logs", label: "Logs", icon: DocumentText },
+  { id: "incidents", label: "Incidents", icon: Warning },
   { id: "settings", label: "Settings", icon: Settings },
 ];
+
+const PROJECT_CONTROL_ITEM: {
+  id: SidebarProjectItemId;
+  label: string;
+  icon: IconComponent;
+} = {
+  id: "connections",
+  label: "Connections",
+  icon: Plug,
+};
 
 function isOverviewSubTab(tab: ProjectTabId): boolean {
   return (
@@ -167,7 +187,9 @@ const PROJECT_TAB_LABELS: Record<ProjectTabId, string> = {
   cache: "Cache",
   jobs: "Jobs",
   deployments: "Deployments",
-  incidents: "Logs & Incidents",
+  logs: "Logs",
+  incidents: "Incidents",
+  connections: "Connections",
   spend: "Spend",
   settings: "Settings",
 };
@@ -182,7 +204,9 @@ function parseProjectTab(searchStr: string): ProjectTabId {
     raw === "cache" ||
     raw === "jobs" ||
     raw === "deployments" ||
+    raw === "logs" ||
     raw === "incidents" ||
+    raw === "connections" ||
     raw === "spend" ||
     raw === "settings"
   ) {
@@ -1039,6 +1063,31 @@ export function AppShell({ children }: { children: ReactNode }) {
                     );
                   })}
                 </div>
+
+                <div className="my-2 h-px w-5 bg-sf-line" aria-hidden="true" />
+
+                <RailTooltip enabled label={PROJECT_CONTROL_ITEM.label}>
+                  <a
+                    href={`${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=${PROJECT_CONTROL_ITEM.id}`}
+                    aria-label={PROJECT_CONTROL_ITEM.label}
+                    aria-current={activeProjectTab === PROJECT_CONTROL_ITEM.id ? "page" : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateProjectTab(PROJECT_CONTROL_ITEM.id);
+                    }}
+                    className={`group flex size-9.5 items-center justify-center rounded-xl transition-colors ${
+                      activeProjectTab === PROJECT_CONTROL_ITEM.id
+                        ? "bg-sf-elevated text-foreground ring-1 ring-sf-line"
+                        : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                    }`}
+                  >
+                    <NavIcon
+                      icon={PROJECT_CONTROL_ITEM.icon}
+                      size={19}
+                      active={activeProjectTab === PROJECT_CONTROL_ITEM.id}
+                    />
+                  </a>
+                </RailTooltip>
               </div>
             ) : (
               <div>
@@ -1242,6 +1291,32 @@ export function AppShell({ children }: { children: ReactNode }) {
                       </a>
                     );
                   })}
+                </div>
+
+                <div className="mt-4 border-t border-sf-line pt-3">
+                  <p className="mb-1 px-2.5 text-xs font-medium text-muted-foreground/75">
+                    Control
+                  </p>
+                  <a
+                    href={`${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=${PROJECT_CONTROL_ITEM.id}`}
+                    aria-current={activeProjectTab === PROJECT_CONTROL_ITEM.id ? "page" : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateProjectTab(PROJECT_CONTROL_ITEM.id);
+                    }}
+                    className={`group flex h-8.5 items-center gap-2.5 rounded-xl px-2.5 text-[13px] transition-colors ${
+                      activeProjectTab === PROJECT_CONTROL_ITEM.id
+                        ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
+                        : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                    }`}
+                  >
+                    <NavIcon
+                      icon={PROJECT_CONTROL_ITEM.icon}
+                      size={16}
+                      active={activeProjectTab === PROJECT_CONTROL_ITEM.id}
+                    />
+                    <span className="truncate">{PROJECT_CONTROL_ITEM.label}</span>
+                  </a>
                 </div>
               </div>
             )

@@ -914,6 +914,47 @@ export async function refreshOAuthCredentials(args: {
     };
   }
 
+  if (provider === "vercel" && creds.authMethod === "oauth") {
+    if (!env.vercelOauthClientId || !env.vercelOauthClientSecret) return null;
+    let json: TokenResponseJson | null = null;
+    if (creds.refreshToken) {
+      try {
+        json = await postFormToken(
+          fetchImpl,
+          "https://api.vercel.com/v2/oauth/access_token",
+          {
+            grant_type: "refresh_token",
+            client_id: env.vercelOauthClientId,
+            client_secret: env.vercelOauthClientSecret,
+            refresh_token: creds.refreshToken,
+          },
+        );
+      } catch {
+        json = null;
+      }
+    }
+    if (!json && creds.installationId) {
+      json = await postFormToken(
+        fetchImpl,
+        "https://api.vercel.com/v2/oauth/access_token",
+        {
+          grant_type: "client_credentials",
+          installation_id: creds.installationId,
+        },
+        basicAuthHeader(env.vercelOauthClientId, env.vercelOauthClientSecret),
+      );
+    }
+    if (!json?.access_token) return null;
+    return {
+      ...creds,
+      token: json.access_token,
+      refreshToken: json.refresh_token ?? creds.refreshToken,
+      teamId: json.team_id ?? creds.teamId,
+      installationId: json.installation_id ?? creds.installationId,
+      expiresAt: expiresAtIso(json.expires_in) ?? creds.expiresAt,
+    };
+  }
+
   if (!creds.refreshToken) return null;
 
   let json: TokenResponseJson;

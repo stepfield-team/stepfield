@@ -50,6 +50,11 @@ import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { OverviewSkeleton } from "~/components/section-skeletons";
 import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
 import { WorkspaceLink } from "~/components/workspace-link";
+import {
+  loadSavedAnalyticsWindow,
+  saveAnalyticsWindow,
+  type SavedAnalyticsWindow,
+} from "~/lib/analytics-window";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
@@ -89,35 +94,57 @@ export function OverviewPage() {
   const wsHref = (section: string) =>
     activeSlug ? buildWorkspacePath(activeSlug, section) : `/${section}`;
 
-  const [dateSelection, setDateSelection] = useState<DateRangeSelection>({ range: "14d" });
-  const [granularity, setGranularity] = useState<AnalyticsGranularity>("day");
+  const scopeKey = orgId ? `org:${orgId}` : "";
+  const [savedPref, setSavedPref] = useState<SavedAnalyticsWindow | null>(() =>
+    scopeKey ? loadSavedAnalyticsWindow(scopeKey) : null,
+  );
   const [createOpen, setCreateOpen] = useState(false);
 
-  const handleDateSelectionChange = (next: DateRangeSelection) => {
-    setDateSelection(next);
-    setGranularity(defaultGranularityForSelection(next));
-  };
+  const requestedRange = savedPref ? savedPref.selection.range : "auto";
+  const requestedFrom = savedPref?.selection.from;
+  const requestedTo = savedPref?.selection.to;
+  const requestedGranularity = savedPref?.granularity ?? null;
 
   const windowQueryKey = [
     "analytics",
     orgId,
     "all",
-    dateSelection.range,
-    dateSelection.from ?? "",
-    dateSelection.to ?? "",
-    granularity,
+    requestedRange,
+    requestedFrom ?? "",
+    requestedTo ?? "",
+    requestedGranularity ?? "auto",
   ] as const;
 
   const analyticsQuery = useQuery({
     queryKey: windowQueryKey,
     queryFn: () =>
-      api.getAnalyticsSummary(dateSelection.range, null, orgId, {
-        from: dateSelection.from,
-        to: dateSelection.to,
-        granularity,
+      api.getAnalyticsSummary(requestedRange, null, orgId, {
+        from: requestedFrom,
+        to: requestedTo,
+        granularity: requestedGranularity,
       }),
     enabled: Boolean(session?.user && orgId),
   });
+
+  const summary = analyticsQuery.data;
+  const dateSelection: DateRangeSelection = useMemo(
+    () => (savedPref ? savedPref.selection : { range: summary?.range ?? "24h" }),
+    [savedPref, summary?.range],
+  );
+  const granularity: AnalyticsGranularity =
+    savedPref?.granularity ?? summary?.granularity ?? "hour";
+
+  const handleDateSelectionChange = (next: DateRangeSelection) => {
+    const nextGranularity = defaultGranularityForSelection(next);
+    setSavedPref({ selection: next, granularity: nextGranularity });
+    if (scopeKey) saveAnalyticsWindow(scopeKey, next, nextGranularity);
+  };
+
+  const handleGranularityChange = (next: AnalyticsGranularity) => {
+    const currentSel = savedPref?.selection ?? { range: summary?.range ?? "24h" };
+    setSavedPref({ selection: currentSel, granularity: next });
+    if (scopeKey) saveAnalyticsWindow(scopeKey, currentSel, next);
+  };
 
   const overviewQuery = useQuery({
     queryKey: ["overview", orgId],
@@ -133,10 +160,10 @@ export function OverviewPage() {
 
   const refreshMutation = useMutation({
     mutationFn: () =>
-      api.refreshAnalytics(dateSelection.range, null, orgId, {
-        from: dateSelection.from,
-        to: dateSelection.to,
-        granularity,
+      api.refreshAnalytics(requestedRange, null, orgId, {
+        from: requestedFrom,
+        to: requestedTo,
+        granularity: requestedGranularity,
       }),
     onSuccess: (res) => {
       queryClient.setQueryData(windowQueryKey, res.summary);
@@ -159,7 +186,6 @@ export function OverviewPage() {
     },
   });
 
-  const summary = analyticsQuery.data;
   const recentDeps = overviewQuery.data?.recentDeployments ?? [];
   const projectsUsed =
     billingQuery.data?.usage.projects.used ?? summary?.kpis.totalProjects ?? 0;
@@ -516,7 +542,7 @@ export function OverviewPage() {
                   series={workspaceTrend.series}
                   valueFormatter={workspaceTrend.valueFormatter}
                   granularity={granularity}
-                  onGranularityChange={setGranularity}
+                  onGranularityChange={handleGranularityChange}
                 />
               </div>
 
@@ -566,122 +592,123 @@ export function OverviewPage() {
             />
           </section>
 
-          {/* Row 4: Clean Projects Portfolio & Recent Releases */}
-          <section className="grid grid-cols-1 gap-3 @3xl:grid-cols-12">
-            <div className="space-y-3 @3xl:col-span-7">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground">
-                  Projects ({summary.projectBreakdown.length})
-                </h2>
-                <div className="flex items-center gap-3 text-xs">
-                  <span className="font-mono tabular-nums text-muted-foreground">
-                    {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
-                  </span>
-                  <WorkspaceLink
-                    href={wsHref("projects")}
-                    className="font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    View all →
-                  </WorkspaceLink>
-                </div>
+          {/* Row 4: Full-Width Projects Band (Zero Asymmetric Void) */}
+          <section aria-label="Workspace projects" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground">
+                Projects ({summary.projectBreakdown.length})
+              </h2>
+              <div className="flex items-center gap-3 text-xs">
+                <span className="font-mono tabular-nums text-muted-foreground">
+                  {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
+                </span>
+                <WorkspaceLink
+                  href={wsHref("projects")}
+                  className="font-medium text-muted-foreground hover:text-foreground"
+                >
+                  View all →
+                </WorkspaceLink>
               </div>
-
-              {summary.projectBreakdown.length === 0 ? (
-                <EmptyState
-                  title="Create your first project"
-                  description="Map deployed services from Coolify, Vercel, Railway, Render, Neon, Supabase, and Upstash on one Infra Board."
-                  action={
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                        <FolderPlus className="size-3.5" aria-hidden />
-                        Create project
-                      </Button>
-                      <Button asChild variant="secondary" size="sm">
-                        <WorkspaceLink href={wsHref("connections")}>
-                          <Plug className="size-3.5" aria-hidden />
-                          Connect cloud
-                        </WorkspaceLink>
-                      </Button>
-                    </div>
-                  }
-                />
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {summary.projectBreakdown.map((proj) => (
-                    <Card
-                      key={proj.projectId}
-                      padding="compact"
-                      className="flex flex-col justify-between rounded-xl border-sf-line bg-sf-panel transition-colors hover:border-sf-line-strong"
-                    >
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <WorkspaceLink
-                              href={wsHref(`projects/${proj.slug}`)}
-                              className="block truncate text-[14px] font-semibold text-foreground hover:text-accent"
-                            >
-                              {proj.name}
-                            </WorkspaceLink>
-                            {proj.repoFullName ? (
-                              <p className="mt-0.5 inline-flex max-w-full items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                                <GitBranch className="size-3 shrink-0" aria-hidden />
-                                <span className="truncate">{proj.repoFullName}</span>
-                              </p>
-                            ) : null}
-                          </div>
-                          {proj.latestDeploymentStatus ? (
-                            <StatusPill status={proj.latestDeploymentStatus} />
-                          ) : null}
-                        </div>
-
-                        <div className="mt-3.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                          <div className="flex items-center gap-1.5">
-                            {proj.providers.slice(0, 5).map((prov) => (
-                              <span
-                                key={prov}
-                                title={prov}
-                                className="inline-flex size-6 items-center justify-center rounded-md border border-sf-line bg-sf-inset text-foreground"
-                              >
-                                <BrandMark id={prov as BrandMarkId} className="size-3.5" />
-                              </span>
-                            ))}
-                          </div>
-                          <span className="font-mono tabular-nums text-foreground">
-                            {proj.onlineServices}/{proj.totalServices} online
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-sf-line pt-3">
-                        <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          {proj.p95Ms !== null && proj.p95Ms !== undefined
-                            ? `p95 ${formatMs(proj.p95Ms)}`
-                            : `${proj.deploymentsCount} deploys`}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <Button asChild variant="secondary" size="xs">
-                            <WorkspaceLink href={wsHref(`projects/${proj.slug}`)}>
-                              <Layers className="size-3" aria-hidden />
-                              Board
-                            </WorkspaceLink>
-                          </Button>
-                          <Button asChild variant="secondary" size="xs">
-                            <WorkspaceLink
-                              href={`${wsHref(`projects/${proj.slug}`)}?tab=overview`}
-                            >
-                              <BarChart3 className="size-3" aria-hidden />
-                              Overview
-                            </WorkspaceLink>
-                          </Button>
-                        </div>
-                      </div>
-                    </Card>
-                  ))}
-                </div>
-              )}
             </div>
 
-            <div className="space-y-3 @3xl:col-span-5">
+            {summary.projectBreakdown.length === 0 ? (
+              <EmptyState
+                title="Create your first project"
+                description="Map deployed services from Coolify, Vercel, Railway, Render, Neon, Supabase, and Upstash on one Infra Board."
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                      <FolderPlus className="size-3.5" aria-hidden />
+                      Create project
+                    </Button>
+                    <Button asChild variant="secondary" size="sm">
+                      <WorkspaceLink href={wsHref("connections")}>
+                        <Plug className="size-3.5" aria-hidden />
+                        Connect cloud
+                      </WorkspaceLink>
+                    </Button>
+                  </div>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 @4xl:grid-cols-3">
+                {summary.projectBreakdown.map((proj) => (
+                  <Card
+                    key={proj.projectId}
+                    padding="compact"
+                    className="flex flex-col justify-between rounded-xl border-sf-line bg-sf-panel transition-colors hover:border-sf-line-strong"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <WorkspaceLink
+                            href={wsHref(`projects/${proj.slug}`)}
+                            className="block truncate text-[14px] font-semibold text-foreground hover:text-accent"
+                          >
+                            {proj.name}
+                          </WorkspaceLink>
+                          {proj.repoFullName ? (
+                            <p className="mt-0.5 inline-flex max-w-full items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                              <GitBranch className="size-3 shrink-0" aria-hidden />
+                              <span className="truncate">{proj.repoFullName}</span>
+                            </p>
+                          ) : null}
+                        </div>
+                        {proj.latestDeploymentStatus ? (
+                          <StatusPill status={proj.latestDeploymentStatus} />
+                        ) : null}
+                      </div>
+
+                      <div className="mt-3.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <div className="flex items-center gap-1.5">
+                          {proj.providers.slice(0, 5).map((prov) => (
+                            <span
+                              key={prov}
+                              title={prov}
+                              className="inline-flex size-6 items-center justify-center rounded-md border border-sf-line bg-sf-inset text-foreground"
+                            >
+                              <BrandMark id={prov as BrandMarkId} className="size-3.5" />
+                            </span>
+                          ))}
+                        </div>
+                        <span className="font-mono tabular-nums text-foreground">
+                          {proj.onlineServices}/{proj.totalServices} online
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex items-center justify-between gap-2 border-t border-sf-line pt-3">
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                        {proj.p95Ms !== null && proj.p95Ms !== undefined
+                          ? `p95 ${formatMs(proj.p95Ms)}`
+                          : `${proj.deploymentsCount} deploys`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button asChild variant="secondary" size="xs">
+                          <WorkspaceLink href={wsHref(`projects/${proj.slug}`)}>
+                            <Layers className="size-3" aria-hidden />
+                            Board
+                          </WorkspaceLink>
+                        </Button>
+                        <Button asChild variant="secondary" size="xs">
+                          <WorkspaceLink
+                            href={`${wsHref(`projects/${proj.slug}`)}?tab=overview`}
+                          >
+                            <BarChart3 className="size-3" aria-hidden />
+                            Overview
+                          </WorkspaceLink>
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Row 5: Height-Matched Operations Band (Recent Releases + Usage & Limits) */}
+          <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
+            <div className="flex flex-col space-y-3 @3xl:col-span-7">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground">
                   Recent releases
@@ -694,14 +721,14 @@ export function OverviewPage() {
                 </WorkspaceLink>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
+              <div className="flex-1 overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
                 {recentDeps.length === 0 ? (
                   <p className="px-4 py-8 text-center text-xs text-muted-foreground">
                     No deployments synced yet.
                   </p>
                 ) : (
                   <ul className="divide-y divide-sf-line">
-                    {recentDeps.slice(0, 6).map((dep) => (
+                    {recentDeps.slice(0, 5).map((dep) => (
                       <li
                         key={dep.id}
                         className="flex items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-sf-hover"
@@ -740,6 +767,95 @@ export function OverviewPage() {
                     ))}
                   </ul>
                 )}
+              </div>
+            </div>
+
+            <div className="flex flex-col space-y-3 @3xl:col-span-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground">
+                  Usage &amp; limits
+                </h2>
+                <WorkspaceLink
+                  href={wsHref("billing")}
+                  className="text-xs font-medium text-muted-foreground hover:text-foreground"
+                >
+                  {billingQuery.data?.planName ?? "Plan"} →
+                </WorkspaceLink>
+              </div>
+
+              <div className="flex flex-1 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4">
+                <div className="space-y-3.5">
+                  {[
+                    {
+                      label: "Monthly logs",
+                      used: billingQuery.data?.usage.logsThisMonth?.used ?? 0,
+                      limit: billingQuery.data?.usage.logsThisMonth?.limit ?? 250_000,
+                      format: (v: number) => formatCompactNumber(v),
+                    },
+                    {
+                      label: "Projects",
+                      used: projectsUsed,
+                      limit: projectsLimit,
+                      format: (v: number) => String(v),
+                    },
+                    {
+                      label: "Connected providers",
+                      used: billingQuery.data?.usage.connections.used ?? 0,
+                      limit: billingQuery.data?.usage.connections.limit ?? 5,
+                      format: (v: number) => String(v),
+                    },
+                    {
+                      label: "Mapped services",
+                      used: billingQuery.data?.usage.services.used ?? summary.kpis.totalServices,
+                      limit: billingQuery.data?.usage.services.limit ?? null,
+                      format: (v: number) => String(v),
+                    },
+                  ].map((meter) => {
+                    const pct =
+                      meter.limit === null || meter.limit === 0
+                        ? meter.used > 0
+                          ? 14
+                          : 0
+                        : Math.min(100, Math.round((meter.used / meter.limit) * 100));
+                    const near = meter.limit !== null && pct >= 85;
+                    return (
+                      <div key={meter.label} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="text-muted-foreground">{meter.label}</span>
+                          <span
+                            className={`font-mono tabular-nums ${
+                              near ? "text-accent-ink" : "text-foreground"
+                            }`}
+                          >
+                            {meter.limit === null
+                              ? `${meter.format(meter.used)} / Unlimited`
+                              : `${meter.format(meter.used)} / ${meter.format(meter.limit)}`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-sf-chip">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-300 ${
+                              near ? "bg-accent" : "bg-foreground/75"
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-sf-line pt-3 text-xs text-muted-foreground">
+                  <span>
+                    {billingQuery.data?.entitlements.logRetentionDays ?? 7}d log retention
+                  </span>
+                  <WorkspaceLink
+                    href={wsHref("billing")}
+                    className="font-medium text-foreground hover:text-accent"
+                  >
+                    Manage plan
+                  </WorkspaceLink>
+                </div>
               </div>
             </div>
           </section>

@@ -23,7 +23,7 @@ import {
   spendSnapshots,
   syntheticProbes,
 } from "@stepfield/db/schema";
-import { and, desc, eq, gte, inArray, isNotNull, lte, ne, or } from "@stepfield/db/operators";
+import { and, desc, eq, gte, inArray, isNotNull, lte, ne, or, sql } from "@stepfield/db/operators";
 import type { TelemetryMetricName, VmSeriesResult } from "@stepfield/telemetry";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
@@ -54,6 +54,23 @@ export interface AnalyticsWindowOptions {
   from?: string | null;
   to?: string | null;
   granularity?: AnalyticsGranularity | null;
+  autoRange?: boolean;
+}
+
+function recommendWindowFromSpan(
+  dataSpanHours: number,
+  maxMetricDays: number,
+): { range: AnalyticsRange; granularity: AnalyticsGranularity } {
+  if (dataSpanHours <= 36) {
+    return { range: "24h", granularity: "hour" };
+  }
+  if (dataSpanHours <= 168 || maxMetricDays <= 7) {
+    return { range: "7d", granularity: dataSpanHours <= 72 ? "hour" : "day" };
+  }
+  if (dataSpanHours <= 336 || maxMetricDays <= 14) {
+    return { range: "14d", granularity: "day" };
+  }
+  return { range: "30d", granularity: "day" };
 }
 
 function requestedDays(range: AnalyticsRange): number {
@@ -321,49 +338,29 @@ function buildActiveSpikesFromIncidents(
 export async function computeAnalyticsSummary(
   api: ApiServices,
   organizationId: string,
-  range: AnalyticsRange,
+  requestedRange: AnalyticsRange,
   projectId: string | null,
   windowOpts?: AnalyticsWindowOptions,
 ): Promise<AnalyticsSummary> {
-  const [planCtx, engineHealth] = await Promise.all([
+  const [planCtx, engineHealth, psRows] = await Promise.all([
     getOrgPlanContext(api.db, organizationId),
     api.telemetry.checkHealth(),
+    api.db
+      .select({
+        projectId: projectServices.projectId,
+        serviceId: projectServices.serviceId,
+      })
+      .from(projectServices)
+      .where(
+        projectId
+          ? and(
+              eq(projectServices.organizationId, organizationId),
+              eq(projectServices.projectId, projectId),
+            )
+          : eq(projectServices.organizationId, organizationId),
+      ),
   ]);
   const entitlements = planCtx.entitlements;
-  const win = resolveAnalyticsWindow(
-    range,
-    windowOpts,
-    entitlements.metricRetentionDays,
-    entitlements.logRetentionDays,
-  );
-  const {
-    now,
-    nowMs,
-    since,
-    until,
-    logSince,
-    effectiveMetricDays,
-    granularity,
-    stepSec,
-    buckets,
-  } = win;
-  const untilMs = until.getTime();
-  const heatmapSince = new Date(nowMs - 28 * 86_400_000);
-
-  const psRows = await api.db
-    .select({
-      projectId: projectServices.projectId,
-      serviceId: projectServices.serviceId,
-    })
-    .from(projectServices)
-    .where(
-      projectId
-        ? and(
-            eq(projectServices.organizationId, organizationId),
-            eq(projectServices.projectId, projectId),
-          )
-        : eq(projectServices.organizationId, organizationId),
-    );
 
   const projectToServiceIds = new Map<string, Set<string>>();
   const mappedServiceIdSet = new Set<string>();
@@ -386,6 +383,98 @@ export async function computeAnalyticsSummary(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return or(pEq, inArray(svcCol as any, mappedServiceIds));
   };
+
+  // Detect actual collected data span so auto-selection matches real history instead of hardcoding 14d/day.
+  const [chCoverage, earliestDepRow, earliestProbeRow] = await Promise.all([
+    engineHealth.logsOnline
+      ? api.telemetry.clickhouse
+          .queryDataCoverage({
+            orgId: organizationId,
+            projectId,
+            serviceIds: projectId ? mappedServiceIds : undefined,
+          })
+          .catch(() => ({ earliestAt: null }))
+      : Promise.resolve({ earliestAt: null }),
+    api.db
+      .select({ earliest: sql<Date | null>`min(${deployments.startedAt})` })
+      .from(deployments)
+      .where(
+        projectId
+          ? and(
+              eq(deployments.organizationId, organizationId),
+              projectScopeFilter(deployments.projectId, deployments.serviceId),
+              ne(deployments.origin, "legacy_unscoped"),
+            )
+          : and(
+              eq(deployments.organizationId, organizationId),
+              ne(deployments.origin, "legacy_unscoped"),
+              isNotNull(deployments.projectId),
+            ),
+      )
+      .catch(() => [{ earliest: null }]),
+    api.db
+      .select({ earliest: sql<Date | null>`min(${syntheticProbes.checkedAt})` })
+      .from(syntheticProbes)
+      .where(
+        projectId
+          ? and(
+              eq(syntheticProbes.organizationId, organizationId),
+              projectScopeFilter(syntheticProbes.projectId, syntheticProbes.serviceId),
+            )
+          : eq(syntheticProbes.organizationId, organizationId),
+      )
+      .catch(() => [{ earliest: null }]),
+  ]);
+
+  const earliestCandidates: number[] = [];
+  if (chCoverage.earliestAt) earliestCandidates.push(chCoverage.earliestAt.getTime());
+  const depEarliest = earliestDepRow[0]?.earliest ? new Date(earliestDepRow[0].earliest).getTime() : NaN;
+  const probeEarliest = earliestProbeRow[0]?.earliest
+    ? new Date(earliestProbeRow[0].earliest).getTime()
+    : NaN;
+  // Prefer actual telemetry (logs/routes/probes) over old GitHub deployment history when computing data span
+  const telemetryCandidates = [
+    chCoverage.earliestAt ? chCoverage.earliestAt.getTime() : NaN,
+    probeEarliest,
+  ].filter((ms) => Number.isFinite(ms) && ms > 0);
+  if (telemetryCandidates.length > 0) {
+    earliestCandidates.push(Math.min(...telemetryCandidates));
+  } else if (Number.isFinite(depEarliest) && depEarliest > 0) {
+    earliestCandidates.push(depEarliest);
+  }
+  const earliestMs = earliestCandidates.length > 0 ? Math.min(...earliestCandidates) : null;
+  const dataSpanHours =
+    earliestMs !== null ? Math.max(0, Number(((Date.now() - earliestMs) / 3_600_000).toFixed(1))) : 0;
+  const recommended = recommendWindowFromSpan(dataSpanHours, entitlements.metricRetentionDays);
+
+  const isAutoSelected = Boolean(windowOpts?.autoRange);
+  const range: AnalyticsRange = isAutoSelected ? recommended.range : requestedRange;
+  const effectiveWindowOpts: AnalyticsWindowOptions | undefined = isAutoSelected
+    ? {
+        ...windowOpts,
+        granularity: windowOpts?.granularity ?? recommended.granularity,
+      }
+    : windowOpts;
+
+  const win = resolveAnalyticsWindow(
+    range,
+    effectiveWindowOpts,
+    entitlements.metricRetentionDays,
+    entitlements.logRetentionDays,
+  );
+  const {
+    now,
+    nowMs,
+    since,
+    until,
+    logSince,
+    effectiveMetricDays,
+    granularity,
+    stepSec,
+    buckets,
+  } = win;
+  const untilMs = until.getTime();
+  const heatmapSince = new Date(nowMs - 28 * 86_400_000);
 
   const depScopedClause = projectId
     ? and(
@@ -639,7 +728,7 @@ export async function computeAnalyticsSummary(
             since: logSince,
             until,
             baselineSince: new Date(logSince.getTime() - 24 * 3_600_000),
-            limit: 30,
+            limit: 50,
           })
           .catch(() => [])
       : Promise.resolve([]),
@@ -1686,8 +1775,11 @@ export async function computeAnalyticsSummary(
       });
     }
   }
+  const LONG_LIVED_ROUTE_RE =
+    /(?:^|\/)(?:inngest|stream|sse|events|ws|websocket|mcp)(?:$|\/)/i;
   for (const ep of endpoints) {
     if (ep.isRegressed) {
+      if (LONG_LIVED_ROUTE_RE.test(ep.routePattern) && ep.count5xx < 3) continue;
       const svc = svcById.get(ep.serviceId);
       const proj = svc?.projectId ? projectById.get(svc.projectId) : null;
       riskRadar.push({
@@ -1791,8 +1883,13 @@ export async function computeAnalyticsSummary(
       const pTerm = pDeps.filter((d) => d.status === "ready" || d.status === "error").length;
       const pReqTotal = pEndpoints.reduce((s, r) => s + r.requestCount, 0);
       const pHttpErrs = pEndpoints.reduce((s, r) => s + r.count4xx + r.count5xx, 0);
+      const pUserFacingEndpoints = pEndpoints.filter(
+        (e) => !LONG_LIVED_ROUTE_RE.test(e.routePattern),
+      );
       const pLatVals = [
-        ...pEndpoints.map((e) => e.p95Ms).filter((v): v is number => typeof v === "number" && v > 0),
+        ...pUserFacingEndpoints
+          .map((e) => e.p95Ms)
+          .filter((v): v is number => typeof v === "number" && v > 0),
         ...pProbes.map((p) => p.ttfbMs).filter((v): v is number => typeof v === "number" && v > 0),
       ];
       const pSyntheticUptime =
@@ -2003,6 +2100,13 @@ export async function computeAnalyticsSummary(
     granularity,
     windowStart: since.toISOString(),
     windowEnd: until.toISOString(),
+    dataCoverage: {
+      earliestDataAt: earliestMs !== null ? new Date(earliestMs).toISOString() : null,
+      dataSpanHours,
+      recommendedRange: recommended.range,
+      recommendedGranularity: recommended.granularity,
+      isAutoSelected,
+    },
     generatedAt: now.toISOString(),
     stackProfile,
     dora,
@@ -2457,10 +2561,15 @@ export function createAnalyticsRouter(api: ApiServices) {
 
   router.get("/summary", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");
-    const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "14d");
+    const rawRange = c.req.query("range")?.trim() || "auto";
+    const isAuto = rawRange === "auto";
+    const parsedRange = AnalyticsRangeSchema.safeParse(isAuto ? "24h" : rawRange);
     const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "14d";
     const projectId = c.req.query("projectId")?.trim() || null;
-    const windowOpts = parseWindowParams(c);
+    const windowOpts: AnalyticsWindowOptions = {
+      ...parseWindowParams(c),
+      autoRange: isAuto,
+    };
 
     // Non-blocking plan-cadence background telemetry sync
     if (!api.backgroundPollingExternal) void syncOrganizationAnalytics(api, actor.organizationId, { force: false });
@@ -2477,11 +2586,16 @@ export function createAnalyticsRouter(api: ApiServices) {
 
   router.post("/refresh", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");
-    const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "14d");
+    const rawRange = c.req.query("range")?.trim() || "auto";
+    const isAuto = rawRange === "auto";
+    const parsedRange = AnalyticsRangeSchema.safeParse(isAuto ? "24h" : rawRange);
     const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "14d";
     const projectId = c.req.query("projectId")?.trim() || null;
-    const windowOpts = parseWindowParams(c);
-    const syncDays = Math.min(30, requestedDays(range));
+    const windowOpts: AnalyticsWindowOptions = {
+      ...parseWindowParams(c),
+      autoRange: isAuto,
+    };
+    const syncDays = Math.min(30, requestedDays(isAuto ? "14d" : range));
 
     const syncResult = await syncOrganizationAnalytics(api, actor.organizationId, {
       force: true,

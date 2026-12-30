@@ -502,7 +502,26 @@ export async function syncConnection(
         }
       }
     } else {
-      const syncedServices = await connector.listResources(creds);
+      let activeCreds = creds;
+      const runWithAuthRetry = async <T>(fn: (c: typeof creds) => Promise<T>): Promise<T> => {
+        try {
+          return await fn(activeCreds);
+        } catch (opErr) {
+          const msg = opErr instanceof Error ? opErr.message : String(opErr);
+          if (/\b(401|403)\b|invalidToken|invalid_token|token.*expired/i.test(msg)) {
+            const refreshed = await getFreshCredentials(api, conn, { force: true }).catch(
+              () => null,
+            );
+            if (refreshed && refreshed.token !== activeCreds.token) {
+              activeCreds = refreshed;
+              return await fn(activeCreds);
+            }
+          }
+          throw opErr;
+        }
+      };
+
+      const syncedServices = await runWithAuthRetry((c) => connector.listResources(c));
       const linkedServices: Array<{
         id: string;
         externalId: string;
@@ -632,7 +651,7 @@ export async function syncConnection(
 
       if (JOB_RUN_PROVIDERS.has(provider)) {
         if (linkedServices.length > 0 && api.telemetry.vm.isConfigured()) {
-          const runs = await connector.listDeployments(creds, { limit: 25 });
+          const runs = await runWithAuthRetry((c) => connector.listDeployments(c, { limit: 25 }));
           const succeeded = runs.filter((r) => r.status === "ready").length;
           const failed = runs.filter((r) => r.status === "error").length;
           const nowMs = Date.now();
@@ -654,10 +673,12 @@ export async function syncConnection(
       } else if (linkedServices.length > 0) {
         const projectIdByExt = new Map(linkedServices.map((s) => [s.externalId, s]));
         for (const svc of linkedServices) {
-          const svcDeps = await connector.listDeployments(creds, {
-            resourceId: svc.externalId,
-            limit: 15,
-          });
+          const svcDeps = await runWithAuthRetry((c) =>
+            connector.listDeployments(c, {
+              resourceId: svc.externalId,
+              limit: 15,
+            }),
+          );
           for (const dep of svcDeps) {
             const matched =
               (dep.serviceExternalId ? projectIdByExt.get(dep.serviceExternalId) : undefined) ??
@@ -705,10 +726,16 @@ export async function syncConnection(
       provider,
       message,
     });
-    // Only mark the connection as needing Attention on genuine auth/credential failures,
-    // not transient upstream 5xx, rate limits, network blips, or DB lock races.
+    // Only mark the connection as needing Attention on genuine auth/credential revocation
+    // failures — NEVER on transient upstream 5xx, rate limits, fair-use/soft-block pauses,
+    // network blips, or DB lock races.
+    const isTransientOrQuotaLimit =
+      /fair_use|rate.?limit|too_many_requests|soft.?block|spend_limit|quota|billing|payment_overdue|429|50[0234]|timeout|econnreset|fetch failed/i.test(
+        message,
+      );
     const isAuthFailure =
-      /\b(401|403)\b|invalid_grant|unauthorized|bad credentials|token.*expired|installation token exchange failed \(40[134]\)|cannot decrypt/i.test(
+      !isTransientOrQuotaLimit &&
+      /\b401\b|invalid_grant|invalidToken|invalid_token|token_revoked|integration_configuration_disabled|unauthorized|bad credentials|token.*expired|installation token exchange failed \(40[134]\)|cannot decrypt|\b403\b.*(?:forbidden|not_authorized|invalid|revoked|expired|permission)/i.test(
         message,
       );
     if (isAuthFailure) {
@@ -733,15 +760,31 @@ export async function syncOrgProjectConnections(
   organizationId: string,
 ): Promise<void> {
   const conns = await api.db
-    .select({ id: providerConnections.id })
+    .select({
+      id: providerConnections.id,
+      status: providerConnections.status,
+      scopes: providerConnections.scopes,
+    })
     .from(providerConnections)
-    .where(
-      and(
-        eq(providerConnections.organizationId, organizationId),
-        eq(providerConnections.status, "active"),
-      ),
-    );
+    .where(eq(providerConnections.organizationId, organizationId));
+
   for (const conn of conns) {
-    await syncConnection(api, organizationId, conn.id).catch(() => null);
+    if (conn.status === "active") {
+      await syncConnection(api, organizationId, conn.id).catch(() => null);
+      continue;
+    }
+    // Self-heal OAuth / GitHub App connections stuck in "error" at most once every 30 min
+    const canSelfHeal =
+      conn.status === "error" &&
+      (conn.scopes.includes("auth:oauth") || conn.scopes.includes("auth:github_app"));
+    if (canSelfHeal) {
+      const retryGuard = await api.redis
+        .set(`conn:self-heal:${conn.id}`, "1", "EX", 1800, "NX")
+        .then((r) => r === "OK")
+        .catch(() => false);
+      if (retryGuard) {
+        await syncConnection(api, organizationId, conn.id).catch(() => null);
+      }
+    }
   }
 }

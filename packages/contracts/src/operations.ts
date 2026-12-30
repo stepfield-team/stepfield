@@ -270,11 +270,24 @@ export const LogEntrySchema = z.object({
   timestamp: z.string(),
   level: z.enum(["info", "warn", "error"]),
   provider: z.string(),
+  serviceId: z.string().nullable().optional(),
   serviceName: z.string(),
   deploymentId: z.string().nullable(),
+  routePattern: z.string().nullable().optional(),
+  method: z.string().nullable().optional(),
+  statusCode: z.number().int().nullable().optional(),
+  durationMs: z.number().nullable().optional(),
   message: z.string(),
 });
 export type LogEntry = z.infer<typeof LogEntrySchema>;
+
+export const PaginationMetaSchema = z.object({
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1),
+  total: z.number().int().min(0),
+  totalPages: z.number().int().min(1),
+});
+export type PaginationMeta = z.infer<typeof PaginationMetaSchema>;
 
 export const StreamEventSchema = z.object({
   type: z.enum([

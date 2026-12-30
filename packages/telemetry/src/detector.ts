@@ -407,6 +407,12 @@ export function detectTelemetrySpikes(args: {
     }
   }
 
+  // Long-lived durable job execution & SSE/streaming routes intentionally stay open for
+  // seconds to minutes (e.g. Inngest step webhooks returning 206, SSE streams) and should
+  // only alert on 5xx errors rather than latency spikes.
+  const LONG_LIVED_ROUTE_RE =
+    /(?:^|\/)(?:inngest|stream|sse|events|ws|websocket|mcp)(?:$|\/)/i;
+
   // 7. Per-route slowness & 5xx regressions (e.g. GET /filter latency spike)
   for (const r of args.routes ?? []) {
     if (r.requestCount < 5) continue;
@@ -437,6 +443,8 @@ export function detectTelemetrySpikes(args: {
       });
       continue;
     }
+
+    if (LONG_LIVED_ROUTE_RE.test(r.routePattern)) continue;
 
     const slowByBaseline =
       r.p95Ms !== null &&

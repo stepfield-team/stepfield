@@ -142,6 +142,8 @@ export interface PlanEntitlements {
   metricRetentionDays: number;
   telemetryPollIntervalMinutes: number;
   maxLogLinesPerPoll: number;
+  maxLogsPerMonth: number;
+  maxLogsPerHour: number;
   auditRetentionDays: number;
   aiInsightsEnabled: boolean;
   customMcpPoliciesEnabled: boolean;
@@ -167,7 +169,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     logRetentionDays: 7,
     metricRetentionDays: 7,
     telemetryPollIntervalMinutes: 10,
-    maxLogLinesPerPoll: 150,
+    maxLogLinesPerPoll: 500,
+    maxLogsPerMonth: 250_000,
+    maxLogsPerHour: 15_000,
     auditRetentionDays: 7,
     aiInsightsEnabled: false,
     customMcpPoliciesEnabled: false,
@@ -187,7 +191,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     logRetentionDays: 30,
     metricRetentionDays: 30,
     telemetryPollIntervalMinutes: 5,
-    maxLogLinesPerPoll: 400,
+    maxLogLinesPerPoll: 2000,
+    maxLogsPerMonth: 5_000_000,
+    maxLogsPerHour: 250_000,
     auditRetentionDays: 90,
     aiInsightsEnabled: true,
     customMcpPoliciesEnabled: false,
@@ -207,7 +213,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     logRetentionDays: 365,
     metricRetentionDays: 365,
     telemetryPollIntervalMinutes: 2,
-    maxLogLinesPerPoll: 1000,
+    maxLogLinesPerPoll: 5000,
+    maxLogsPerMonth: 25_000_000,
+    maxLogsPerHour: 1_000_000,
     auditRetentionDays: 365,
     aiInsightsEnabled: true,
     customMcpPoliciesEnabled: true,
@@ -307,6 +315,8 @@ export const BillingSummarySchema = z.object({
     metricRetentionDays: z.number().int(),
     telemetryPollIntervalMinutes: z.number().int(),
     maxLogLinesPerPoll: z.number().int(),
+    maxLogsPerMonth: z.number().int(),
+    maxLogsPerHour: z.number().int(),
     auditRetentionDays: z.number().int(),
     aiInsightsEnabled: z.boolean(),
     customMcpPoliciesEnabled: z.boolean(),
@@ -317,6 +327,7 @@ export const BillingSummarySchema = z.object({
     connections: QuotaMeterSchema,
     services: QuotaMeterSchema,
     members: QuotaMeterSchema,
+    logsThisMonth: QuotaMeterSchema,
   }),
   invoices: z.array(BillingInvoiceSchema),
 });

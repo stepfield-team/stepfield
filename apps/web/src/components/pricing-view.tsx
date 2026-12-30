@@ -51,7 +51,7 @@ const TIERS: PricingTier[] = [
     features: [
       "1 workspace & live infra board",
       "Up to 5 read-only connected providers",
-      "Live log streaming & 7-day audit trail",
+      "Up to 250K logs/month (7-day retention) & audit trail",
       "Read-only Remote MCP for Claude Code, Codex, Cursor",
     ],
   },
@@ -75,8 +75,8 @@ const TIERS: PricingTier[] = [
     tableCta: "Start 7-day trial",
     features: [
       "Unlimited mapped services on the Live Infra Board",
-      "All 17 read-only hosting, DNS, data, job & analytics connectors",
-      "Combined & per-project analytics with AI production insights",
+      "All 18 read-only hosting, DNS, data, job & analytics connectors",
+      "Up to 5M logs/month (30-day retention) & AI production insights",
       "Root-cause release correlation across commits & providers",
       "Cloudflare DNS/TLS checks & 90-day append-only audit log",
     ],
@@ -99,9 +99,9 @@ const TIERS: PricingTier[] = [
     tableCta: "Start 7-day trial",
     features: [
       "Everything in Pro",
+      "Up to 25M logs/month (1-year retention) & burst protection",
       "Isolated client & environment workspaces",
       "Per-workspace OAuth 2.1 Remote MCP access controls",
-      "Cross-workspace cloud spend & scaling forecasts",
       "1-year append-only audit log & custom webhooks",
     ],
   },
@@ -171,6 +171,10 @@ const COMPARE_GROUPS: CompareGroup[] = [
       {
         label: "Live redacted log streaming (SSE)",
         values: { starter: true, pro: true, team: true },
+      },
+      {
+        label: "Monthly log ingestion cap",
+        values: { starter: "250K / mo", pro: "5M / mo", team: "25M / mo" },
       },
       {
         label: "Analytics & log retention",

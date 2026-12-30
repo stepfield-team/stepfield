@@ -51,7 +51,9 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HEX_ID_RE = /^[0-9a-f]{20,}$/i;
 const NUMERIC_ID_RE = /^\d+$/;
-const SLUG_ID_RE = /^[a-z0-9][a-z0-9-]{2,}-\d+$/i;
+const SLUG_ID_RE = /^[a-z0-9][a-z0-9-]{2,}-(?:[a-z]?\d{2,}|[a-f0-9]{4,})$/i;
+const MULTI_WORD_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+){2,}$/i;
+const SIGNED_TOKEN_RE = /^[a-zA-Z0-9_-]{8,}(?:\.[a-zA-Z0-9_-]{8,})+$/;
 const OPAQUE_TOKEN_RE =
   /^(?:[a-zA-Z0-9_-]{22,}|(?:usr|org|prj|srv|dep|con|inc|evt|req|tok|key)_[a-zA-Z0-9_-]{6,})$/;
 
@@ -82,7 +84,7 @@ const MONTHS: Readonly<Record<string, number>> = {
 
 const MIN_VALID_TS_MS = Date.UTC(2015, 0, 1);
 const PENDING_TTL_MS = 180_000;
-const PENDING_MAX_ENTRIES = 200;
+const PENDING_MAX_ENTRIES = 1000;
 
 /**
  * Normalizes raw HTTP paths into low-cardinality route patterns so per-endpoint
@@ -122,7 +124,9 @@ export function normalizeRoutePattern(rawPath: string): string | null {
     if (UUID_RE.test(seg)) return ":uuid";
     if (NUMERIC_ID_RE.test(seg)) return ":id";
     if (HEX_ID_RE.test(seg)) return ":id";
+    if (SIGNED_TOKEN_RE.test(seg)) return ":token";
     if (SLUG_ID_RE.test(seg)) return ":slug";
+    if (seg.length >= 14 && MULTI_WORD_SLUG_RE.test(seg)) return ":slug";
     if (OPAQUE_TOKEN_RE.test(seg)) return ":id";
     return seg;
   });

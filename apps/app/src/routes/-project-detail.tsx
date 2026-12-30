@@ -1,5 +1,4 @@
 import {
-  Badge,
   Button,
   Dialog,
   DialogContent,
@@ -11,7 +10,7 @@ import {
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { ExternalLink, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   Bar,
@@ -24,12 +23,13 @@ import {
 } from "recharts";
 import { InfraCanvas } from "~/components/infra-board/infra-canvas";
 import { notifyBoardAction } from "~/components/infra-board/notify";
+import { PaginatedDeploymentsTable } from "~/components/paginated-deployments-table";
+import { PaginatedLogsTable } from "~/components/paginated-logs-table";
 import { ProjectAnalyticsPanel } from "~/components/project-analytics-panel";
+import { ProjectConnectionsPanel } from "~/components/project-connections-panel";
 import { ProjectSettingsPanel } from "~/components/project-settings-panel";
-import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import {
   CardListSkeleton,
-  DataTableSkeleton,
   ProjectDetailSkeleton,
   SpendChartSkeleton,
   TopologySkeleton,
@@ -52,7 +52,9 @@ type ProjectTab =
   | "board"
   | ProjectAnalyticsView
   | "deployments"
+  | "logs"
   | "incidents"
+  | "connections"
   | "spend"
   | "settings";
 
@@ -78,7 +80,9 @@ function parseInitialTab(searchStr: string): ProjectTab {
     raw === "cache" ||
     raw === "jobs" ||
     raw === "deployments" ||
+    raw === "logs" ||
     raw === "incidents" ||
+    raw === "connections" ||
     raw === "spend" ||
     raw === "settings"
   ) {
@@ -87,11 +91,8 @@ function parseInitialTab(searchStr: string): ProjectTab {
   return "board";
 }
 
-function formatDuration(ms: number | null | undefined): string {
-  if (typeof ms !== "number" || ms <= 0) return "—";
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  return `${Math.floor(s / 60)}m ${s % 60}s`;
+function parseRouteParam(searchStr: string): string {
+  return new URLSearchParams(searchStr).get("route")?.trim() ?? "";
 }
 
 export function ProjectDetailPage({
@@ -139,8 +140,8 @@ export function ProjectDetailPage({
 
   const deploymentsQuery = useQuery({
     queryKey: ["deployments", orgId, resolvedProjectId],
-    queryFn: () => api.listDeployments(orgId, resolvedProjectId!),
-    enabled: Boolean(orgId && resolvedProjectId),
+    queryFn: () => api.listDeployments(orgId, resolvedProjectId!, { limit: 25 }),
+    enabled: Boolean(orgId && resolvedProjectId && (tab === "board" || isAnalyticsView(tab))),
   });
 
   const servicesQuery = useQuery({
@@ -153,12 +154,6 @@ export function ProjectDetailPage({
     queryKey: ["incidents", orgId, resolvedProjectId],
     queryFn: () => api.listIncidents(orgId, resolvedProjectId!),
     enabled: Boolean(orgId && resolvedProjectId && (tab === "incidents" || isAnalyticsView(tab))),
-  });
-
-  const logsQuery = useQuery({
-    queryKey: ["logs", orgId, resolvedProjectId],
-    queryFn: () => api.listLogs(orgId, resolvedProjectId!),
-    enabled: Boolean(orgId && resolvedProjectId && tab === "incidents"),
   });
 
   const spendQuery = useQuery({
@@ -319,7 +314,7 @@ export function ProjectDetailPage({
   const projectDeps = deploymentsQuery.data?.items ?? [];
   const projectSvcs = servicesQuery.data?.items ?? [];
   const projectIncs = incidentsQuery.data?.items ?? [];
-  const projectLogs = logsQuery.data?.items ?? [];
+  const initialRouteFilter = parseRouteParam(searchStr);
 
   return (
     <div className="space-y-5">
@@ -344,218 +339,137 @@ export function ProjectDetailPage({
         />
       ) : null}
 
-      {/* Tab 3: Scoped Project Deployments */}
-      {tab === "deployments" ? (
+      {/* Scoped Project Deployments (Server-Side Paginated) */}
+      {tab === "deployments" && orgId ? (
+        <PaginatedDeploymentsTable
+          key={`deps:${project.id}`}
+          orgId={orgId}
+          projectId={project.id}
+          title="Deployments"
+          subtitle={`Tracked releases for ${project.name}`}
+          headerAction={
+            <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
+              <Plus className="size-3.5" aria-hidden />
+              Map service
+            </Button>
+          }
+          emptyAction={
+            <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
+              <Plus className="size-3.5" aria-hidden />
+              Map services on Infra Board
+            </Button>
+          }
+        />
+      ) : null}
+
+      {/* Scoped Project Logs (ClickHouse-Backed & Paginated) */}
+      {tab === "logs" && orgId ? (
+        <PaginatedLogsTable
+          key={`logs:${project.id}:${initialRouteFilter}`}
+          orgId={orgId}
+          projectId={project.id}
+          initialRoutePattern={initialRouteFilter}
+          services={projectSvcs}
+          title="Logs"
+          subtitle={`Redacted runtime and build logs indexed for ${project.name}`}
+        />
+      ) : null}
+
+      {/* Scoped Project Incidents */}
+      {tab === "incidents" ? (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-3.5">
             <div>
-              <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
-                Deployments
+              <h1 className="text-[18px]/tight font-semibold tracking-[-0.02em] text-foreground">
+                Incidents
               </h1>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Releases tracked for {project.name}
+                Correlated deployment failures and telemetry spikes for {project.name}
               </p>
             </div>
-            <Button variant="secondary" size="sm" onClick={() => openBoardTab(true)}>
-              <Plus className="size-3.5" aria-hidden />
-              Map services
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                void navigate({
+                  href: `${buildWorkspacePath(orgSlug, `projects/${projectSlug}`)}?tab=logs`,
+                })
+              }
+            >
+              Inspect project logs
             </Button>
           </div>
-          {deploymentsQuery.isLoading ? (
-            <DataTableSkeleton rows={5} cols={7} />
-          ) : projectDeps.length === 0 ? (
+
+          {incidentsQuery.isLoading ? (
+            <CardListSkeleton rows={4} />
+          ) : projectIncs.length === 0 ? (
             <EmptyState
-              title="No deployments in this project yet"
-              description="Map your live Vercel, Railway, Render, or GitHub services onto the Infra Board to track every deployment here automatically."
-              action={
-                <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
-                  <Plus className="size-3.5" aria-hidden />
-                  Map services on Infra Board
-                </Button>
-              }
+              title="No incidents in this project"
+              description="Failed production deployments and detected telemetry spikes for this project appear here automatically."
             />
           ) : (
-          <div className="overflow-x-auto rounded-xl border border-sf-line bg-sf-panel">
-            <table className="w-full text-left text-[13px]">
-              <thead className="border-b border-sf-line bg-sf-inset/60 text-xs text-muted-foreground">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium">Commit / ID</th>
-                  <th className="px-4 py-2.5 font-medium">Summary</th>
-                  <th className="px-4 py-2.5 font-medium">Source</th>
-                  <th className="px-4 py-2.5 font-medium">Provider</th>
-                  <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="px-4 py-2.5 font-medium">Duration</th>
-                  <th className="px-4 py-2.5 font-medium">Started</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Link</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-sf-line">
-                {projectDeps.map((dep) => (
-                  <tr key={dep.id} className="hover:bg-sf-hover">
-                    <td className="px-4 py-2.5 font-mono text-xs text-accent-ink">
-                      {dep.commitSha?.slice(0, 7) ?? dep.externalDeploymentId.slice(0, 10)}
-                    </td>
-                    <td className="max-w-72 truncate px-4 py-2.5 text-foreground">
-                      {dep.commitMessage ?? "—"}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <Badge variant="neutral" size="sm">
-                        {dep.origin === "github_repo" ? "GitHub repo" : "Provider sync"}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-2.5 text-xs text-muted-foreground">
-                      <span className="inline-flex items-center gap-1.5">
-                        <BrandMark
-                          id={dep.provider as BrandMarkId}
-                          className="size-3.5 text-foreground"
-                        />
-                        {dep.provider}
+            <div className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
+              {projectIncs.map((inc) => (
+                <div
+                  key={inc.id}
+                  className="flex flex-wrap items-start justify-between gap-4 p-4"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill status={inc.severity} />
+                      <StatusPill status={inc.status} />
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {formatRelative(inc.detectedAt)}
                       </span>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <StatusPill status={dep.status} />
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
-                      {formatDuration(dep.durationMs)}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs tabular-nums text-muted-foreground">
-                      {formatRelative(dep.startedAt)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      {dep.url ? (
-                        <a
-                          href={dep.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-                        >
-                          Open
-                          <ExternalLink className="size-3" aria-hidden />
-                        </a>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    </div>
+                    <h2 className="mt-2 text-[13px] font-medium text-foreground">
+                      {inc.title}
+                    </h2>
+                    <p className="mt-1 text-xs/relaxed text-muted-foreground">
+                      {inc.summary}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {inc.status === "open" ? (
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          updateIncident.mutate({ id: inc.id, status: "investigating" })
+                        }
+                      >
+                        Investigate
+                      </Button>
+                    ) : null}
+                    {inc.status !== "resolved" ? (
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          updateIncident.mutate({ id: inc.id, status: "resolved" })
+                        }
+                      >
+                        Resolve
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       ) : null}
 
-      {/* Tab 4: Logs & Incidents */}
-      {tab === "incidents" ? (
-        <div className="space-y-5">
-          <div className="border-b border-sf-line pb-4">
-            <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
-              Logs &amp; Incidents
-            </h1>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Live redacted logs and correlated incidents for {project.name}
-            </p>
-          </div>
-          <div className="grid gap-5 lg:grid-cols-2">
-          <div className="space-y-3">
-            <h2 className="text-[14px] font-medium text-foreground">
-              Project incidents ({projectIncs.length})
-            </h2>
-            {incidentsQuery.isLoading ? (
-              <CardListSkeleton rows={3} />
-            ) : projectIncs.length === 0 ? (
-              <EmptyState
-                title="No incidents in this project"
-                description="Failed production deployments correlated to this project's services appear here automatically."
-              />
-            ) : (
-              <div className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
-                {projectIncs.map((inc) => (
-                  <div
-                    key={inc.id}
-                    className="flex flex-wrap items-start justify-between gap-4 p-4"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusPill status={inc.severity} />
-                        <StatusPill status={inc.status} />
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {formatRelative(inc.detectedAt)}
-                        </span>
-                      </div>
-                      <h3 className="mt-2 text-[13px] font-medium text-foreground">
-                        {inc.title}
-                      </h3>
-                      <p className="mt-1 text-xs/relaxed text-muted-foreground">
-                        {inc.summary}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {inc.status === "open" ? (
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          onClick={() =>
-                            updateIncident.mutate({ id: inc.id, status: "investigating" })
-                          }
-                        >
-                          Investigate
-                        </Button>
-                      ) : null}
-                      {inc.status !== "resolved" ? (
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          onClick={() =>
-                            updateIncident.mutate({ id: inc.id, status: "resolved" })
-                          }
-                        >
-                          Resolve
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-3">
-            <h2 className="text-[14px] font-medium text-foreground">
-              Redacted runtime &amp; build logs
-            </h2>
-            {logsQuery.isLoading ? (
-              <CardListSkeleton rows={4} />
-            ) : projectLogs.length === 0 ? (
-              <EmptyState
-                title="No live logs available"
-                description="Connect Vercel, Render, or GitHub Actions logs on this project's services to inspect redacted build and runtime streams."
-              />
-            ) : (
-              <div className="max-h-112 space-y-1.5 overflow-y-auto rounded-xl border border-sf-line bg-sf-panel p-3.5 font-mono text-xs">
-                {projectLogs.slice(0, 60).map((log) => (
-                  <p key={log.id} className="break-words text-foreground/90">
-                    <span className="text-muted-foreground">
-                      {log.timestamp.slice(11, 19)} [{log.provider}]{" "}
-                    </span>
-                    <span
-                      className={
-                        log.level === "error"
-                          ? "text-status-alert"
-                          : log.level === "warn"
-                            ? "text-status-warn"
-                            : ""
-                      }
-                    >
-                      {log.message}
-                    </span>
-                  </p>
-                ))}
-              </div>
-            )}
-          </div>
-          </div>
-        </div>
+      {/* Scoped Project Connections */}
+      {tab === "connections" && orgId ? (
+        <ProjectConnectionsPanel
+          key={`conns:${project.id}`}
+          orgId={orgId}
+          orgSlug={orgSlug}
+          projectId={project.id}
+          projectName={project.name}
+          onOpenBoardAdd={() => openBoardTab(true)}
+        />
       ) : null}
 
       {/* Tab 5: Project Settings */}

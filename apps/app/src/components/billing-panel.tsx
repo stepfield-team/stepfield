@@ -31,6 +31,7 @@ import Buildings from "reicon-react/icons/Buildings";
 import Check from "reicon-react/icons/Check";
 import CreditCard from "reicon-react/icons/CreditCard";
 import Crown from "reicon-react/icons/Crown";
+import DocumentText from "reicon-react/icons/DocumentText";
 import Folder from "reicon-react/icons/Folder";
 import Plug from "reicon-react/icons/Plug";
 import Pulse from "reicon-react/icons/Pulse";
@@ -75,7 +76,10 @@ function formatMembersLimit(val: number | null): string {
 }
 
 function formatSimpleLimit(val: number | null): string {
-  return val === null ? "Unlimited" : `${val}`;
+  if (val === null) return "Unlimited";
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(val % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (val >= 1_000) return `${(val / 1_000).toFixed(val % 1_000 === 0 ? 0 : 1)}K`;
+  return `${val}`;
 }
 
 function renderInlineMeter(used: number, limit: number | null) {
@@ -102,28 +106,28 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
   starter: {
     heading: null,
     items: [
+      "Up to 250K logs/month (7-day retention)",
       "Read-only Remote MCP (6 tools)",
       "AES-256-GCM credential vault",
-      "GitHub, Vercel & Cloudflare DNS",
       "Live topology board & SSE logs",
     ],
   },
   pro: {
     heading: "Everything on Starter, plus:",
     items: [
+      "Up to 5M logs/month (30-day retention)",
       "Combined & project AI insights",
-      "30-day logs & 90-day audit trail",
-      "All 17 read-only providers",
-      "5m telemetry polling cadence",
+      "All 18 read-only cloud providers",
+      "90-day append-only audit trail",
     ],
   },
   team: {
     heading: "Everything on Pro, plus:",
     items: [
+      "Up to 25M logs/month (1-year retention)",
       "Per-workspace OAuth 2.1 MCP policies",
       "Unlimited orgs, projects & members",
-      "365-day logs & audit retention",
-      "2m telemetry polling cadence",
+      "365-day append-only audit trail",
     ],
   },
 };
@@ -692,6 +696,13 @@ export function BillingPanel({
       icon: Users,
       used: data.usage.members.used,
       limit: data.usage.members.limit,
+    },
+    {
+      id: "logs",
+      label: "Monthly logs",
+      icon: DocumentText,
+      used: data.usage.logsThisMonth?.used ?? 0,
+      limit: data.usage.logsThisMonth?.limit ?? data.entitlements.maxLogsPerMonth,
     },
   ];
 

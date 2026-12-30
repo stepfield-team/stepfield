@@ -38,15 +38,16 @@ export function loadDecryptedCredentials(
   return JSON.parse(json) as ConnectorCredentials;
 }
 
-function hasRefreshMechanism(creds: ConnectorCredentials): boolean {
+function hasRefreshMechanism(creds: ConnectorCredentials, provider?: string): boolean {
   return (
     Boolean(creds.refreshToken) ||
-    (creds.authMethod === "github_app" && Boolean(creds.installationId))
+    (creds.authMethod === "github_app" && Boolean(creds.installationId)) ||
+    (provider === "vercel" && creds.authMethod === "oauth" && Boolean(creds.installationId))
   );
 }
 
-function needsRefresh(creds: ConnectorCredentials): boolean {
-  if (!hasRefreshMechanism(creds)) return false;
+function needsRefresh(creds: ConnectorCredentials, provider?: string): boolean {
+  if (!hasRefreshMechanism(creds, provider)) return false;
   if (!creds.expiresAt) {
     // GitHub App installation tokens are strictly 1h; refresh if expiry wasn't persisted.
     return creds.authMethod === "github_app";
@@ -68,8 +69,8 @@ export async function getFreshCredentials(
 ): Promise<ConnectorCredentials> {
   const current = loadDecryptedCredentials(api, row);
   const shouldRefresh = options?.force
-    ? hasRefreshMechanism(current)
-    : needsRefresh(current);
+    ? hasRefreshMechanism(current, row.provider)
+    : needsRefresh(current, row.provider);
   if (!shouldRefresh || !isOAuthProviderId(row.provider) || !api.kekRing) {
     return current;
   }
@@ -120,6 +121,7 @@ export async function getFreshCredentials(
           encryptedPayload: envelope.encryptedPayload,
           wrappedDek: envelope.wrappedDek,
           kmsKeyVersion: envelope.kmsKeyVersion,
+          status: "active",
           updatedAt: new Date(),
         })
         .where(eq(providerConnections.id, row.id));

@@ -480,4 +480,72 @@ describe("@stepfield/telemetry spike detector", () => {
     });
     assert.equal(spikes.length, 0);
   });
+
+  it("normalizes signed dotted tokens and multi-word slugs without collapsing static endpoints", () => {
+    assert.equal(
+      normalizeRoutePattern(
+        "/api/lb/e/O_xBNk7XR7DdESsp.ag42M-Zpg_nhCGaga3uKASYmcQmNOK0oAfDnAelgf3aV7IhtOR1M",
+      ),
+      "/api/lb/e/:token",
+    );
+    assert.equal(normalizeRoutePattern("/api/watch/casshern-sins-j626"), "/api/watch/:slug");
+    assert.equal(normalizeRoutePattern("/api/watch/high-school-dxd"), "/api/watch/:slug");
+    assert.equal(
+      normalizeRoutePattern("/api/user/notifications/read-all"),
+      "/api/user/notifications/read-all",
+    );
+    assert.equal(
+      normalizeRoutePattern("/api/anime/12345/watch-order"),
+      "/api/anime/:id/watch-order",
+    );
+  });
+
+  it("ignores latency-only slow alerts on long-lived /api/inngest or /stream endpoints while keeping 5xx alerts", () => {
+    const spikes = detectTelemetrySpikes({
+      services: [
+        {
+          serviceId: "svc_ani",
+          serviceName: "anilight-api",
+          provider: "coolify",
+          projectId: "prj_ani",
+          kind: "api",
+        },
+      ],
+      routes: [
+        {
+          serviceId: "svc_ani",
+          provider: "coolify",
+          method: "POST",
+          routePattern: "/api/inngest",
+          requestCount: 38,
+          count2xx: 38,
+          count4xx: 0,
+          count5xx: 0,
+          p50Ms: 2288,
+          p95Ms: 10462,
+          p99Ms: 13627,
+          baselineP95Ms: 3040,
+          p95DeltaPct: 244,
+          isRegressed: true,
+        },
+        {
+          serviceId: "svc_ani",
+          provider: "coolify",
+          method: "GET",
+          routePattern: "/api/v1/logs/stream",
+          requestCount: 12,
+          count2xx: 12,
+          count4xx: 0,
+          count5xx: 0,
+          p50Ms: 30000,
+          p95Ms: 61990,
+          p99Ms: 62000,
+          baselineP95Ms: 10000,
+          p95DeltaPct: 520,
+          isRegressed: true,
+        },
+      ],
+    });
+    assert.equal(spikes.length, 0);
+  });
 });

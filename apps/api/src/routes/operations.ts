@@ -16,7 +16,7 @@ import {
   services,
   spendSnapshots,
 } from "@stepfield/db/schema";
-import { and, count, desc, eq, gte, inArray, isNotNull, ne, or } from "@stepfield/db/operators";
+import { and, count, desc, eq, gte, inArray, isNotNull, ne, or, sql } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { ApiEnvVariables, ApiServices } from "../context";
@@ -344,31 +344,106 @@ export function createOperationsRouter(api: ApiServices) {
     const actor = c.get("actor");
     const projectId = c.req.query("projectId")?.trim() || null;
     const originFilter = c.req.query("origin")?.trim() || null;
-    const limit = Math.min(Number(c.req.query("limit") ?? 50), 200);
+    const statusFilter = c.req.query("status")?.trim() || null;
+    const providerFilter = c.req.query("provider")?.trim() || null;
+    const environmentFilter = c.req.query("environment")?.trim() || null;
+    const searchFilter = c.req.query("search")?.trim() || null;
 
-    const conditions = [
+    const rawPage = Number(c.req.query("page") ?? 1);
+    const rawPageSize = Number(c.req.query("pageSize") ?? c.req.query("limit") ?? 25);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+    const pageSize =
+      Number.isFinite(rawPageSize) && rawPageSize >= 1
+        ? Math.min(200, Math.floor(rawPageSize))
+        : 25;
+    const offset = (page - 1) * pageSize;
+
+    const baseConditions = [
       eq(deployments.organizationId, actor.organizationId),
       ne(deployments.origin, "legacy_unscoped"),
       isNotNull(deployments.projectId),
     ];
     if (projectId) {
       const projectSvcIds = await listProjectServiceIds(api.db, actor.organizationId, projectId);
-      conditions.push(
+      baseConditions.push(
         projectSvcIds.length > 0
           ? or(eq(deployments.projectId, projectId), inArray(deployments.serviceId, projectSvcIds))!
           : eq(deployments.projectId, projectId),
       );
     }
     if (originFilter === "github_repo" || originFilter === "provider_sync") {
-      conditions.push(eq(deployments.origin, originFilter));
+      baseConditions.push(eq(deployments.origin, originFilter));
+    }
+    if (providerFilter && providerFilter !== "all") {
+      baseConditions.push(eq(deployments.provider, providerFilter));
+    }
+    if (environmentFilter && environmentFilter !== "all") {
+      baseConditions.push(eq(deployments.environment, environmentFilter));
+    }
+    if (searchFilter) {
+      const pattern = `%${searchFilter.replace(/[%_\\]/g, "\\$&")}%`;
+      baseConditions.push(
+        sql`(
+          coalesce(${deployments.commitSha}, '') ILIKE ${pattern}
+          OR coalesce(${deployments.commitMessage}, '') ILIKE ${pattern}
+          OR coalesce(${deployments.branch}, '') ILIKE ${pattern}
+          OR ${deployments.provider} ILIKE ${pattern}
+          OR ${deployments.environment} ILIKE ${pattern}
+          OR ${deployments.externalDeploymentId} ILIKE ${pattern}
+        )`,
+      );
     }
 
-    const rows = await api.db
-      .select()
-      .from(deployments)
-      .where(and(...conditions))
-      .orderBy(desc(deployments.startedAt))
-      .limit(Number.isFinite(limit) && limit > 0 ? limit : 50);
+    const filteredConditions = [...baseConditions];
+    if (statusFilter === "building") {
+      filteredConditions.push(inArray(deployments.status, ["building", "queued"]));
+    } else if (
+      statusFilter === "ready" ||
+      statusFilter === "error" ||
+      statusFilter === "canceled" ||
+      statusFilter === "rolled_back"
+    ) {
+      filteredConditions.push(eq(deployments.status, statusFilter));
+    }
+
+    const [rows, statusCountRows] = await Promise.all([
+      api.db
+        .select()
+        .from(deployments)
+        .where(and(...filteredConditions))
+        .orderBy(desc(deployments.startedAt))
+        .limit(pageSize)
+        .offset(offset),
+      api.db
+        .select({
+          status: deployments.status,
+          cnt: count(),
+        })
+        .from(deployments)
+        .where(and(...baseConditions))
+        .groupBy(deployments.status),
+    ]);
+
+    const countsByStatus = { all: 0, ready: 0, building: 0, error: 0 };
+    for (const r of statusCountRows) {
+      const n = Number(r.cnt ?? 0);
+      countsByStatus.all += n;
+      if (r.status === "ready") countsByStatus.ready += n;
+      else if (r.status === "building" || r.status === "queued") countsByStatus.building += n;
+      else if (r.status === "error") countsByStatus.error += n;
+    }
+
+    const total =
+      statusFilter === "ready"
+        ? countsByStatus.ready
+        : statusFilter === "building"
+          ? countsByStatus.building
+          : statusFilter === "error"
+            ? countsByStatus.error
+            : statusFilter === "canceled" || statusFilter === "rolled_back"
+              ? Number(statusCountRows.find((r) => r.status === statusFilter)?.cnt ?? 0)
+              : countsByStatus.all;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
     return c.json({
       items: rows.map((d) => ({
@@ -376,6 +451,11 @@ export function createOperationsRouter(api: ApiServices) {
         startedAt: d.startedAt.toISOString(),
         finishedAt: d.finishedAt ? d.finishedAt.toISOString() : null,
       })),
+      page,
+      pageSize,
+      total,
+      totalPages,
+      countsByStatus,
     });
   });
 
@@ -764,50 +844,97 @@ export function createOperationsRouter(api: ApiServices) {
     const deploymentId = c.req.query("deploymentId")?.trim() || undefined;
     const projectId = c.req.query("projectId")?.trim() || null;
     const serviceId = c.req.query("serviceId")?.trim() || null;
+    const providerRaw = c.req.query("provider")?.trim() || null;
+    const provider = providerRaw && providerRaw !== "all" ? (providerRaw as ProviderId) : null;
     const routePattern = c.req.query("routePattern")?.trim() || null;
     const search = c.req.query("search")?.trim() || null;
     const rawLevel = c.req.query("level")?.trim() || null;
     const level =
       rawLevel === "info" || rawLevel === "warn" || rawLevel === "error" ? rawLevel : null;
-    const limit = Math.min(Number(c.req.query("limit") ?? 150), 500);
+    const rawStatusClass = c.req.query("statusClass")?.trim() || null;
+    const statusClass =
+      rawStatusClass === "2xx" ||
+      rawStatusClass === "3xx" ||
+      rawStatusClass === "4xx" ||
+      rawStatusClass === "5xx"
+        ? rawStatusClass
+        : null;
+    const rangeParam = c.req.query("range")?.trim() || "all";
+
+    const rawPage = Number(c.req.query("page") ?? 1);
+    const rawPageSize = Number(c.req.query("pageSize") ?? c.req.query("limit") ?? 50);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+    const pageSize =
+      Number.isFinite(rawPageSize) && rawPageSize >= 1
+        ? Math.min(200, Math.floor(rawPageSize))
+        : 50;
+    const offset = (page - 1) * pageSize;
 
     const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
     const retentionDays = planCtx.entitlements.logRetentionDays;
-    const retentionSince = new Date(Date.now() - retentionDays * 86_400_000);
+    const retentionMs = retentionDays * 86_400_000;
+    const rangeMsMap: Record<string, number> = {
+      "1h": 3_600_000,
+      "6h": 6 * 3_600_000,
+      "24h": 86_400_000,
+      "7d": 7 * 86_400_000,
+      "30d": 30 * 86_400_000,
+    };
+    const requestedWindowMs = rangeMsMap[rangeParam] ?? retentionMs;
+    const effectiveSince = new Date(Date.now() - Math.min(requestedWindowMs, retentionMs));
 
-    // 1. Prefer ClickHouse persistent plan-retained redacted logs (enforces org plan retentionDays)
+    // 1. Strictly prefer ClickHouse persistent plan-retained redacted logs (enforces org plan retentionDays)
     if (api.telemetry.clickhouse.isConfigured() && !deploymentId) {
       try {
-        const chLogs = await api.telemetry.clickhouse.queryLogs({
+        const projectSvcIds =
+          projectId && !serviceId
+            ? await listProjectServiceIds(api.db, actor.organizationId, projectId)
+            : [];
+        const chPage = await api.telemetry.clickhouse.queryLogsPage({
           orgId: actor.organizationId,
           projectId,
           serviceId,
+          serviceIds: projectSvcIds.length > 0 ? projectSvcIds : undefined,
+          provider,
           level,
+          statusClass,
           routePattern,
           search,
-          since: retentionSince,
-          limit,
+          since: effectiveSince,
+          limit: pageSize,
+          offset,
         });
-        if (chLogs.length > 0) {
-          return c.json({
-            items: chLogs.map((row) => ({
-              id: row.id,
-              timestamp: row.timestamp,
-              level: row.level,
-              provider: row.provider,
-              serviceName: row.serviceName,
-              deploymentId: row.deploymentId,
-              message: row.message,
-            })),
-            retentionDays,
-            planTier: planCtx.plan,
-            source: "clickhouse" as const,
-          });
-        }
+        const totalPages = Math.max(1, Math.ceil(chPage.total / pageSize));
+        return c.json({
+          items: chPage.items.map((row) => ({
+            id: row.id,
+            timestamp: row.timestamp,
+            level: row.level,
+            provider: row.provider,
+            serviceId: row.serviceId,
+            serviceName: row.serviceName,
+            deploymentId: row.deploymentId,
+            routePattern: row.routePattern,
+            method: row.method,
+            statusCode: row.statusCode,
+            durationMs: row.durationMs,
+            message: row.message,
+          })),
+          page,
+          pageSize,
+          total: chPage.total,
+          totalPages,
+          countsByLevel: chPage.countsByLevel,
+          retentionDays,
+          planTier: planCtx.plan,
+          source: "clickhouse" as const,
+        });
       } catch {
-        // Gracefully fall through to live provider tailing when ClickHouse is unreachable.
+        // Gracefully fall through to live provider tailing only when ClickHouse is unreachable.
       }
     }
+
+    const limit = pageSize;
 
     const entries: LogEntry[] = [];
 

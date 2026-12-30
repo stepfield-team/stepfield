@@ -44,6 +44,39 @@ export interface QueriedHttpBucket {
   p99Ms: number | null;
 }
 
+export interface QueryLogsInput {
+  minStatus?: number;
+  minDuration?: number;
+  field?: string;
+  value?: string;
+  histogram?: Array<{ time: number; count: number }>;
+  bucketSeconds?: number;
+  orgId: string;
+  projectId?: string | null;
+  serviceId?: string | null;
+  serviceIds?: readonly string[];
+  provider?: ProviderId | null;
+  level?: "info" | "warn" | "error" | null;
+  statusClass?: "2xx" | "3xx" | "4xx" | "5xx" | null;
+  routePattern?: string | null;
+  search?: string | null;
+  since: Date;
+  until?: Date | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface PaginatedLogsResult {
+  items: QueriedLogRow[];
+  total: number;
+  countsByLevel: {
+    all: number;
+    info: number;
+    warn: number;
+    error: number;
+  };
+}
+
 export interface ClickHouseStore {
   isConfigured(): boolean;
   ping(): Promise<boolean>;
@@ -63,22 +96,13 @@ export interface ClickHouseStore {
     route?: string;
     minDuration?: number;
   }): Promise<TraceSpan[]>;
-  queryLogs(args: {
-    minStatus?: number;
-    minDuration?: number;
-    field?: string;
-    value?: string;
-    histogram?: Array<{ time: number; count: number }>;
-    bucketSeconds?: number;
+  queryLogs(args: QueryLogsInput): Promise<QueriedLogRow[]>;
+  queryLogsPage(args: QueryLogsInput): Promise<PaginatedLogsResult>;
+  queryDataCoverage(args: {
     orgId: string;
     projectId?: string | null;
-    serviceId?: string | null;
-    level?: "info" | "warn" | "error" | null;
-    routePattern?: string | null;
-    search?: string | null;
-    since: Date;
-    limit?: number;
-  }): Promise<QueriedLogRow[]>;
+    serviceIds?: readonly string[];
+  }): Promise<{ earliestAt: Date | null }>;
   queryRouteStats(args: {
     orgId: string;
     serviceIds?: readonly string[];
@@ -390,6 +414,7 @@ export function createClickHouseStore(options: {
     async queryLogs(args): Promise<QueriedLogRow[]> {
       if (!baseUrl) return [];
       const limit = Math.max(1, Math.min(500, args.limit ?? 150));
+      const offset = Math.max(0, Math.floor(args.offset ?? 0));
       const where = [
         "org_id = {orgId:String}",
         "ts >= parseDateTime64BestEffort({since:String}, 3, 'UTC')",
@@ -399,19 +424,45 @@ export function createClickHouseStore(options: {
         orgId: args.orgId,
         since: args.since.toISOString(),
         limit: String(limit),
+        offset: String(offset),
       };
 
-      if (args.projectId) {
-        where.push("project_id = {projectId:String}");
-        params.projectId = args.projectId;
+      if (args.until) {
+        where.push("ts <= parseDateTime64BestEffort({until:String}, 3, 'UTC')");
+        params.until = args.until.toISOString();
       }
       if (args.serviceId) {
         where.push("service_id = {serviceId:String}");
         params.serviceId = args.serviceId;
+      } else if (args.serviceIds && args.serviceIds.length > 0 && args.projectId) {
+        where.push(
+          "(project_id = {projectId:String} OR has(splitByChar(',', {serviceIds:String}), service_id))",
+        );
+        params.projectId = args.projectId;
+        params.serviceIds = args.serviceIds.join(",");
+      } else if (args.serviceIds && args.serviceIds.length > 0) {
+        where.push("has(splitByChar(',', {serviceIds:String}), service_id)");
+        params.serviceIds = args.serviceIds.join(",");
+      } else if (args.projectId) {
+        where.push("project_id = {projectId:String}");
+        params.projectId = args.projectId;
+      }
+      if (args.provider) {
+        where.push("provider = {provider:String}");
+        params.provider = args.provider;
       }
       if (args.level) {
         where.push("level = {level:String}");
         params.level = args.level;
+      }
+      if (args.statusClass === "2xx") {
+        where.push("status_code >= 200 AND status_code < 300");
+      } else if (args.statusClass === "3xx") {
+        where.push("status_code >= 300 AND status_code < 400");
+      } else if (args.statusClass === "4xx") {
+        where.push("status_code >= 400 AND status_code < 500");
+      } else if (args.statusClass === "5xx") {
+        where.push("status_code >= 500");
       }
       if (args.routePattern) {
         where.push("route_pattern = {routePattern:String}");
@@ -468,6 +519,7 @@ export function createClickHouseStore(options: {
         WHERE ${where.join(" AND ")}
         ORDER BY ts DESC
         LIMIT {limit:UInt32}
+        OFFSET {offset:UInt32}
       `;
 
       const rows = await queryJson<{
@@ -501,9 +553,134 @@ export function createClickHouseStore(options: {
       }));
     },
 
+    async queryLogsPage(args): Promise<PaginatedLogsResult> {
+      if (!baseUrl) {
+        return { items: [], total: 0, countsByLevel: { all: 0, info: 0, warn: 0, error: 0 } };
+      }
+      const baseWhere = [
+        "org_id = {orgId:String}",
+        "ts >= parseDateTime64BestEffort({since:String}, 3, 'UTC')",
+        "expires_at > now()",
+      ];
+      const countParams: Record<string, string> = {
+        orgId: args.orgId,
+        since: args.since.toISOString(),
+      };
+      if (args.until) {
+        baseWhere.push("ts <= parseDateTime64BestEffort({until:String}, 3, 'UTC')");
+        countParams.until = args.until.toISOString();
+      }
+      if (args.serviceId) {
+        baseWhere.push("service_id = {serviceId:String}");
+        countParams.serviceId = args.serviceId;
+      } else if (args.serviceIds && args.serviceIds.length > 0 && args.projectId) {
+        baseWhere.push(
+          "(project_id = {projectId:String} OR has(splitByChar(',', {serviceIds:String}), service_id))",
+        );
+        countParams.projectId = args.projectId;
+        countParams.serviceIds = args.serviceIds.join(",");
+      } else if (args.serviceIds && args.serviceIds.length > 0) {
+        baseWhere.push("has(splitByChar(',', {serviceIds:String}), service_id)");
+        countParams.serviceIds = args.serviceIds.join(",");
+      } else if (args.projectId) {
+        baseWhere.push("project_id = {projectId:String}");
+        countParams.projectId = args.projectId;
+      }
+      if (args.provider) {
+        baseWhere.push("provider = {provider:String}");
+        countParams.provider = args.provider;
+      }
+      if (args.statusClass === "2xx") {
+        baseWhere.push("status_code >= 200 AND status_code < 300");
+      } else if (args.statusClass === "3xx") {
+        baseWhere.push("status_code >= 300 AND status_code < 400");
+      } else if (args.statusClass === "4xx") {
+        baseWhere.push("status_code >= 400 AND status_code < 500");
+      } else if (args.statusClass === "5xx") {
+        baseWhere.push("status_code >= 500");
+      }
+      if (args.routePattern) {
+        baseWhere.push("route_pattern = {routePattern:String}");
+        countParams.routePattern = args.routePattern;
+      }
+      if (args.search?.trim()) {
+        baseWhere.push(
+          "(positionCaseInsensitive(message, {search:String}) > 0 OR positionCaseInsensitive(service_name, {search:String}) > 0 OR positionCaseInsensitive(route_pattern, {search:String}) > 0)",
+        );
+        countParams.search = args.search.trim();
+      }
+
+      const [items, levelRows] = await Promise.all([
+        this.queryLogs(args),
+        queryJson<{
+          all_cnt: number;
+          info_cnt: number;
+          warn_cnt: number;
+          error_cnt: number;
+        }>(
+          `
+          SELECT
+            toUInt64(count()) AS all_cnt,
+            toUInt64(countIf(level = 'info')) AS info_cnt,
+            toUInt64(countIf(level = 'warn')) AS warn_cnt,
+            toUInt64(countIf(level = 'error')) AS error_cnt
+          FROM ${db}.sf_logs FINAL
+          WHERE ${baseWhere.join(" AND ")}
+          `,
+          countParams,
+        ),
+      ]);
+
+      const agg = levelRows[0];
+      const countsByLevel = {
+        all: Number(agg?.all_cnt ?? 0),
+        info: Number(agg?.info_cnt ?? 0),
+        warn: Number(agg?.warn_cnt ?? 0),
+        error: Number(agg?.error_cnt ?? 0),
+      };
+      const total = args.level ? countsByLevel[args.level] : countsByLevel.all;
+      return { items, total, countsByLevel };
+    },
+
+    async queryDataCoverage(args): Promise<{ earliestAt: Date | null }> {
+      if (!baseUrl) return { earliestAt: null };
+      const where = ["org_id = {orgId:String}", "expires_at > now()"];
+      const params: Record<string, string> = { orgId: args.orgId };
+      if (args.serviceIds && args.serviceIds.length > 0 && args.projectId) {
+        where.push(
+          "(project_id = {projectId:String} OR has(splitByChar(',', {serviceIds:String}), service_id))",
+        );
+        params.projectId = args.projectId;
+        params.serviceIds = args.serviceIds.join(",");
+      } else if (args.serviceIds && args.serviceIds.length > 0) {
+        where.push("has(splitByChar(',', {serviceIds:String}), service_id)");
+        params.serviceIds = args.serviceIds.join(",");
+      } else if (args.projectId) {
+        where.push("project_id = {projectId:String}");
+        params.projectId = args.projectId;
+      }
+
+      const [logRows, routeRows] = await Promise.all([
+        queryJson<{ min_ms: number }>(
+          `SELECT toUnixTimestamp64Milli(min(ts)) AS min_ms FROM ${db}.sf_logs WHERE ${where.join(" AND ")}`,
+          params,
+        ).catch(() => []),
+        queryJson<{ min_ms: number }>(
+          `SELECT toUnixTimestamp64Milli(min(ts)) AS min_ms FROM ${db}.sf_http_route_events WHERE ${where.join(" AND ")}`,
+          params,
+        ).catch(() => []),
+      ]);
+
+      const candidates = [Number(logRows[0]?.min_ms ?? 0), Number(routeRows[0]?.min_ms ?? 0)].filter(
+        (ms) => Number.isFinite(ms) && ms > Date.UTC(2015, 0, 1),
+      );
+      if (candidates.length === 0) return { earliestAt: null };
+      return { earliestAt: new Date(Math.min(...candidates)) };
+    },
+
     async queryRouteStats(args): Promise<QueriedRouteStat[]> {
       if (!baseUrl) return [];
-      const limit = Math.max(1, Math.min(50, args.limit ?? 25));
+      const limit = Math.max(1, Math.min(100, args.limit ?? 50));
       const baseWhere = ["org_id = {orgId:String}", "expires_at > now()"];
       const params: Record<string, string> = {
         orgId: args.orgId,

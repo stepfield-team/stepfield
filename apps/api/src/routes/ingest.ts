@@ -12,6 +12,7 @@ import {
 } from "@stepfield/telemetry";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { getOrgPlanContext } from "../lib/billing";
+import { enforceLogIngestionQuota } from "../lib/log-quota";
 import { ingestDigest } from "../lib/monitoring";
 
 async function boundedBody(request: Request) {
@@ -170,11 +171,33 @@ export function createIngestRouter(api: ApiServices) {
         await run();
         await api.redis.set(key, "1", "EX", 600);
       };
+      let logEventsToWrite = normalized.logEvents;
+      if (logEventsToWrite.length > 0) {
+        const quotaDecision = await enforceLogIngestionQuota(
+          api.redis,
+          scope.orgId,
+          logEventsToWrite,
+          entitlements,
+        );
+        if (quotaDecision.allowed.length === 0 && points.length === 0 && batch.spans.length === 0) {
+          c.header("Retry-After", quotaDecision.limitHit === "hourly" ? "300" : "3600");
+          return c.json(
+            {
+              error: "log_quota_exceeded",
+              scope: quotaDecision.limitHit,
+              monthlyLimit: quotaDecision.monthlyLimit,
+            },
+            429,
+          );
+        }
+        logEventsToWrite = quotaDecision.allowed;
+      }
+
       if (points.length) await write("metrics", () => vm.writeMetrics(points));
       if (batch.spans.length)
         await write("spans", () => clickhouse.insertSpans(tenant, batch.spans));
-      if (normalized.logEvents.length)
-        await write("logs", () => clickhouse.insertLogs(normalized.logEvents));
+      if (logEventsToWrite.length)
+        await write("logs", () => clickhouse.insertLogs(logEventsToWrite));
       if (normalized.routeEvents.length)
         await write("routes", () => clickhouse.insertRouteEvents(normalized.routeEvents));
       await api.db

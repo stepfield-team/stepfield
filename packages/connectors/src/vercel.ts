@@ -35,6 +35,17 @@ function mapVercelState(
   }
 }
 
+async function describeVercelApiError(prefix: string, res: Response): Promise<string> {
+  const body = (await res.json().catch(() => null)) as {
+    error?: { code?: string; message?: string; invalidToken?: boolean };
+  } | null;
+  const code = body?.error?.code;
+  const msg = body?.error?.message;
+  const invalidFlag = body?.error?.invalidToken ? "invalidToken" : null;
+  const parts = [String(res.status), code, invalidFlag].filter(Boolean).join(", ");
+  return msg ? `${prefix} (${parts}): ${msg}` : `${prefix} (${parts})`;
+}
+
 export function createVercelConnector(
   fetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
@@ -199,12 +210,24 @@ export function createVercelConnector(
 
     async listResources(creds: ConnectorCredentials): Promise<SyncedService[]> {
       const headers = { Authorization: `Bearer ${creds.token}` };
-      const res = await fetchImpl(
+      let res = await fetchImpl(
         `${VERCEL_API}${appendTeamId("/v9/projects?limit=50", creds.teamId)}`,
         { headers },
       );
+      if (res.status === 403 && creds.teamId) {
+        const clone = res.clone();
+        const errBody = (await clone.json().catch(() => null)) as {
+          error?: { code?: string; invalidToken?: boolean };
+        } | null;
+        if (!errBody?.error?.invalidToken && errBody?.error?.code !== "invalid_token") {
+          const fallbackRes = await fetchImpl(`${VERCEL_API}/v9/projects?limit=50`, { headers });
+          if (fallbackRes.ok) {
+            res = fallbackRes;
+          }
+        }
+      }
       if (!res.ok) {
-        throw new Error(`Vercel listResources failed (${res.status})`);
+        throw new Error(await describeVercelApiError("Vercel listResources failed", res));
       }
       const data = (await res.json()) as {
         projects?: Array<{
@@ -414,12 +437,26 @@ export function createVercelConnector(
       if (options?.resourceId) {
         path += `&projectId=${encodeURIComponent(options.resourceId)}`;
       }
-      const res = await fetchImpl(
+      let res = await fetchImpl(
         `${VERCEL_API}${appendTeamId(path, creds.teamId)}`,
         { headers: { Authorization: `Bearer ${creds.token}` } },
       );
+      if (res.status === 403 && creds.teamId) {
+        const clone = res.clone();
+        const errBody = (await clone.json().catch(() => null)) as {
+          error?: { code?: string; invalidToken?: boolean };
+        } | null;
+        if (!errBody?.error?.invalidToken && errBody?.error?.code !== "invalid_token") {
+          const fallbackRes = await fetchImpl(`${VERCEL_API}${path}`, {
+            headers: { Authorization: `Bearer ${creds.token}` },
+          });
+          if (fallbackRes.ok) {
+            res = fallbackRes;
+          }
+        }
+      }
       if (!res.ok) {
-        throw new Error(`Vercel listDeployments failed (${res.status})`);
+        throw new Error(await describeVercelApiError("Vercel listDeployments failed", res));
       }
       const data = (await res.json()) as {
         deployments?: Array<{

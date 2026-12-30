@@ -17,6 +17,7 @@ import {
   type VerifyCheckoutInput,
 } from "@stepfield/contracts/billing";
 import type { StepfieldDb } from "@stepfield/db/client";
+import type { Redis } from "ioredis";
 import { and, count, desc, eq } from "@stepfield/db/operators";
 import {
   billingInvoices,
@@ -36,6 +37,7 @@ import {
   mapDodoSubscriptionStatus,
   type DodoBillingService,
 } from "./dodo-payments";
+import { getMonthlyLogUsage } from "./log-quota";
 
 function normalizeBillingCycle(raw: unknown): BillingCycle | null {
   return raw === "monthly" || raw === "annual" ? raw : null;
@@ -221,8 +223,9 @@ export async function getOrgBillingSummary(
   userId?: string | null,
   dodoBilling?: DodoBillingService,
   actorRole?: string | null,
+  redis?: Redis,
 ): Promise<BillingSummary> {
-  const [planCtx, projectRow, connRow, svcRow, memberRow, ownerOrgs, invoiceRows] =
+  const [planCtx, projectRow, connRow, svcRow, memberRow, ownerOrgs, invoiceRows, logsThisMonthUsed] =
     await Promise.all([
       getOrgPlanContext(db, organizationId),
       db
@@ -260,6 +263,7 @@ export async function getOrgBillingSummary(
         .where(eq(billingInvoices.organizationId, organizationId))
         .orderBy(desc(billingInvoices.createdAt))
         .limit(20),
+      getMonthlyLogUsage(redis, organizationId),
     ]);
 
   const effectiveOwnerPlan = userId
@@ -339,6 +343,8 @@ export async function getOrgBillingSummary(
       metricRetentionDays: entitlements.metricRetentionDays,
       telemetryPollIntervalMinutes: entitlements.telemetryPollIntervalMinutes,
       maxLogLinesPerPoll: entitlements.maxLogLinesPerPoll,
+      maxLogsPerMonth: entitlements.maxLogsPerMonth,
+      maxLogsPerHour: entitlements.maxLogsPerHour,
       auditRetentionDays: entitlements.auditRetentionDays,
       aiInsightsEnabled: entitlements.aiInsightsEnabled,
       customMcpPoliciesEnabled: entitlements.customMcpPoliciesEnabled,
@@ -363,6 +369,10 @@ export async function getOrgBillingSummary(
       members: {
         used: Number(memberRow[0]?.v ?? 0),
         limit: entitlements.maxMembersPerOrg,
+      },
+      logsThisMonth: {
+        used: logsThisMonthUsed,
+        limit: entitlements.maxLogsPerMonth,
       },
     },
     invoices,

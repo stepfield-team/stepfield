@@ -1768,4 +1768,69 @@ describe("Phase 1 zero-extra-analytics telemetry & log-derived endpoint APM", ()
     assert.equal(parsedSupa.status, 200);
     assert.equal(parsedSupa.durationMs, 14.5);
   });
+
+  it("refreshes Vercel OAuth tokens via refresh_token or installation client_credentials and falls back on teamId 403", async () => {
+    const calls: Array<{ url: string; body: string; auth: string | null }> = [];
+    const { refreshOAuthCredentials } = await import("./oauth");
+
+    const refreshedByInstall = await refreshOAuthCredentials({
+      provider: "vercel",
+      env: {
+        vercelOauthClientId: "oac_test",
+        vercelOauthClientSecret: "sec_test",
+      },
+      creds: {
+        token: "old_tok",
+        authMethod: "oauth",
+        installationId: "icfg_123",
+        teamId: "team_abc",
+      },
+      fetchImpl: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          url: String(url),
+          body: String(init?.body ?? ""),
+          auth: headers.get("Authorization"),
+        });
+        return new Response(
+          JSON.stringify({
+            access_token: "fresh_vercel_tok",
+            expires_in: 3600,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    assert.equal(refreshedByInstall?.token, "fresh_vercel_tok");
+    assert.equal(refreshedByInstall?.teamId, "team_abc");
+    assert.equal(refreshedByInstall?.installationId, "icfg_123");
+    assert.ok(calls[0]?.body.includes("grant_type=client_credentials"));
+    assert.ok(calls[0]?.body.includes("installation_id=icfg_123"));
+    assert.ok(calls[0]?.auth?.startsWith("Basic "));
+
+    const vercel = getConnector("vercel", async (url) => {
+      const target = String(url);
+      if (target.includes("teamId=team_abc")) {
+        return new Response(
+          JSON.stringify({ error: { code: "forbidden", message: "Scope mismatch" } }),
+          { status: 403 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          projects: [
+            {
+              id: "prj_v1",
+              name: "web-app",
+              targets: { production: { readyState: "READY", url: "web-app.vercel.app" } },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const list = await vercel.listResources({ token: "fresh_vercel_tok", teamId: "team_abc" });
+    assert.equal(list.length, 1);
+    assert.equal(list[0]?.name, "web-app");
+  });
 });

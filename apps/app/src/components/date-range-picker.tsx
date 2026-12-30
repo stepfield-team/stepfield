@@ -133,7 +133,7 @@ export function DateRangePicker({
         <button
           type="button"
           aria-label="Select date range"
-          className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-xl border border-sf-line-strong bg-sf-control px-3 text-xs font-medium text-foreground transition-colors hover:bg-sf-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-sf-line-strong bg-sf-control px-3 text-xs font-medium text-foreground transition-colors hover:bg-sf-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           <Calendar className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden />
           <span className="whitespace-nowrap">{formatDateRangeLabel(value)}</span>

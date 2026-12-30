@@ -325,8 +325,12 @@ export const api = {
       {},
       orgId,
     ),
-  listConnections: (orgId?: string) =>
-    apiRequest<{ items: ConnectionSummary[] }>("/api/v1/connections", {}, orgId),
+  listConnections: (orgId?: string, projectId?: string | null) =>
+    apiRequest<{ items: ConnectionSummary[] }>(
+      withProject("/api/v1/connections", projectId),
+      {},
+      orgId,
+    ),
   createConnection: (input: CreateConnectionInput, orgId?: string) =>
     apiRequest<ConnectionUpsertResult>(
       "/api/v1/connections",
@@ -360,16 +364,44 @@ export const api = {
   listDeployments: (
     orgId?: string,
     projectId?: string | null,
-    origin?: "all" | "github_repo" | "provider_sync",
-  ) =>
-    apiRequest<{ items: Deployment[] }>(
-      withProject("/api/v1/deployments", projectId, {
-        limit: 100,
-        ...(origin && origin !== "all" ? { origin } : {}),
-      }),
-      {},
-      orgId,
-    ),
+    originOrOpts?:
+      | "all"
+      | "github_repo"
+      | "provider_sync"
+      | {
+          origin?: "all" | "github_repo" | "provider_sync";
+          status?: string | null;
+          provider?: string | null;
+          environment?: string | null;
+          search?: string | null;
+          page?: number;
+          pageSize?: number;
+          limit?: number;
+        },
+  ) => {
+    const opts =
+      typeof originOrOpts === "string" || originOrOpts === undefined
+        ? { origin: originOrOpts }
+        : originOrOpts;
+    const extra: Record<string, string | number> = {};
+    if (opts.page !== undefined) extra.page = opts.page;
+    if (opts.pageSize !== undefined) extra.pageSize = opts.pageSize;
+    else if (opts.limit !== undefined) extra.limit = opts.limit;
+    else extra.limit = 100;
+    if (opts.origin && opts.origin !== "all") extra.origin = opts.origin;
+    if (opts.status && opts.status !== "all") extra.status = opts.status;
+    if (opts.provider && opts.provider !== "all") extra.provider = opts.provider;
+    if (opts.environment && opts.environment !== "all") extra.environment = opts.environment;
+    if (opts.search?.trim()) extra.search = opts.search.trim();
+    return apiRequest<{
+      items: Deployment[];
+      page?: number;
+      pageSize?: number;
+      total?: number;
+      totalPages?: number;
+      countsByStatus?: { all: number; ready: number; building: number; error: number };
+    }>(withProject("/api/v1/deployments", projectId, extra), {}, orgId);
+  },
   listIncidents: (orgId?: string, projectId?: string | null) =>
     apiRequest<{ items: Incident[] }>(withProject("/api/v1/incidents", projectId), {}, orgId),
   updateIncident: (
@@ -390,9 +422,14 @@ export const api = {
       | null
       | {
           serviceId?: string | null;
+          provider?: string | null;
           routePattern?: string | null;
           level?: "info" | "warn" | "error" | null;
+          statusClass?: "2xx" | "3xx" | "4xx" | "5xx" | null;
+          range?: "1h" | "6h" | "24h" | "7d" | "30d" | "all";
           search?: string | null;
+          page?: number;
+          pageSize?: number;
           limit?: number;
         },
   ) => {
@@ -400,13 +437,24 @@ export const api = {
       typeof serviceIdOrOpts === "string" || serviceIdOrOpts === null || serviceIdOrOpts === undefined
         ? { serviceId: serviceIdOrOpts ?? null }
         : serviceIdOrOpts;
-    const extra: Record<string, string | number> = { limit: opts.limit ?? 150 };
+    const extra: Record<string, string | number> = {};
+    if (opts.page !== undefined) extra.page = opts.page;
+    if (opts.pageSize !== undefined) extra.pageSize = opts.pageSize;
+    else extra.limit = opts.limit ?? 150;
     if (opts.serviceId) extra.serviceId = opts.serviceId;
+    if (opts.provider && opts.provider !== "all") extra.provider = opts.provider;
     if (opts.routePattern) extra.routePattern = opts.routePattern;
     if (opts.level) extra.level = opts.level;
+    if (opts.statusClass) extra.statusClass = opts.statusClass;
+    if (opts.range && opts.range !== "all") extra.range = opts.range;
     if (opts.search?.trim()) extra.search = opts.search.trim();
     return apiRequest<{
       items: LogEntry[];
+      page?: number;
+      pageSize?: number;
+      total?: number;
+      totalPages?: number;
+      countsByLevel?: { all: number; info: number; warn: number; error: number };
       retentionDays?: number;
       planTier?: string;
       source?: "clickhouse" | "live_tail";
@@ -417,10 +465,10 @@ export const api = {
 
   // Unified Analytics (All Projects Combined & Project-Wise)
   getAnalyticsSummary: (
-    range: AnalyticsRange = "14d",
+    range: AnalyticsRange | "auto" = "auto",
     projectId?: string | null,
     orgId?: string,
-    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity },
+    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity | null },
   ) => {
     const extra: Record<string, string | number> = { range };
     if (windowOpts?.from) extra.from = windowOpts.from;
@@ -443,10 +491,10 @@ export const api = {
       orgId,
     ),
   refreshAnalytics: (
-    range: AnalyticsRange = "14d",
+    range: AnalyticsRange | "auto" = "auto",
     projectId?: string | null,
     orgId?: string,
-    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity },
+    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity | null },
   ) => {
     const extra: Record<string, string | number> = { range };
     if (windowOpts?.from) extra.from = windowOpts.from;

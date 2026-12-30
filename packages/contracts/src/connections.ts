@@ -55,6 +55,17 @@ export const ConnectionSummarySchema = z.object({
   lastSyncedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  projectServiceCount: z.number().int().optional(),
+  projectServices: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        kind: z.string(),
+        status: z.string(),
+      }),
+    )
+    .optional(),
 });
 export type ConnectionSummary = z.infer<typeof ConnectionSummarySchema>;
 

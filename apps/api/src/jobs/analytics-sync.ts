@@ -27,6 +27,7 @@ import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials } from "../lib/credentials";
+import { enforceLogIngestionQuota } from "../lib/log-quota";
 import { runOrganizationSyntheticProbes } from "./synthetic-probes";
 
 const MANUAL_COOLDOWN_SEC = 10;
@@ -575,7 +576,7 @@ export async function syncOrganizationAnalytics(
                 Boolean(s.projectId || primaryProjectByService.has(s.id)) &&
                 logEligibleKinds.has(s.kind),
             )
-            .slice(0, 20);
+            .slice(0, 40);
 
           const logQueue = [...targetSvcs];
           const logWorkers = Array.from(
@@ -626,7 +627,7 @@ export async function syncOrganizationAnalytics(
                   const rawMeta = (svc.metadata ?? {}) as Record<string, unknown>;
                   const logLimit = shouldDeepBackfill
                     ? Math.min(5000, Math.max(2500, entitlements.maxLogLinesPerPoll * 5))
-                    : Math.min(1000, entitlements.maxLogLinesPerPoll);
+                    : Math.min(5000, entitlements.maxLogLinesPerPoll);
 
                   const logBatch = await connector.tailLogs(creds, {
                     resourceId: svc.externalId,
@@ -676,7 +677,7 @@ export async function syncOrganizationAnalytics(
 
                   if (normalizedLogs.newSeenKeys.length > 0) {
                     const currentCard = await api.redis.scard(seenKey).catch(() => 0);
-                    if (currentCard > 5000) {
+                    if (currentCard > 12000) {
                       await api.redis.del(seenKey).catch(() => undefined);
                     }
                     for (let i = 0; i < normalizedLogs.newSeenKeys.length; i += 250) {
@@ -742,13 +743,30 @@ export async function syncOrganizationAnalytics(
     }),
   );
 
+  // Enforce generous per-tier monthly & hourly burst log caps before ClickHouse insert
+  const quotaDecision = await enforceLogIngestionQuota(
+    api.redis,
+    organizationId,
+    allLogEvents,
+    entitlements,
+  );
+  if (quotaDecision.dropped > 0) {
+    providerNotes.push({
+      provider: "coolify",
+      message:
+        quotaDecision.limitHit === "monthly"
+          ? `Monthly log cap reached (${quotaDecision.monthlyLimit.toLocaleString()} logs/mo on ${entitlements.name}). Upgrade for higher volume.`
+          : `Hourly log burst guard triggered (${entitlements.maxLogsPerHour.toLocaleString()} logs/hr on ${entitlements.name}). Excess info logs trimmed.`,
+    });
+  }
+
   // Batch-write normalized telemetry into VictoriaMetrics & ClickHouse
   const [metricsWritten, logsWritten, routeEventsWritten] = await Promise.all([
     api.telemetry.vm.isConfigured() && allMetricPoints.length > 0
       ? api.telemetry.vm.writeMetrics(allMetricPoints).catch(() => 0)
       : Promise.resolve(0),
-    api.telemetry.clickhouse.isConfigured() && allLogEvents.length > 0
-      ? api.telemetry.clickhouse.insertLogs(allLogEvents).catch(() => 0)
+    api.telemetry.clickhouse.isConfigured() && quotaDecision.allowed.length > 0
+      ? api.telemetry.clickhouse.insertLogs(quotaDecision.allowed).catch(() => 0)
       : Promise.resolve(0),
     api.telemetry.clickhouse.isConfigured() && allRouteEvents.length > 0
       ? api.telemetry.clickhouse.insertRouteEvents(allRouteEvents).catch(() => 0)

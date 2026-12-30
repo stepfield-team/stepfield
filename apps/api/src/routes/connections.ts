@@ -30,7 +30,7 @@ import {
 } from "@stepfield/contracts";
 import { isWithinLimit } from "@stepfield/contracts/billing";
 import { buildVaultAad, encryptSecret } from "@stepfield/crypto";
-import { organization, providerConnections } from "@stepfield/db/schema";
+import { organization, projects, providerConnections } from "@stepfield/db/schema";
 import { and, count, desc, eq, inArray } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
@@ -41,6 +41,7 @@ import {
 } from "../jobs/processor";
 import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
+import { listProjectServices } from "../lib/project-services";
 import {
   completeOAuthAttempt,
   consumeGitHubSelection,
@@ -1106,6 +1107,8 @@ export function createConnectionsRouter(api: ApiServices) {
 
   router.get("/", requireOrgAuth(api, { connection: ["read"] }), async (c) => {
     const actor = c.get("actor");
+    const projectId = c.req.query("projectId")?.trim() || null;
+
     const rows = await api.db
       .select()
       .from(providerConnections)
@@ -1120,11 +1123,72 @@ export function createConnectionsRouter(api: ApiServices) {
           : Promise.resolve(null),
       ),
     );
-    const items = rows.map((row, idx) =>
+    const allItems = rows.map((row, idx) =>
       updatedNames[idx] ? toSummary({ ...row, displayName: updatedNames[idx]! }) : toSummary(row),
     );
 
-    return c.json({ items });
+    if (!projectId) {
+      return c.json({ items: allItems });
+    }
+
+    const [projSvcs, projRows] = await Promise.all([
+      listProjectServices(api.db, actor.organizationId, projectId),
+      api.db
+        .select({
+          id: projects.id,
+          repoFullName: projects.repoFullName,
+          repositories: projects.repositories,
+        })
+        .from(projects)
+        .where(
+          and(
+            eq(projects.id, projectId),
+            eq(projects.organizationId, actor.organizationId),
+          ),
+        )
+        .limit(1),
+    ]);
+
+    const projRow = projRows[0];
+    const hasRepos = Boolean(
+      projRow?.repoFullName ||
+        (Array.isArray(projRow?.repositories) && projRow.repositories.length > 0),
+    );
+
+    const svcsByConnId = new Map<
+      string,
+      Array<{ id: string; name: string; kind: string; status: string }>
+    >();
+    const svcsByProvider = new Map<
+      string,
+      Array<{ id: string; name: string; kind: string; status: string }>
+    >();
+    for (const s of projSvcs) {
+      const entry = { id: s.id, name: s.name, kind: s.kind, status: s.status };
+      if (s.providerConnectionId) {
+        const list = svcsByConnId.get(s.providerConnectionId) ?? [];
+        list.push(entry);
+        svcsByConnId.set(s.providerConnectionId, list);
+      }
+      const pList = svcsByProvider.get(s.provider) ?? [];
+      pList.push(entry);
+      svcsByProvider.set(s.provider, pList);
+    }
+
+    const scopedItems = allItems
+      .map((item) => {
+        const linked = svcsByConnId.get(item.id) ?? svcsByProvider.get(item.provider) ?? [];
+        const includeGithub = item.provider === "github" && hasRepos;
+        if (linked.length === 0 && !includeGithub) return null;
+        return {
+          ...item,
+          projectServiceCount: linked.length,
+          projectServices: linked,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    return c.json({ items: scopedItems });
   });
 
   router.post("/", requireOrgAuth(api, { connection: ["create"] }), async (c) => {
