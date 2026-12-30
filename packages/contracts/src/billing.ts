@@ -55,6 +55,47 @@ export const ChangePlanInputSchema = z.object({
 });
 export type ChangePlanInput = z.infer<typeof ChangePlanInputSchema>;
 
+export const PreviewPlanChangeInputSchema = ChangePlanInputSchema;
+export type PreviewPlanChangeInput = z.infer<typeof PreviewPlanChangeInputSchema>;
+
+export const PlanChangeDirectionSchema = z.enum([
+  "upgrade",
+  "cycle_upgrade",
+  "downgrade",
+  "cycle_downgrade",
+]);
+export type PlanChangeDirection = z.infer<typeof PlanChangeDirectionSchema>;
+
+export const PlanChangeEffectiveModeSchema = z.enum([
+  "immediate_checkout",
+  "scheduled_next_billing",
+]);
+export type PlanChangeEffectiveMode = z.infer<typeof PlanChangeEffectiveModeSchema>;
+
+export const ScheduledPlanChangeSchema = z.object({
+  plan: PaidPlanTierSchema,
+  billingCycle: BillingCycleSchema.nullable(),
+  effectiveAt: z.string(),
+});
+export type ScheduledPlanChange = z.infer<typeof ScheduledPlanChangeSchema>;
+
+export const PlanChangePreviewSchema = z.object({
+  direction: PlanChangeDirectionSchema,
+  effectiveMode: PlanChangeEffectiveModeSchema,
+  targetPlan: PaidPlanTierSchema,
+  targetBillingCycle: BillingCycleSchema,
+  immediateAmountCents: z.number().int(),
+  taxCents: z.number().int(),
+  customerCreditsCents: z.number().int(),
+  currency: z.string(),
+  effectiveAt: z.string().nullable(),
+  nextBillingDate: z.string().nullable(),
+  requiresHostedCheckout: z.boolean(),
+  usedFallbackEstimate: z.boolean(),
+  note: z.string(),
+});
+export type PlanChangePreview = z.infer<typeof PlanChangePreviewSchema>;
+
 export const VerifyCheckoutInputSchema = z.object({
   subscriptionId: z.string().min(1).max(200).optional(),
   paymentId: z.string().min(1).max(200).optional(),
@@ -175,6 +216,31 @@ export function isWithinLimit(used: number, max: number | null): boolean {
   return max === null || used < max;
 }
 
+/**
+ * Classifies a requested transition from `(currentPlan, currentCycle)` to a paid target.
+ * Returns `null` when the workspace is already on the exact same plan and cycle.
+ */
+export function classifyPlanTransition(
+  currentPlan: PlanTier,
+  currentCycle: BillingCycle | null,
+  targetPlan: PaidPlanTier,
+  targetCycle: BillingCycle,
+): { direction: PlanChangeDirection; effectiveMode: PlanChangeEffectiveMode } | null {
+  if (PLAN_RANK[targetPlan] > PLAN_RANK[currentPlan]) {
+    return { direction: "upgrade", effectiveMode: "immediate_checkout" };
+  }
+  if (PLAN_RANK[targetPlan] < PLAN_RANK[currentPlan]) {
+    return { direction: "downgrade", effectiveMode: "scheduled_next_billing" };
+  }
+  if (currentCycle === "monthly" && targetCycle === "annual") {
+    return { direction: "cycle_upgrade", effectiveMode: "immediate_checkout" };
+  }
+  if (currentCycle === "annual" && targetCycle === "monthly") {
+    return { direction: "cycle_downgrade", effectiveMode: "scheduled_next_billing" };
+  }
+  return null;
+}
+
 export const QuotaMeterSchema = z.object({
   used: z.number().int(),
   limit: z.number().int().nullable(),
@@ -203,6 +269,7 @@ export const BillingSummarySchema = z.object({
   monthlyPriceUsd: z.number().int(),
   yearlyPriceUsd: z.number().int(),
   currentPeriodEnd: z.string().nullable(),
+  scheduledChange: ScheduledPlanChangeSchema.nullable(),
   entitlements: z.object({
     maxOrgsPerOwner: z.number().int().nullable(),
     maxProjectsPerOrg: z.number().int().nullable(),

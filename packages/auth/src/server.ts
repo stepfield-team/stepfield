@@ -350,7 +350,10 @@ export function createAuth(config: StepfieldAuthConfig) {
                 .from(schema.member)
                 .where(and(eq(schema.member.userId, user.id), eq(schema.member.role, "owner"))),
               db
-                .select({ plan: schema.organizationSubscriptions.plan })
+                .select({
+                  plan: schema.organizationSubscriptions.plan,
+                  status: schema.organizationSubscriptions.status,
+                })
                 .from(schema.member)
                 .leftJoin(
                   schema.organizationSubscriptions,
@@ -360,7 +363,9 @@ export function createAuth(config: StepfieldAuthConfig) {
             ]);
 
             const ownedCount = Number(ownedCountRow[0]?.v ?? 0);
-            const activePlan = getHighestPlan(planRows.map((r) => r.plan));
+            const activePlan = getHighestPlan(
+              planRows.map((r) => (r.status === "canceled" ? "starter" : r.plan)),
+            );
             const entitlements = getPlanEntitlements(activePlan);
 
             if (!isWithinLimit(ownedCount, entitlements.maxOrgsPerOwner)) {
@@ -373,7 +378,10 @@ export function createAuth(config: StepfieldAuthConfig) {
           beforeCreateInvitation: async ({ organization: org }) => {
             const [subRow, memberCountRow] = await Promise.all([
               db
-                .select({ plan: schema.organizationSubscriptions.plan })
+                .select({
+                  plan: schema.organizationSubscriptions.plan,
+                  status: schema.organizationSubscriptions.status,
+                })
                 .from(schema.organizationSubscriptions)
                 .where(eq(schema.organizationSubscriptions.organizationId, org.id))
                 .limit(1),
@@ -383,7 +391,9 @@ export function createAuth(config: StepfieldAuthConfig) {
                 .where(eq(schema.member.organizationId, org.id)),
             ]);
 
-            const entitlements = getPlanEntitlements(subRow[0]?.plan);
+            const entitlements = getPlanEntitlements(
+              subRow[0]?.status === "canceled" ? "starter" : subRow[0]?.plan,
+            );
             const memberCount = Number(memberCountRow[0]?.v ?? 0);
 
             if (!isWithinLimit(memberCount, entitlements.maxMembersPerOrg)) {

@@ -4,6 +4,7 @@ import { agentPolicies } from "@stepfield/db/schema";
 import { and, desc, eq } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import { getOrgPlanContext } from "../lib/billing";
 import { requireOrgAuth } from "../middleware/auth";
 
 export function createGovernanceRouter(api: ApiServices) {
@@ -29,6 +30,22 @@ export function createGovernanceRouter(api: ApiServices) {
   router.patch("/policies/:id", requireOrgAuth(api, { policy: ["update"] }), async (c) => {
     const actor = c.get("actor");
     const requestId = c.get("requestId");
+    const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
+    if (!planCtx.entitlements.customMcpPoliciesEnabled) {
+      return c.json(
+        {
+          error: {
+            code: "plan_limit_reached",
+            message:
+              "Custom MCP agent policies require the Team plan. Upgrade to edit workspace policies.",
+            requestId,
+            plan: planCtx.plan,
+          },
+        },
+        403,
+      );
+    }
+
     const id = c.req.param("id");
     const body = await c.req.json().catch(() => null);
     const parsed = UpdateAgentPolicySchema.safeParse(body);

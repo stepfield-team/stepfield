@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
   PLAN_RANK,
+  classifyPlanTransition,
   getHighestPlan,
   getPlanEntitlements,
   type BillingCycle,
@@ -89,6 +90,10 @@ export async function getOrgPlanContext(
   dodoSubscriptionId: string | null;
   dodoProductId: string | null;
   currentPeriodEnd: Date | null;
+  scheduledPlan: PaidPlanTier | null;
+  scheduledBillingCycle: BillingCycle | null;
+  scheduledProductId: string | null;
+  scheduledEffectiveAt: Date | null;
   entitlements: ReturnType<typeof getPlanEntitlements>;
 }> {
   const [sub] = await db
@@ -97,22 +102,29 @@ export async function getOrgPlanContext(
     .where(eq(organizationSubscriptions.organizationId, organizationId))
     .limit(1);
 
-  const plan = getHighestPlan([sub?.plan]);
   const rawStatus = sub?.status ?? "active";
   const status: SubscriptionStatus =
     rawStatus === "trialing" || rawStatus === "past_due" || rawStatus === "canceled"
       ? rawStatus
       : "active";
+  const plan: PlanTier = status === "canceled" ? "starter" : getHighestPlan([sub?.plan]);
+  const rawScheduledPlan = sub?.scheduledPlan;
+  const scheduledPlan: PaidPlanTier | null =
+    rawScheduledPlan === "pro" || rawScheduledPlan === "team" ? rawScheduledPlan : null;
 
   return {
     plan,
     status,
-    billingCycle: normalizeBillingCycle(sub?.billingCycle),
+    billingCycle: plan === "starter" ? null : normalizeBillingCycle(sub?.billingCycle),
     cancelAtPeriodEnd: Boolean(sub?.cancelAtPeriodEnd),
     dodoCustomerId: sub?.dodoCustomerId ?? null,
     dodoSubscriptionId: sub?.dodoSubscriptionId ?? null,
     dodoProductId: sub?.dodoProductId ?? null,
     currentPeriodEnd: sub?.currentPeriodEnd ?? null,
+    scheduledPlan,
+    scheduledBillingCycle: normalizeBillingCycle(sub?.scheduledBillingCycle),
+    scheduledProductId: sub?.scheduledProductId ?? null,
+    scheduledEffectiveAt: sub?.scheduledEffectiveAt ?? null,
     entitlements: getPlanEntitlements(plan),
   };
 }
@@ -147,6 +159,7 @@ export async function getOrgBillingSummary(
         ? db
             .select({
               plan: organizationSubscriptions.plan,
+              status: organizationSubscriptions.status,
             })
             .from(member)
             .leftJoin(
@@ -154,7 +167,7 @@ export async function getOrgBillingSummary(
               eq(organizationSubscriptions.organizationId, member.organizationId),
             )
             .where(and(eq(member.userId, userId), eq(member.role, "owner")))
-        : Promise.resolve([] as Array<{ plan: string | null }>),
+        : Promise.resolve([] as Array<{ plan: string | null; status: string | null }>),
       db
         .select()
         .from(billingInvoices)
@@ -164,7 +177,10 @@ export async function getOrgBillingSummary(
     ]);
 
   const effectiveOwnerPlan = userId
-    ? getHighestPlan([planCtx.plan, ...ownerOrgs.map((r) => r.plan)])
+    ? getHighestPlan([
+        planCtx.plan,
+        ...ownerOrgs.map((r) => (r.status === "canceled" ? "starter" : r.plan)),
+      ])
     : planCtx.plan;
   const ownerEntitlements = getPlanEntitlements(effectiveOwnerPlan);
   const { entitlements } = planCtx;
@@ -208,6 +224,14 @@ export async function getOrgBillingSummary(
     monthlyPriceUsd: entitlements.monthlyPriceUsd,
     yearlyPriceUsd: entitlements.yearlyPriceUsd,
     currentPeriodEnd: planCtx.currentPeriodEnd ? planCtx.currentPeriodEnd.toISOString() : null,
+    scheduledChange:
+      planCtx.scheduledPlan && planCtx.scheduledEffectiveAt
+        ? {
+            plan: planCtx.scheduledPlan,
+            billingCycle: planCtx.scheduledBillingCycle,
+            effectiveAt: planCtx.scheduledEffectiveAt.toISOString(),
+          }
+        : null,
     entitlements: {
       maxOrgsPerOwner: ownerEntitlements.maxOrgsPerOwner,
       maxProjectsPerOrg: entitlements.maxProjectsPerOrg,
@@ -350,6 +374,81 @@ async function notifyBillingOwner(
   }
 }
 
+export interface ExtractedScheduledChange {
+  plan: PaidPlanTier;
+  billingCycle: BillingCycle | null;
+  productId: string | null;
+  effectiveAt: Date;
+}
+
+export function extractScheduledChange(
+  dodoBilling: DodoBillingService,
+  sub: {
+    scheduled_change?: {
+      product_id?: string | null;
+      effective_at?: string | null;
+      payment_frequency_interval?: string | null;
+    } | null;
+  },
+): ExtractedScheduledChange | null {
+  const sc = sub.scheduled_change;
+  if (!sc?.product_id || !sc.effective_at) return null;
+  const effectiveAt = safeDate(sc.effective_at);
+  if (!effectiveAt) return null;
+  const resolved = dodoBilling.resolveProduct(sc.product_id);
+  if (!resolved) return null;
+  return {
+    plan: resolved.plan,
+    billingCycle: resolved.billingCycle,
+    productId: sc.product_id,
+    effectiveAt,
+  };
+}
+
+async function cancelReplacedSubscriptionIfNeeded(
+  api: ApiServices,
+  organizationId: string,
+  sub: {
+    subscription_id: string;
+    metadata?: unknown;
+  },
+  requestId?: string | null,
+): Promise<void> {
+  const meta = (sub.metadata ?? {}) as Record<string, unknown>;
+  const oldSubId = getMetadataString(meta, "replaces_subscription_id");
+  if (!oldSubId || oldSubId === sub.subscription_id) return;
+
+  try {
+    await api.dodoBilling.cancelSubscriptionImmediately(oldSubId);
+    await recordAuditEvent(api.db, {
+      organizationId,
+      actorUserId: null,
+      actorType: "system",
+      actorId: "dodo_payments",
+      action: "billing.replaced_subscription_canceled",
+      resourceType: "billing_subscription",
+      resourceId: oldSubId,
+      requestId: requestId ?? "dodo-billing",
+      metadata: {
+        provider: "dodo",
+        replacedBySubscriptionId: sub.subscription_id,
+      },
+    });
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        service: "stepfield-api",
+        msg: "billing_cancel_replaced_sub_failed",
+        organizationId,
+        oldSubId,
+        newSubId: sub.subscription_id,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+}
+
 export async function applyDodoSubscriptionState(
   api: ApiServices,
   params: {
@@ -364,6 +463,7 @@ export async function applyDodoSubscriptionState(
     cancelAtPeriodEnd?: boolean;
     lastPaymentId?: string | null;
     currentPeriodEnd?: Date | null;
+    scheduledChange?: ExtractedScheduledChange | null;
     auditAction: string;
     requestId?: string | null;
     metadata?: Record<string, unknown>;
@@ -374,16 +474,46 @@ export async function applyDodoSubscriptionState(
       periodLabel?: string;
     };
   },
-): Promise<{ previousPlan: PlanTier; currentPlan: PlanTier; upgraded: boolean }> {
+): Promise<{
+  previousPlan: PlanTier;
+  previousCycle: BillingCycle | null;
+  currentPlan: PlanTier;
+  currentCycle: BillingCycle | null;
+  upgraded: boolean;
+}> {
   const [existing] = await api.db
     .select()
     .from(organizationSubscriptions)
     .where(eq(organizationSubscriptions.organizationId, params.organizationId))
     .limit(1);
 
-  const previousPlan = getHighestPlan([existing?.plan]);
+  const previousPlan =
+    existing?.status === "canceled" ? "starter" : getHighestPlan([existing?.plan]);
+  const previousCycle =
+    previousPlan === "starter" ? null : normalizeBillingCycle(existing?.billingCycle);
   const nextPlan: PlanTier =
     params.status === "canceled" ? "starter" : params.plan;
+  const nextCycle: BillingCycle | null =
+    nextPlan === "starter"
+      ? null
+      : params.billingCycle ?? normalizeBillingCycle(existing?.billingCycle);
+
+  const scheduledSet =
+    params.scheduledChange === undefined
+      ? {}
+      : params.scheduledChange === null
+        ? {
+            scheduledPlan: null,
+            scheduledBillingCycle: null,
+            scheduledProductId: null,
+            scheduledEffectiveAt: null,
+          }
+        : {
+            scheduledPlan: params.scheduledChange.plan,
+            scheduledBillingCycle: params.scheduledChange.billingCycle,
+            scheduledProductId: params.scheduledChange.productId,
+            scheduledEffectiveAt: params.scheduledChange.effectiveAt,
+          };
 
   const now = new Date();
   await api.db
@@ -397,16 +527,29 @@ export async function applyDodoSubscriptionState(
       dodoCustomerId: params.dodoCustomerId ?? existing?.dodoCustomerId ?? null,
       dodoSubscriptionId: params.dodoSubscriptionId ?? existing?.dodoSubscriptionId ?? null,
       dodoProductId: params.dodoProductId ?? existing?.dodoProductId ?? null,
-      billingCycle:
-        nextPlan === "starter"
-          ? null
-          : params.billingCycle ?? normalizeBillingCycle(existing?.billingCycle),
+      billingCycle: nextCycle,
       cancelAtPeriodEnd: params.cancelAtPeriodEnd ?? false,
       lastPaymentId: params.lastPaymentId ?? existing?.lastPaymentId ?? null,
       currentPeriodEnd:
         params.currentPeriodEnd !== undefined
           ? params.currentPeriodEnd
           : existing?.currentPeriodEnd ?? null,
+      scheduledPlan:
+        params.scheduledChange === undefined
+          ? existing?.scheduledPlan ?? null
+          : params.scheduledChange?.plan ?? null,
+      scheduledBillingCycle:
+        params.scheduledChange === undefined
+          ? existing?.scheduledBillingCycle ?? null
+          : params.scheduledChange?.billingCycle ?? null,
+      scheduledProductId:
+        params.scheduledChange === undefined
+          ? existing?.scheduledProductId ?? null
+          : params.scheduledChange?.productId ?? null,
+      scheduledEffectiveAt:
+        params.scheduledChange === undefined
+          ? existing?.scheduledEffectiveAt ?? null
+          : params.scheduledChange?.effectiveAt ?? null,
       updatedAt: now,
     })
     .onConflictDoUpdate({
@@ -419,10 +562,7 @@ export async function applyDodoSubscriptionState(
         ...(params.dodoCustomerId ? { dodoCustomerId: params.dodoCustomerId } : {}),
         ...(params.dodoSubscriptionId ? { dodoSubscriptionId: params.dodoSubscriptionId } : {}),
         ...(params.dodoProductId ? { dodoProductId: params.dodoProductId } : {}),
-        billingCycle:
-          nextPlan === "starter"
-            ? null
-            : params.billingCycle ?? normalizeBillingCycle(existing?.billingCycle),
+        billingCycle: nextCycle,
         ...(params.cancelAtPeriodEnd !== undefined
           ? { cancelAtPeriodEnd: params.cancelAtPeriodEnd }
           : {}),
@@ -430,9 +570,15 @@ export async function applyDodoSubscriptionState(
         ...(params.currentPeriodEnd !== undefined
           ? { currentPeriodEnd: params.currentPeriodEnd }
           : {}),
+        ...scheduledSet,
         updatedAt: now,
       },
     });
+
+  // Unlock faster Pro/Team telemetry sync cadence immediately on plan change.
+  if (nextPlan !== previousPlan) {
+    await api.redis.del(`telemetry:sync:auto:${params.organizationId}`).catch(() => {});
+  }
 
   await recordAuditEvent(api.db, {
     organizationId: params.organizationId,
@@ -446,9 +592,10 @@ export async function applyDodoSubscriptionState(
     metadata: {
       provider: "dodo",
       previousPlan,
+      previousCycle,
       plan: nextPlan,
       status: params.status,
-      billingCycle: params.billingCycle ?? null,
+      billingCycle: nextCycle,
       ...(params.metadata ?? {}),
     },
   });
@@ -458,6 +605,7 @@ export async function applyDodoSubscriptionState(
       plan: nextPlan,
       status: params.status,
       previousPlan,
+      billingCycle: nextCycle,
     }),
   );
 
@@ -468,10 +616,19 @@ export async function applyDodoSubscriptionState(
     });
   }
 
+  const transition =
+    nextPlan === "starter" || !nextCycle
+      ? null
+      : classifyPlanTransition(previousPlan, previousCycle, nextPlan, nextCycle);
+  const upgraded =
+    transition?.direction === "upgrade" || transition?.direction === "cycle_upgrade";
+
   return {
     previousPlan,
+    previousCycle,
     currentPlan: nextPlan,
-    upgraded: PLAN_RANK[nextPlan] > PLAN_RANK[previousPlan],
+    currentCycle: nextCycle,
+    upgraded,
   };
 }
 
@@ -550,6 +707,10 @@ export async function reconcileDodoCheckoutReturn(
     }
   }
 
+  if (!subscriptionId && !paymentId && existing?.dodoSubscriptionId) {
+    subscriptionId = existing.dodoSubscriptionId;
+  }
+
   let applied = false;
   let currentPlan: PlanTier = previousPlan;
   let upgraded = false;
@@ -604,6 +765,7 @@ export async function reconcileDodoCheckoutReturn(
         dodoProductId: firstProdId,
         billingCycle: resolved.billingCycle,
         lastPaymentId: payment.payment_id,
+        scheduledChange: null,
         auditAction: "billing.checkout_verified",
         requestId,
       });
@@ -639,6 +801,11 @@ export async function reconcileDodoCheckoutReturn(
     );
     const targetPlan: PlanTier =
       mappedStatus === "canceled" ? "starter" : resolved?.plan ?? previousPlan;
+    const scheduledChange = extractScheduledChange(api.dodoBilling, sub);
+
+    if (mappedStatus === "active") {
+      await cancelReplacedSubscriptionIfNeeded(api, organizationId, sub, requestId);
+    }
 
     if (mappedStatus === "active" || mappedStatus === "past_due" || mappedStatus === "canceled") {
       const res = await applyDodoSubscriptionState(api, {
@@ -653,12 +820,15 @@ export async function reconcileDodoCheckoutReturn(
         cancelAtPeriodEnd: Boolean(sub.cancel_at_next_billing_date),
         lastPaymentId: paymentId ?? undefined,
         currentPeriodEnd: safeDate(sub.next_billing_date),
+        scheduledChange,
         auditAction: "billing.subscription_verified",
         requestId,
       });
       applied = true;
       currentPlan = res.currentPlan;
-      upgraded = res.upgraded || PLAN_RANK[currentPlan] > PLAN_RANK[previousPlan];
+      upgraded =
+        mappedStatus === "active" &&
+        (res.upgraded || PLAN_RANK[currentPlan] > PLAN_RANK[previousPlan]);
     }
   }
 
@@ -751,86 +921,114 @@ export async function processDodoWebhookEvent(
       );
 
       if (resolvedOrgId) {
-        const mappedStatus = mapDodoSubscriptionStatus(
-          event.type === "subscription.cancelled" || event.type === "subscription.expired"
-            ? "cancelled"
-            : event.type === "subscription.on_hold" ||
-                event.type === "subscription.past_due" ||
-                event.type === "subscription.failed"
-              ? "on_hold"
-              : event.type === "subscription.active" ||
-                  event.type === "subscription.renewed" ||
-                  event.type === "subscription.unpaused"
-                ? "active"
-                : sub.status,
-        );
-
-        const resolved = resolvePlanAndCycle(
-          api.dodoBilling,
-          sub.product_id,
-          meta,
-          sub.payment_frequency_interval,
-        );
-
         const [currentRow] = await api.db
-          .select({ plan: organizationSubscriptions.plan, billingCycle: organizationSubscriptions.billingCycle })
+          .select({
+            plan: organizationSubscriptions.plan,
+            billingCycle: organizationSubscriptions.billingCycle,
+            dodoSubscriptionId: organizationSubscriptions.dodoSubscriptionId,
+          })
           .from(organizationSubscriptions)
           .where(eq(organizationSubscriptions.organizationId, resolvedOrgId))
           .limit(1);
 
-        const targetPlan: PlanTier =
-          mappedStatus === "canceled"
-            ? "starter"
-            : resolved?.plan ?? getHighestPlan([currentRow?.plan]);
-        const targetCycle =
-          resolved?.billingCycle ?? normalizeBillingCycle(currentRow?.billingCycle);
+        const isDeactivatingEvent =
+          event.type === "subscription.cancelled" ||
+          event.type === "subscription.expired" ||
+          event.type === "subscription.on_hold" ||
+          event.type === "subscription.past_due" ||
+          event.type === "subscription.failed";
 
-        const notifyEmail =
-          event.type === "subscription.active"
-            ? {
-                headline: `Welcome to Stepfield ${getPlanEntitlements(targetPlan).name}`,
-                summary:
-                  "Your workspace subscription is now active and all expanded limits are unlocked immediately.",
-                periodLabel: targetCycle === "annual" ? "Annual" : "Monthly",
-              }
-            : event.type === "subscription.plan_changed"
+        // Guard against race conditions when replacing an old subscription via Checkout fallback:
+        // never let a cancelled/failed event for the superseded subscription downgrade the new one.
+        if (
+          isDeactivatingEvent &&
+          currentRow?.dodoSubscriptionId &&
+          currentRow.dodoSubscriptionId !== sub.subscription_id
+        ) {
+          errorMessage = "superseded_subscription";
+          handled = false;
+        } else {
+          const mappedStatus = mapDodoSubscriptionStatus(
+            event.type === "subscription.cancelled" || event.type === "subscription.expired"
+              ? "cancelled"
+              : event.type === "subscription.on_hold" ||
+                  event.type === "subscription.past_due" ||
+                  event.type === "subscription.failed"
+                ? "on_hold"
+                : event.type === "subscription.active" ||
+                    event.type === "subscription.renewed" ||
+                    event.type === "subscription.unpaused"
+                  ? "active"
+                  : sub.status,
+          );
+
+          const resolved = resolvePlanAndCycle(
+            api.dodoBilling,
+            sub.product_id,
+            meta,
+            sub.payment_frequency_interval,
+          );
+
+          const targetPlan: PlanTier =
+            mappedStatus === "canceled"
+              ? "starter"
+              : resolved?.plan ?? getHighestPlan([currentRow?.plan]);
+          const targetCycle =
+            resolved?.billingCycle ?? normalizeBillingCycle(currentRow?.billingCycle);
+          const scheduledChange = extractScheduledChange(api.dodoBilling, sub);
+
+          if (event.type === "subscription.active") {
+            await cancelReplacedSubscriptionIfNeeded(api, resolvedOrgId, sub, webhookId);
+          }
+
+          const notifyEmail =
+            event.type === "subscription.active"
               ? {
-                  headline: `Plan updated to ${getPlanEntitlements(targetPlan).name}`,
+                  headline: `Welcome to Stepfield ${getPlanEntitlements(targetPlan).name}`,
                   summary:
-                    "Your Stepfield workspace plan and limits have been updated via Dodo Payments.",
+                    "Your workspace subscription is now active and all expanded limits are unlocked immediately.",
                   periodLabel: targetCycle === "annual" ? "Annual" : "Monthly",
                 }
-              : event.type === "subscription.cancelled" || event.type === "subscription.expired"
+              : event.type === "subscription.plan_changed"
                 ? {
-                    headline: "Subscription ended",
+                    headline: `Plan updated to ${getPlanEntitlements(targetPlan).name}`,
                     summary:
-                      "Your workspace has returned to the Starter plan. Existing connections and projects remain safe.",
+                      "Your Stepfield workspace plan and limits have been updated via Dodo Payments.",
+                    periodLabel: targetCycle === "annual" ? "Annual" : "Monthly",
                   }
-                : event.type === "subscription.on_hold" ||
-                    event.type === "subscription.past_due" ||
-                    event.type === "subscription.failed"
+                : event.type === "subscription.cancelled" || event.type === "subscription.expired"
                   ? {
-                      headline: "Action needed: payment failed",
+                      headline: "Subscription ended",
                       summary:
-                        "Please update your payment method in the Dodo Payments customer portal to avoid interruption.",
+                        "Your workspace has returned to the Starter plan. Existing connections and projects remain safe.",
                     }
-                  : undefined;
+                  : event.type === "subscription.on_hold" ||
+                      event.type === "subscription.past_due" ||
+                      event.type === "subscription.failed"
+                    ? {
+                        headline: "Action needed: payment failed",
+                        summary:
+                          "Please update your payment method in the Dodo Payments customer portal to avoid interruption.",
+                      }
+                    : undefined;
 
-        await applyDodoSubscriptionState(api, {
-          organizationId: resolvedOrgId,
-          plan: targetPlan,
-          status: mappedStatus,
-          dodoCustomerId: sub.customer.customer_id,
-          dodoSubscriptionId: sub.subscription_id,
-          dodoProductId: sub.product_id,
-          billingCycle: targetCycle,
-          cancelAtPeriodEnd: Boolean(sub.cancel_at_next_billing_date),
-          currentPeriodEnd: safeDate(sub.next_billing_date),
-          auditAction: `billing.${event.type}`,
-          requestId: webhookId,
-          notifyEmail,
-        });
-        handled = true;
+          await applyDodoSubscriptionState(api, {
+            organizationId: resolvedOrgId,
+            plan: targetPlan,
+            status: mappedStatus,
+            dodoCustomerId: sub.customer.customer_id,
+            dodoSubscriptionId: sub.subscription_id,
+            dodoProductId: sub.product_id,
+            billingCycle: targetCycle,
+            cancelAtPeriodEnd: Boolean(sub.cancel_at_next_billing_date),
+            currentPeriodEnd: safeDate(sub.next_billing_date),
+            scheduledChange,
+            auditAction: `billing.${event.type}`,
+            requestId: webhookId,
+            notifyEmail,
+          });
+          handled = true;
+        }
       }
     } else if (
       event.type === "payment.succeeded" ||
@@ -921,7 +1119,12 @@ export async function processDodoWebhookEvent(
         eventType: event.type,
         organizationId: resolvedOrgId,
         payloadHash,
-        status: errorMessage ? "failed" : handled ? "processed" : "ignored",
+        status:
+          errorMessage && errorMessage !== "superseded_subscription"
+            ? "failed"
+            : handled
+              ? "processed"
+              : "ignored",
         errorMessage,
         processedAt: new Date(),
       })

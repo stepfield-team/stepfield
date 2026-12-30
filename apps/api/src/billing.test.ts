@@ -6,8 +6,10 @@ import {
   buildCheckoutReturnUrl,
   createDodoBillingService,
   createDodoProductCatalog,
+  isPaymentLinkCapabilityError,
   mapDodoSubscriptionStatus,
 } from "./lib/dodo-payments";
+import { classifyPlanTransition } from "@stepfield/contracts/billing";
 
 function signStandardWebhook(secret: string, id: string, timestamp: string, body: string): string {
   const keyBytes = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
@@ -152,5 +154,95 @@ describe("Dodo Payments catalog & helpers", () => {
         "webhook-signature": "v1,invalid",
       });
     });
+  });
+
+  it("classifies all plan & cycle transitions accurately", () => {
+    // Tier upgrades always require immediate hosted checkout
+    assert.deepEqual(classifyPlanTransition("starter", null, "pro", "monthly"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("starter", null, "pro", "annual"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("starter", null, "team", "monthly"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("starter", null, "team", "annual"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("pro", "monthly", "team", "monthly"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("pro", "monthly", "team", "annual"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("pro", "annual", "team", "monthly"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("pro", "annual", "team", "annual"), {
+      direction: "upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+
+    // Same-tier monthly -> annual is a cycle upgrade (immediate hosted checkout)
+    assert.deepEqual(classifyPlanTransition("pro", "monthly", "pro", "annual"), {
+      direction: "cycle_upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+    assert.deepEqual(classifyPlanTransition("team", "monthly", "team", "annual"), {
+      direction: "cycle_upgrade",
+      effectiveMode: "immediate_checkout",
+    });
+
+    // Tier downgrades and annual -> monthly schedule at next billing date ($0 due today)
+    assert.deepEqual(classifyPlanTransition("team", "monthly", "pro", "monthly"), {
+      direction: "downgrade",
+      effectiveMode: "scheduled_next_billing",
+    });
+    assert.deepEqual(classifyPlanTransition("team", "annual", "pro", "annual"), {
+      direction: "downgrade",
+      effectiveMode: "scheduled_next_billing",
+    });
+    assert.deepEqual(classifyPlanTransition("team", "annual", "pro", "monthly"), {
+      direction: "downgrade",
+      effectiveMode: "scheduled_next_billing",
+    });
+    assert.deepEqual(classifyPlanTransition("pro", "annual", "pro", "monthly"), {
+      direction: "cycle_downgrade",
+      effectiveMode: "scheduled_next_billing",
+    });
+    assert.deepEqual(classifyPlanTransition("team", "annual", "team", "monthly"), {
+      direction: "cycle_downgrade",
+      effectiveMode: "scheduled_next_billing",
+    });
+
+    // Identical plan & cycle returns null
+    assert.equal(classifyPlanTransition("pro", "annual", "pro", "annual"), null);
+    assert.equal(classifyPlanTransition("team", "monthly", "team", "monthly"), null);
+  });
+
+  it("detects Dodo payment link capability errors cleanly", () => {
+    assert.equal(
+      isPaymentLinkCapabilityError(
+        new Error("422 allow_plan_change_via_payment_link is not enabled for this merchant"),
+      ),
+      true,
+    );
+    assert.equal(
+      isPaymentLinkCapabilityError(new Error("collect_via_payment_link requires toggle")),
+      true,
+    );
+    assert.equal(
+      isPaymentLinkCapabilityError(Object.assign(new Error("feature not enabled"), { status: 403 })),
+      true,
+    );
+    assert.equal(isPaymentLinkCapabilityError(new Error("network timeout")), false);
   });
 });

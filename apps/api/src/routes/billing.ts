@@ -2,9 +2,11 @@ import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
   ChangePlanInputSchema,
   CreateCheckoutInputSchema,
+  PreviewPlanChangeInputSchema,
   VerifyCheckoutInputSchema,
+  classifyPlanTransition,
   getHighestPlan,
-  PLAN_RANK,
+  getPlanEntitlements,
 } from "@stepfield/contracts/billing";
 import { eq } from "@stepfield/db/operators";
 import { organization, organizationSubscriptions, user } from "@stepfield/db/schema";
@@ -12,14 +14,16 @@ import { Hono } from "hono";
 import type { ApiActor, ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import {
-  applyDodoSubscriptionState,
   BillingTenantMismatchError,
+  extractScheduledChange,
   getOrgBillingSummary,
+  getOrgPlanContext,
   reconcileDodoCheckoutReturn,
 } from "../lib/billing";
 import {
   buildCheckoutCancelUrl,
   buildCheckoutReturnUrl,
+  isPaymentLinkCapabilityError,
 } from "../lib/dodo-payments";
 import { requireOrgAuth } from "../middleware/auth";
 
@@ -259,6 +263,181 @@ export function createBillingRouter(api: ApiServices) {
     }
   });
 
+  router.post("/preview-change", requireOrgAuth(api, { project: ["read"] }), async (c) => {
+    const actor = c.get("actor");
+    const requestId = c.get("requestId");
+
+    if (!canManageOrgBilling(actor)) {
+      return c.json(
+        {
+          error: {
+            code: "forbidden",
+            message: "Only workspace owners and admins can preview plan changes.",
+            requestId,
+          },
+        },
+        403,
+      );
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = PreviewPlanChangeInputSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: {
+            code: "invalid_request",
+            message: "Choose a valid plan and billing cycle.",
+            requestId,
+          },
+        },
+        400,
+      );
+    }
+
+    const { plan, billingCycle } = parsed.data;
+    const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
+    const transition = classifyPlanTransition(
+      planCtx.plan,
+      planCtx.billingCycle,
+      plan,
+      billingCycle,
+    );
+    if (!transition) {
+      return c.json(
+        {
+          error: {
+            code: "already_on_plan",
+            message: "Your workspace is already on this plan and billing cycle.",
+            requestId,
+          },
+        },
+        400,
+      );
+    }
+
+    const tier = getPlanEntitlements(plan);
+    const listAmountCents =
+      (billingCycle === "annual" ? tier.yearlyPriceUsd * 12 : tier.monthlyPriceUsd) * 100;
+    const productId = api.dodoBilling.getProductId(plan, billingCycle);
+    const hasActiveSub = Boolean(
+      planCtx.dodoSubscriptionId && planCtx.status !== "canceled",
+    );
+
+    const upgradeNote =
+      "You'll review and complete payment on Dodo Payments checkout — your card will not be charged automatically.";
+    const downgradeNote = (dateIso: string | null) =>
+      dateIso
+        ? `No charge today. Your current ${planCtx.entitlements.name} limits stay active until ${new Date(dateIso).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}, then switch automatically.`
+        : `No charge today. Your current ${planCtx.entitlements.name} limits stay active until the end of the current billing cycle.`;
+
+    if (!hasActiveSub || !api.dodoBilling.isConfigured() || !productId) {
+      const effectiveAt =
+        transition.effectiveMode === "scheduled_next_billing"
+          ? planCtx.currentPeriodEnd?.toISOString() ?? null
+          : null;
+      return c.json({
+        direction: transition.direction,
+        effectiveMode: transition.effectiveMode,
+        targetPlan: plan,
+        targetBillingCycle: billingCycle,
+        immediateAmountCents:
+          transition.effectiveMode === "scheduled_next_billing" ? 0 : listAmountCents,
+        taxCents: 0,
+        customerCreditsCents: 0,
+        currency: "USD",
+        effectiveAt,
+        nextBillingDate: planCtx.currentPeriodEnd?.toISOString() ?? null,
+        requiresHostedCheckout: transition.effectiveMode === "immediate_checkout",
+        usedFallbackEstimate: true,
+        note:
+          transition.effectiveMode === "scheduled_next_billing"
+            ? downgradeNote(effectiveAt)
+            : upgradeNote,
+      });
+    }
+
+    try {
+      const preview = await api.dodoBilling.previewSubscriptionPlanChange(
+        planCtx.dodoSubscriptionId!,
+        {
+          productId,
+          effectiveAt:
+            transition.effectiveMode === "immediate_checkout"
+              ? "immediately"
+              : "next_billing_date",
+          prorationBillingMode:
+            transition.effectiveMode === "immediate_checkout"
+              ? "prorated_immediately"
+              : "do_not_bill",
+        },
+      );
+
+      if (transition.effectiveMode === "scheduled_next_billing") {
+        const effectiveAt =
+          preview.new_plan.next_billing_date ??
+          planCtx.currentPeriodEnd?.toISOString() ??
+          null;
+        return c.json({
+          direction: transition.direction,
+          effectiveMode: transition.effectiveMode,
+          targetPlan: plan,
+          targetBillingCycle: billingCycle,
+          immediateAmountCents: 0,
+          taxCents: 0,
+          customerCreditsCents: 0,
+          currency: preview.immediate_charge.summary.currency || "USD",
+          effectiveAt,
+          nextBillingDate: preview.new_plan.next_billing_date ?? null,
+          requiresHostedCheckout: false,
+          usedFallbackEstimate: false,
+          note: downgradeNote(effectiveAt),
+        });
+      }
+
+      const summary = preview.immediate_charge.summary;
+      return c.json({
+        direction: transition.direction,
+        effectiveMode: transition.effectiveMode,
+        targetPlan: plan,
+        targetBillingCycle: billingCycle,
+        immediateAmountCents: Math.max(0, Math.round(summary.total_amount)),
+        taxCents: Math.round(summary.tax ?? 0),
+        customerCreditsCents: Math.round(summary.customer_credits ?? 0),
+        currency: summary.currency || "USD",
+        effectiveAt: preview.immediate_charge.effective_at ?? null,
+        nextBillingDate: preview.new_plan.next_billing_date ?? null,
+        requiresHostedCheckout: true,
+        usedFallbackEstimate: false,
+        note: upgradeNote,
+      });
+    } catch {
+      const effectiveAt =
+        transition.effectiveMode === "scheduled_next_billing"
+          ? planCtx.currentPeriodEnd?.toISOString() ?? null
+          : null;
+      return c.json({
+        direction: transition.direction,
+        effectiveMode: transition.effectiveMode,
+        targetPlan: plan,
+        targetBillingCycle: billingCycle,
+        immediateAmountCents:
+          transition.effectiveMode === "scheduled_next_billing" ? 0 : listAmountCents,
+        taxCents: 0,
+        customerCreditsCents: 0,
+        currency: "USD",
+        effectiveAt,
+        nextBillingDate: planCtx.currentPeriodEnd?.toISOString() ?? null,
+        requiresHostedCheckout: transition.effectiveMode === "immediate_checkout",
+        usedFallbackEstimate: true,
+        note:
+          transition.effectiveMode === "scheduled_next_billing"
+            ? downgradeNote(effectiveAt)
+            : upgradeNote,
+      });
+    }
+  });
+
   router.post("/change-plan", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");
     const requestId = c.get("requestId");
@@ -306,7 +485,7 @@ export function createBillingRouter(api: ApiServices) {
       );
     }
 
-    const [[subRow], [orgRow], [userRow]] = await Promise.all([
+    const [[subRow], [orgRow], [userRow], planCtx] = await Promise.all([
       api.db
         .select()
         .from(organizationSubscriptions)
@@ -324,6 +503,7 @@ export function createBillingRouter(api: ApiServices) {
             .where(eq(user.id, actor.userId))
             .limit(1)
         : Promise.resolve([]),
+      getOrgPlanContext(api.db, actor.organizationId),
     ]);
 
     if (!orgRow || !userRow?.email) {
@@ -333,10 +513,29 @@ export function createBillingRouter(api: ApiServices) {
       );
     }
 
+    const transition = classifyPlanTransition(
+      planCtx.plan,
+      planCtx.billingCycle,
+      plan,
+      billingCycle,
+    );
+    if (!transition) {
+      return c.json(
+        {
+          error: {
+            code: "already_on_plan",
+            message: "Your workspace is already on this plan and billing cycle.",
+            requestId,
+          },
+        },
+        400,
+      );
+    }
+
     const returnUrl = buildCheckoutReturnUrl(api.consoleOrigin, orgRow.slug, plan, billingCycle);
     const cancelUrl = buildCheckoutCancelUrl(api.consoleOrigin, orgRow.slug);
 
-    // If no active subscription yet, fall back cleanly to a hosted Checkout Session.
+    // If no active subscription yet, start a standard hosted Checkout Session.
     if (!subRow?.dodoSubscriptionId || subRow.status === "canceled") {
       try {
         const session = await api.dodoBilling.createCheckoutSession({
@@ -373,14 +572,152 @@ export function createBillingRouter(api: ApiServices) {
       }
     }
 
+    const currentSubId = subRow.dodoSubscriptionId;
     const previousPlan = getHighestPlan([subRow.plan]);
+
+    // Branch A: Upgrades / cycle upgrades ALWAYS go through visual hosted checkout.
+    // Never silently auto-charge the saved card off-session or optimistically mutate Postgres.
+    if (transition.effectiveMode === "immediate_checkout") {
+      let paymentLink: string | null = null;
+      let fallbackReason: string | null = null;
+
+      try {
+        const changed = await api.dodoBilling.changeSubscriptionPlan(currentSubId, {
+          productId,
+          prorationBillingMode: "prorated_immediately",
+          effectiveAt: "immediately",
+          collectViaPaymentLink: true,
+          cancelOlderPaymentLink: true,
+          cancelScheduledChangePlan: true,
+          returnUrl,
+          metadata: {
+            organization_id: orgRow.id,
+            organization_slug: orgRow.slug,
+            plan,
+            billing_cycle: billingCycle,
+          },
+        });
+        paymentLink = changed.payment_link ?? null;
+        if (!paymentLink) {
+          fallbackReason = "missing_payment_link";
+        }
+      } catch (err) {
+        if (!isPaymentLinkCapabilityError(err)) {
+          return c.json(
+            {
+              error: {
+                code: "change_plan_failed",
+                message:
+                  err instanceof Error
+                    ? err.message
+                    : "Could not prepare upgrade checkout.",
+                requestId,
+              },
+            },
+            502,
+          );
+        }
+        fallbackReason = err instanceof Error ? err.message : "payment_link_unavailable";
+      }
+
+      if (paymentLink) {
+        await recordAuditEvent(api.db, {
+          organizationId: orgRow.id,
+          actorUserId: actor.userId,
+          actorType: "user",
+          actorId: actor.actorId,
+          action: "billing.upgrade_checkout_started",
+          resourceType: "billing_subscription",
+          resourceId: currentSubId,
+          requestId,
+          metadata: {
+            provider: "dodo",
+            mode: "payment_link",
+            previousPlan,
+            targetPlan: plan,
+            billingCycle,
+          },
+        });
+        return c.json({
+          mode: "checkout" as const,
+          checkoutUrl: paymentLink,
+          upgraded: false,
+        });
+      }
+
+      // Fallback when `allow_plan_change_via_payment_link` is disabled in Dodo Dashboard:
+      // launch a hosted Checkout Session that replaces and auto-cancels the old subscription
+      // once the new subscription activates. Zero silent off-session charges.
+      try {
+        const session = await api.dodoBilling.createCheckoutSession({
+          productId,
+          customerEmail: userRow.email,
+          customerName: userRow.name,
+          existingCustomerId: subRow.dodoCustomerId ?? null,
+          returnUrl,
+          cancelUrl,
+          metadata: {
+            organization_id: orgRow.id,
+            organization_slug: orgRow.slug,
+            plan,
+            billing_cycle: billingCycle,
+            initiated_by_user_id: userRow.id,
+            replaces_subscription_id: currentSubId,
+          },
+        });
+
+        await api.db
+          .update(organizationSubscriptions)
+          .set({ lastCheckoutSessionId: session.sessionId, updatedAt: new Date() })
+          .where(eq(organizationSubscriptions.organizationId, orgRow.id));
+
+        await recordAuditEvent(api.db, {
+          organizationId: orgRow.id,
+          actorUserId: actor.userId,
+          actorType: "user",
+          actorId: actor.actorId,
+          action: "billing.upgrade_checkout_started",
+          resourceType: "billing_checkout",
+          resourceId: session.sessionId,
+          requestId,
+          metadata: {
+            provider: "dodo",
+            fallbackMode: "hosted_checkout_replace",
+            replacesSubscriptionId: currentSubId,
+            previousPlan,
+            targetPlan: plan,
+            billingCycle,
+            reason: fallbackReason,
+          },
+        });
+
+        return c.json({
+          mode: "checkout" as const,
+          checkoutUrl: session.checkoutUrl,
+          upgraded: false,
+        });
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              code: "checkout_failed",
+              message: err instanceof Error ? err.message : "Could not start upgrade checkout.",
+              requestId,
+            },
+          },
+          502,
+        );
+      }
+    }
+
+    // Branch B: Downgrades / cycle downgrades schedule cleanly for next billing date.
+    // Zero cash refunds, $0 due today, full paid period honored.
     try {
-      const changed = await api.dodoBilling.changeSubscriptionPlan(subRow.dodoSubscriptionId, {
+      await api.dodoBilling.changeSubscriptionPlan(currentSubId, {
         productId,
-        prorationBillingMode:
-          PLAN_RANK[plan] >= PLAN_RANK[previousPlan]
-            ? "prorated_immediately"
-            : "difference_immediately",
+        prorationBillingMode: "do_not_bill",
+        effectiveAt: "next_billing_date",
+        cancelScheduledChangePlan: true,
         metadata: {
           organization_id: orgRow.id,
           organization_slug: orgRow.slug,
@@ -389,26 +726,55 @@ export function createBillingRouter(api: ApiServices) {
         },
       });
 
-      if (changed.payment_link) {
-        return c.json({
-          mode: "checkout" as const,
-          checkoutUrl: changed.payment_link,
-          upgraded: false,
-        });
+      let scheduledEffectiveAt: Date | null = subRow.currentPeriodEnd ?? null;
+      try {
+        const refreshed = await api.dodoBilling.retrieveSubscription(currentSubId);
+        const extracted = extractScheduledChange(api.dodoBilling, refreshed);
+        if (extracted?.effectiveAt) {
+          scheduledEffectiveAt = extracted.effectiveAt;
+        } else if (refreshed.next_billing_date) {
+          const parsedDate = new Date(refreshed.next_billing_date);
+          if (!Number.isNaN(parsedDate.getTime())) scheduledEffectiveAt = parsedDate;
+        }
+      } catch {
+        // Best-effort refresh; keep currentPeriodEnd fallback.
       }
 
-      const applied = await applyDodoSubscriptionState(api, {
+      await api.db
+        .update(organizationSubscriptions)
+        .set({
+          scheduledPlan: plan,
+          scheduledBillingCycle: billingCycle,
+          scheduledProductId: productId,
+          scheduledEffectiveAt: scheduledEffectiveAt ?? new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(organizationSubscriptions.organizationId, actor.organizationId));
+
+      await recordAuditEvent(api.db, {
         organizationId: actor.organizationId,
-        ownerUserId: actor.userId,
-        plan,
-        status: "active",
-        dodoProductId: productId,
-        billingCycle,
-        cancelAtPeriodEnd: false,
-        lastPaymentId: changed.payment_id ?? undefined,
-        auditAction: "billing.plan_changed",
+        actorUserId: actor.userId,
+        actorType: "user",
+        actorId: actor.actorId,
+        action: "billing.plan_change_scheduled",
+        resourceType: "billing_subscription",
+        resourceId: currentSubId,
         requestId,
+        metadata: {
+          provider: "dodo",
+          previousPlan,
+          scheduledPlan: plan,
+          scheduledBillingCycle: billingCycle,
+          effectiveAt: scheduledEffectiveAt?.toISOString() ?? null,
+        },
       });
+
+      api.events.publish(
+        makeStreamEvent(actor.organizationId, "billing.updated", {
+          scheduledPlan: plan,
+          scheduledBillingCycle: billingCycle,
+        }),
+      );
 
       const summary = await getOrgBillingSummary(
         api.db,
@@ -419,9 +785,9 @@ export function createBillingRouter(api: ApiServices) {
       );
 
       return c.json({
-        mode: "changed" as const,
-        upgraded: applied.upgraded,
-        previousPlan: applied.previousPlan,
+        mode: "scheduled" as const,
+        upgraded: false,
+        previousPlan,
         summary,
       });
     } catch (err) {
@@ -429,7 +795,7 @@ export function createBillingRouter(api: ApiServices) {
         {
           error: {
             code: "change_plan_failed",
-            message: err instanceof Error ? err.message : "Could not update subscription plan.",
+            message: err instanceof Error ? err.message : "Could not schedule plan change.",
             requestId,
           },
         },
@@ -437,6 +803,100 @@ export function createBillingRouter(api: ApiServices) {
       );
     }
   });
+
+  router.post(
+    "/cancel-scheduled-change",
+    requireOrgAuth(api, { project: ["read"] }),
+    async (c) => {
+      const actor = c.get("actor");
+      const requestId = c.get("requestId");
+
+      if (!canManageOrgBilling(actor)) {
+        return c.json(
+          {
+            error: {
+              code: "forbidden",
+              message: "Only workspace owners and admins can cancel scheduled plan changes.",
+              requestId,
+            },
+          },
+          403,
+        );
+      }
+
+      const [subRow] = await api.db
+        .select()
+        .from(organizationSubscriptions)
+        .where(eq(organizationSubscriptions.organizationId, actor.organizationId))
+        .limit(1);
+
+      if (!subRow?.dodoSubscriptionId || subRow.status === "canceled") {
+        return c.json(
+          {
+            error: {
+              code: "not_found",
+              message: "No active subscription found for this workspace.",
+              requestId,
+            },
+          },
+          404,
+        );
+      }
+
+      try {
+        await api.dodoBilling.cancelScheduledPlanChange(subRow.dodoSubscriptionId);
+        await api.db
+          .update(organizationSubscriptions)
+          .set({
+            scheduledPlan: null,
+            scheduledBillingCycle: null,
+            scheduledProductId: null,
+            scheduledEffectiveAt: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(organizationSubscriptions.organizationId, actor.organizationId));
+
+        await recordAuditEvent(api.db, {
+          organizationId: actor.organizationId,
+          actorUserId: actor.userId,
+          actorType: "user",
+          actorId: actor.actorId,
+          action: "billing.scheduled_plan_change_canceled",
+          resourceType: "billing_subscription",
+          resourceId: subRow.dodoSubscriptionId,
+          requestId,
+          metadata: { provider: "dodo" },
+        });
+
+        api.events.publish(
+          makeStreamEvent(actor.organizationId, "billing.updated", {
+            scheduledPlan: null,
+          }),
+        );
+
+        const summary = await getOrgBillingSummary(
+          api.db,
+          actor.organizationId,
+          actor.userId,
+          api.dodoBilling,
+          actor.role,
+        );
+        return c.json({ summary });
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              code: "cancel_scheduled_failed",
+              message:
+                err instanceof Error ? err.message : "Could not cancel scheduled plan change.",
+              requestId,
+            },
+          },
+          502,
+        );
+      }
+    },
+  );
 
   router.post("/portal", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");

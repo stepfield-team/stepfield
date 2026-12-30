@@ -5,6 +5,7 @@ import {
   type SyncedDeployment,
 } from "@stepfield/connectors";
 import type { ProviderId, SyncConnectionResult } from "@stepfield/contracts";
+import { isWithinLimit } from "@stepfield/contracts/billing";
 import {
   deployments,
   incidents,
@@ -13,9 +14,10 @@ import {
   providerConnections,
   services,
 } from "@stepfield/db/schema";
-import { and, eq, ne } from "@stepfield/db/operators";
+import { and, count, eq, ne } from "@stepfield/db/operators";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
+import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
 
 export { loadDecryptedCredentials };
@@ -507,6 +509,15 @@ export async function syncConnection(
         projectId: string;
       }> = [];
 
+      const [planCtx, svcCountRow] = await Promise.all([
+        getOrgPlanContext(api.db, organizationId),
+        api.db
+          .select({ v: count() })
+          .from(services)
+          .where(eq(services.organizationId, organizationId)),
+      ]);
+      let currentServiceCount = Number(svcCountRow[0]?.v ?? 0);
+
       const COMPUTE_KINDS = new Set(["frontend", "fullstack", "api", "worker"]);
       for (const svc of syncedServices) {
         const [existing] = await api.db
@@ -525,6 +536,14 @@ export async function syncConnection(
             ),
           )
           .limit(1);
+
+        // Enforce `maxServicesPerOrg` for brand-new services while always updating existing ones.
+        if (!existing && !isWithinLimit(currentServiceCount, planCtx.entitlements.maxServicesPerOrg)) {
+          continue;
+        }
+        if (!existing) {
+          currentServiceCount++;
+        }
 
         const repoHint = normalizeRepo(svc.metadata.repo ?? svc.metadata.repoFullName);
         const inferredProjectId =

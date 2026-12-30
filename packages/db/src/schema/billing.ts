@@ -31,6 +31,10 @@ export const organizationSubscriptions = pgTable(
     lastCheckoutSessionId: text("last_checkout_session_id"),
     lastPaymentId: text("last_payment_id"),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+    scheduledPlan: text("scheduled_plan"), // "pro" | "team" | null
+    scheduledBillingCycle: text("scheduled_billing_cycle"), // "monthly" | "annual" | null
+    scheduledProductId: text("scheduled_product_id"),
+    scheduledEffectiveAt: timestamp("scheduled_effective_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

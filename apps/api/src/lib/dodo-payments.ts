@@ -176,6 +176,26 @@ export function buildCheckoutCancelUrl(
   return url.toString();
 }
 
+export function isPaymentLinkCapabilityError(err: unknown): boolean {
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+  const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+  if (
+    msg.includes("allow_plan_change_via_payment_link") ||
+    msg.includes("collect_via_payment_link") ||
+    msg.includes("payment link") ||
+    msg.includes("payment_link")
+  ) {
+    return true;
+  }
+  if ((status === 400 || status === 403 || status === 422) && msg.includes("not enabled")) {
+    return true;
+  }
+  return false;
+}
+
 export function createDodoBillingService(config: DodoBillingConfig) {
   const environment: DodoEnvironment = config.environment ?? "test_mode";
   const apiKey = config.apiKey?.trim() || undefined;
@@ -278,6 +298,23 @@ export function createDodoBillingService(config: DodoBillingConfig) {
       return sdk.checkoutSessions.retrieve(sessionId);
     },
 
+    async previewSubscriptionPlanChange(
+      subscriptionId: string,
+      params: {
+        productId: string;
+        effectiveAt: "immediately" | "next_billing_date";
+        prorationBillingMode: "prorated_immediately" | "do_not_bill";
+      },
+    ) {
+      const sdk = requireClient();
+      return sdk.subscriptions.previewChangePlan(subscriptionId, {
+        product_id: params.productId,
+        quantity: 1,
+        effective_at: params.effectiveAt,
+        proration_billing_mode: params.prorationBillingMode,
+      });
+    },
+
     async changeSubscriptionPlan(
       subscriptionId: string,
       params: {
@@ -288,23 +325,49 @@ export function createDodoBillingService(config: DodoBillingConfig) {
           | "difference_immediately"
           | "do_not_bill"
           | "prorated_immediately_keep_cycle";
+        effectiveAt?: "immediately" | "next_billing_date";
         collectViaPaymentLink?: boolean;
+        cancelOlderPaymentLink?: boolean;
+        cancelScheduledChangePlan?: boolean;
         returnUrl?: string;
         metadata?: Record<string, string>;
       },
     ) {
       const sdk = requireClient();
-      const usePaymentLink = Boolean(params.collectViaPaymentLink && params.returnUrl);
+      const effectiveAt = params.effectiveAt ?? "immediately";
+      const usePaymentLink = Boolean(
+        params.collectViaPaymentLink && params.returnUrl && effectiveAt === "immediately",
+      );
       return sdk.subscriptions.changePlan(subscriptionId, {
         product_id: params.productId,
         quantity: 1,
-        proration_billing_mode: params.prorationBillingMode ?? "prorated_immediately",
-        effective_at: "immediately",
+        proration_billing_mode:
+          params.prorationBillingMode ??
+          (effectiveAt === "next_billing_date" ? "do_not_bill" : "prorated_immediately"),
+        effective_at: effectiveAt,
         on_payment_failure: "prevent_change",
+        ...(params.cancelScheduledChangePlan ? { cancel_scheduled_change_plan: true } : {}),
         ...(usePaymentLink
-          ? { collect_via_payment_link: true, return_url: params.returnUrl }
+          ? {
+              collect_via_payment_link: true,
+              cancel_older_payment_link: params.cancelOlderPaymentLink ?? true,
+              return_url: params.returnUrl,
+            }
           : {}),
         ...(params.metadata ? { metadata: params.metadata } : {}),
+      });
+    },
+
+    async cancelScheduledPlanChange(subscriptionId: string) {
+      const sdk = requireClient();
+      await sdk.subscriptions.cancelChangePlan(subscriptionId);
+    },
+
+    async cancelSubscriptionImmediately(subscriptionId: string) {
+      const sdk = requireClient();
+      return sdk.subscriptions.update(subscriptionId, {
+        status: "cancelled",
+        cancel_reason: "cancelled_by_customer",
       });
     },
 

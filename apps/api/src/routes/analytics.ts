@@ -109,7 +109,7 @@ function resolveAnalyticsWindow(
   const now = new Date();
   const nowMs = now.getTime();
   const maxRetentionMs = Math.max(1, maxMetricDays) * 86_400_000;
-  const maxWindowMs = 90 * 86_400_000;
+  const maxWindowMs = Math.max(90, maxMetricDays) * 86_400_000;
 
   let sinceMs: number;
   let untilMs: number = nowMs;

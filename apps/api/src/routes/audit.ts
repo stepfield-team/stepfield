@@ -1,7 +1,8 @@
 import { auditEvents } from "@stepfield/db/schema";
-import { desc, eq } from "@stepfield/db/operators";
+import { and, desc, eq, gte } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import { getOrgPlanContext } from "../lib/billing";
 import { requireOrgAuth } from "../middleware/auth";
 
 export function createAuditRouter(api: ApiServices) {
@@ -10,6 +11,10 @@ export function createAuditRouter(api: ApiServices) {
   router.get("/", requireOrgAuth(api, { auditLog: ["read"] }), async (c) => {
     const actor = c.get("actor");
     const limit = Math.min(Number(c.req.query("limit") ?? 100), 250);
+    const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
+    const cutoff = new Date(
+      Date.now() - planCtx.entitlements.auditRetentionDays * 86_400_000,
+    );
     const rows = await api.db
       .select({
         id: auditEvents.id,
@@ -25,7 +30,12 @@ export function createAuditRouter(api: ApiServices) {
         createdAt: auditEvents.createdAt,
       })
       .from(auditEvents)
-      .where(eq(auditEvents.organizationId, actor.organizationId))
+      .where(
+        and(
+          eq(auditEvents.organizationId, actor.organizationId),
+          gte(auditEvents.createdAt, cutoff),
+        ),
+      )
       .orderBy(desc(auditEvents.createdAt))
       .limit(Number.isFinite(limit) && limit > 0 ? limit : 100);
 
@@ -34,6 +44,8 @@ export function createAuditRouter(api: ApiServices) {
         ...r,
         createdAt: r.createdAt.toISOString(),
       })),
+      retentionDays: planCtx.entitlements.auditRetentionDays,
+      planTier: planCtx.plan,
     });
   });
 

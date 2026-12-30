@@ -119,3 +119,16 @@ test("migration 0013 uses idempotent DDL for Dodo Payments billing tables and co
   assert.match(sql, /billing_invoices/i);
   assert.match(sql, /billing_webhook_events/i);
 });
+
+test("migration 0014 uses idempotent ADD COLUMN IF NOT EXISTS for scheduled plan changes", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0014_billing_scheduled_changes.sql"),
+    "utf8",
+  );
+  const addCols = sql.match(/ADD COLUMN\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(addCols.length, 0, "all ADD COLUMN statements in 0014 must use IF NOT EXISTS");
+  assert.match(sql, /"scheduled_plan"/i);
+  assert.match(sql, /"scheduled_billing_cycle"/i);
+  assert.match(sql, /"scheduled_product_id"/i);
+  assert.match(sql, /"scheduled_effective_at"/i);
+});

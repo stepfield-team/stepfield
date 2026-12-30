@@ -92,19 +92,25 @@ Go to **Developer → Webhooks → Add Endpoint**:
   - `refund.succeeded`
 - Copy the **Signing Secret (`whsec_...`)** into `DODO_PAYMENTS_WEBHOOK_KEY`.
 
-### C. Customer Portal & Brand Settings
+### C. Enable Payment Link Plan Upgrades (Recommended)
+Go to **Settings → Subscriptions → Collect Plan Change Payments by Payment Link** (`allow_plan_change_via_payment_link`) and turn it **ON**:
+- When enabled, every upgrade (`Pro → Team`, `Monthly → Annual`) returns a native prorated Dodo **Payment Link** (`collect_via_payment_link: true`, `effective_at: "immediately"`, `on_payment_failure: "prevent_change"`, `cancel_older_payment_link: true`) so customers review the exact prorated amount and complete 3DS/UPI/card confirmation visually.
+- **No silent auto-charges ever:** Stepfield never calls off-session auto-charge on upgrades. If the merchant toggle is still off, the API automatically falls back to a hosted `checkoutSessions.create()` carrying `metadata.replaces_subscription_id` and cancels the replaced subscription once the new one activates.
+
+### D. Customer Portal & Brand Settings
 - Enable the **Customer Portal** so owners/admins can update payment methods, download GST/VAT invoices, and manage billing addresses.
 - Set support/billing email to `billing@stepfield.dev`.
 - Add return domain `https://console.stepfield.dev` to allowed redirect domains if prompted.
 
 ---
 
-## 4. Database Schema (Migration `0013`)
+## 4. Database Schema (Migrations `0013` & `0014`)
 
-Migration [`packages/db/drizzle/0013_dodo_payments_billing.sql`](../packages/db/drizzle/0013_dodo_payments_billing.sql) is strictly idempotent and auto-applies on API startup when `STEPFIELD_AUTO_MIGRATE=true`:
+Migrations [`packages/db/drizzle/0013_dodo_payments_billing.sql`](../packages/db/drizzle/0013_dodo_payments_billing.sql) and [`packages/db/drizzle/0014_billing_scheduled_changes.sql`](../packages/db/drizzle/0014_billing_scheduled_changes.sql) are strictly idempotent and auto-apply on API startup when `STEPFIELD_AUTO_MIGRATE=true`:
 
 - **`public.organization_subscriptions`** (extended):
   - `billing_provider` (`"dodo"`), `dodo_customer_id`, `dodo_subscription_id`, `dodo_product_id`, `billing_cycle` (`"monthly" | "annual" | null`), `cancel_at_period_end`, `last_checkout_session_id`, `last_payment_id`.
+  - `scheduled_plan`, `scheduled_billing_cycle`, `scheduled_product_id`, `scheduled_effective_at` (migration `0014`) for pending downgrades scheduled at `next_billing_date`.
   - Legacy `stripe_customer_id` / `stripe_subscription_id` columns remain untouched for zero-downtime compatibility.
 - **`public.billing_invoices`** (new):
   - Stores payment/invoice rows keyed by Dodo `payment_id` (`amount_cents`, `currency`, `status`, `plan`, `billing_cycle`, `invoice_url`, `paid_at`).
@@ -113,18 +119,28 @@ Migration [`packages/db/drizzle/0013_dodo_payments_billing.sql`](../packages/db/
 
 ---
 
-## 5. API Endpoints Reference
+## 5. API Endpoints & Plan Transition Rules
+
+| Transition | Direction | Effective Timing | Billing Behavior |
+| :--- | :--- | :--- | :--- |
+| `Starter → Pro / Team` | Upgrade | Immediate (after payment) | Hosted Dodo Checkout Session |
+| `Pro → Team` (same or longer cycle) | Upgrade | Immediate (after payment) | Prorated Payment Link (`collect_via_payment_link: true`) with Hosted Checkout replacement fallback — never off-session auto-charge |
+| `Pro / Team Monthly → Annual` | Cycle upgrade | Immediate (after payment) | Prorated Payment Link with Hosted Checkout replacement fallback |
+| `Team → Pro` | Downgrade | `next_billing_date` | `do_not_bill`, \$0 due today, zero cash refunds, full paid period honored |
+| `Annual → Monthly` | Cycle downgrade | `next_billing_date` | `do_not_bill`, \$0 due today, zero cash refunds, full paid period honored |
 
 | Method | Endpoint | Auth / Role | Purpose |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/billing` | Org member (`project:read`) | Returns plan, status, entitlements, live usage meters, Dodo availability flags, and latest 20 invoices. |
+| `GET` | `/api/v1/billing` | Org member (`project:read`) | Returns plan, status, scheduled change, entitlements, live usage meters, Dodo availability flags, and latest 20 invoices. |
 | `POST` | `/api/v1/billing/checkout` | Session `owner` / `admin` | Creates a Dodo hosted checkout session with safe console `return_url` / `cancel_url`. |
 | `POST` | `/api/v1/billing/verify` | Session `owner` / `admin` / member | Reconciles return-URL `subscription_id` / `payment_id` / `session_id` with tenant ownership check. |
-| `POST` | `/api/v1/billing/change-plan` | Session `owner` / `admin` | Changes an active subscription in-place with proration (or returns a payment link when required). |
+| `POST` | `/api/v1/billing/preview-change` | Session `owner` / `admin` | Calls `subscriptions.previewChangePlan` to display live itemized proration, tax, credits, and effective date before checkout. |
+| `POST` | `/api/v1/billing/change-plan` | Session `owner` / `admin` | Upgrades via mandatory visual hosted checkout (never auto-charges or optimistically upgrades) or schedules downgrades at `next_billing_date`. |
+| `POST` | `/api/v1/billing/cancel-scheduled-change` | Session `owner` / `admin` | Calls `subscriptions.cancelChangePlan` and clears scheduled downgrade columns. |
 | `POST` | `/api/v1/billing/portal` | Session `owner` / `admin` | Generates a short-lived Dodo Customer Portal link. |
 | `POST` | `/api/v1/billing/cancel` | Session `owner` / `admin` | Sets `cancel_at_next_billing_date = true` so paid limits stay active through period end. |
 | `POST` | `/api/v1/billing/resume` | Session `owner` / `admin` | Clears scheduled cancellation so the subscription renews normally. |
-| `POST` | `/api/v1/webhooks/dodo` | Standard Webhooks HMAC | Verifies signature on raw body, deduplicates, updates DB, writes audit event, emits SSE `billing.updated`, and sends owner billing email via Resend. |
+| `POST` | `/api/v1/webhooks/dodo` | Standard Webhooks HMAC | Verifies signature on raw body, deduplicates, guards against superseded subscription events, updates DB, writes audit event, emits SSE `billing.updated`, and sends owner billing email via Resend. |
 
 ---
 

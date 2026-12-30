@@ -33,6 +33,10 @@ import type {
   UpdateProjectInput,
   VerifyCheckoutInput,
 } from "@stepfield/contracts";
+import type {
+  PlanChangePreview,
+  PreviewPlanChangeInput,
+} from "@stepfield/contracts/billing";
 import type { ProviderCatalogEntry } from "@stepfield/connectors/catalog";
 import type { GitHubRepoSummary } from "@stepfield/connectors/github";
 import { CONSOLE_CONFIG } from "./config";
@@ -148,9 +152,15 @@ export const api = {
       { method: "POST", body: JSON.stringify(input) },
       orgId,
     ),
+  previewBillingPlanChange: (input: PreviewPlanChangeInput, orgId?: string) =>
+    apiRequest<PlanChangePreview>(
+      "/api/v1/billing/preview-change",
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
   changeBillingPlan: (input: ChangePlanInput, orgId?: string) =>
     apiRequest<{
-      mode: "changed" | "checkout";
+      mode: "changed" | "checkout" | "scheduled";
       checkoutUrl?: string;
       upgraded: boolean;
       previousPlan?: PlanTier;
@@ -158,6 +168,12 @@ export const api = {
     }>(
       "/api/v1/billing/change-plan",
       { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  cancelScheduledBillingChange: (orgId?: string) =>
+    apiRequest<{ summary: BillingSummary }>(
+      "/api/v1/billing/cancel-scheduled-change",
+      { method: "POST" },
       orgId,
     ),
   createBillingPortal: (orgId?: string) =>

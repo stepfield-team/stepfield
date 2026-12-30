@@ -504,7 +504,7 @@ export async function syncOrganizationAnalytics(
 
                   const logBatch = await connector.tailLogs(creds, {
                     resourceId: svc.externalId,
-                    limit: Math.min(200, entitlements.maxLogLinesPerPoll),
+                    limit: Math.min(1000, entitlements.maxLogLinesPerPoll),
                   });
                   if (logBatch.length === 0) continue;
 
