@@ -1240,6 +1240,16 @@ export function createBoardRouter(api: ApiServices) {
         metadata: { serviceIds: targetIds },
       });
 
+      api.posthog.capture({
+        distinctId: actor.userId ?? actor.actorId,
+        event: "board_services_linked",
+        organizationId: actor.organizationId,
+        properties: {
+          project_id: proj.id,
+          linked_count: targetIds.length,
+        },
+      });
+
       api.events.publish(
         makeStreamEvent(actor.organizationId, "topology.updated", { projectId: proj.id }),
       );

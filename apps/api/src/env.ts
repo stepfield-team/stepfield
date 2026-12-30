@@ -57,6 +57,10 @@ const envSchema = z.object({
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().min(3).default("Stepfield <auth@stepfield.dev>"),
 
+  // Product Analytics (Stepfield's own PostHog EU Cloud — strictly separate from customer POSTHOG_OAUTH_*)
+  POSTHOG_API_KEY: z.string().optional(),
+  POSTHOG_HOST: z.string().url().default("https://eu.i.posthog.com"),
+
   // Billing (Dodo Payments — Merchant of Record)
   DODO_PAYMENTS_API_KEY: z.string().optional(),
   DODO_PAYMENTS_WEBHOOK_KEY: z.string().optional(),

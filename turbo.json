@@ -3,6 +3,16 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "env": [
+        "NEXT_PUBLIC_POSTHOG_KEY",
+        "NEXT_PUBLIC_POSTHOG_HOST",
+        "VITE_AUTH_URL",
+        "VITE_API_URL",
+        "VITE_MCP_URL",
+        "VITE_WEB_URL",
+        "VITE_POSTHOG_KEY",
+        "VITE_POSTHOG_HOST"
+      ],
       "outputs": [".next/**", "!.next/cache/**", "dist/**", ".output/**"]
     },
     "dev": {

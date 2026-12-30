@@ -531,6 +531,20 @@ export function createProjectsRouter(api: ApiServices) {
       },
     });
 
+    api.posthog.capture({
+      distinctId: actor.userId ?? actor.actorId,
+      event: "project_created",
+      organizationId: actor.organizationId,
+      properties: {
+        project_id: created.id,
+        project_slug: created.slug,
+        environment: created.environment,
+        has_repo: Boolean(created.repoFullName),
+        linked_services_count: linkedServicesCount,
+        linked_deployments_count: linkedDeploymentsCount,
+      },
+    });
+
     return c.json(
       serializeProject(created, {
         services: linkedServicesCount,
@@ -1044,6 +1058,17 @@ export function createProjectsRouter(api: ApiServices) {
       metadata: {
         slug: deleted.slug,
         purgedExclusiveServices: exclusiveSvcIds.length,
+      },
+    });
+
+    api.posthog.capture({
+      distinctId: actor.userId ?? actor.actorId,
+      event: "project_deleted",
+      organizationId: orgId,
+      properties: {
+        project_id: deleted.id,
+        project_slug: deleted.slug,
+        purged_exclusive_services: exclusiveSvcIds.length,
       },
     });
 

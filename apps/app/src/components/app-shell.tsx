@@ -59,6 +59,7 @@ import X from "reicon-react/icons/X";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
+import { captureConsoleEvent, resetConsoleAnalytics } from "~/lib/posthog";
 import { type ThemeMode, useThemePreference } from "~/lib/preferences";
 import { buildWorkspacePath, parseConsolePath } from "~/lib/workspace-routes";
 import { CommandPalette } from "./command-palette";
@@ -633,6 +634,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         authClient.organization.setActive({ organizationId: nextOrgId }),
         minHold,
       ]);
+      captureConsoleEvent("workspace_switched", {
+        organization_id: targetOrg.id,
+        organization_slug: targetOrg.slug,
+      });
       await queryClient.invalidateQueries();
       void navigate({ href: buildWorkspacePath(targetOrg.slug, currentSection) });
     } finally {
@@ -641,6 +646,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   async function handleSignOut() {
+    captureConsoleEvent("auth_signed_out");
+    resetConsoleAnalytics();
     await authClient.signOut();
     window.location.href = "/sign-in";
   }

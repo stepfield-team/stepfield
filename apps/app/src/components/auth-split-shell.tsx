@@ -4,6 +4,7 @@ import { ArrowLeft, Eye, EyeOff, KeyRound, Lock } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
+import { captureConsoleEvent } from "~/lib/posthog";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
 import { AuthShowcasePanel } from "./auth-showcase-panel";
 import {
@@ -218,6 +219,7 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
   async function handleSocial(provider: "google" | "github") {
     setError("");
     const nextPath = getSafeNextPath();
+    captureConsoleEvent("auth_social_started", { provider, mode });
     try {
       const res = await authClient.signIn.social({
         provider,
@@ -242,6 +244,7 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
         setError(formatAuthError(res.error, "Passkey authentication failed."));
         return;
       }
+      captureConsoleEvent("auth_signed_in", { method: "passkey" });
       window.location.href = getSafeNextPath();
     } catch (err) {
       setPending(false);
@@ -285,6 +288,10 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
           setError(formatAuthError(res.error, "Could not create account."));
           return;
         }
+        captureConsoleEvent("auth_signed_up", {
+          method: "email",
+          requires_verification: !res.data?.token,
+        });
         // When email verification is disabled (e.g. local dev without Resend),
         // Better Auth creates an authenticated session immediately — go straight
         // to workspace onboarding. Otherwise show the verification screen.
@@ -310,6 +317,7 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
         setError(formatAuthError(res.error, "Sign in failed. Check your credentials."));
         return;
       }
+      captureConsoleEvent("auth_signed_in", { method: "email" });
       window.location.href = nextPath;
     } catch (err) {
       setPending(false);

@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { AppShell } from "~/components/app-shell";
 import { AuthSplitForm } from "~/components/auth-split-shell";
+import { ConsolePostHogProvider } from "~/components/posthog-provider";
 import "~/styles.css";
 
 const AUTH_PREFIXES = [
@@ -71,16 +72,18 @@ function RootComponent() {
         className="bg-background text-foreground antialiased"
       >
         <QueryClientProvider client={queryClient}>
-          {isAuthSplit ? (
-            <AuthSplitForm initialMode={pathname === "/sign-up" ? "signup" : "signin"} />
-          ) : isStandalone ? (
-            <Outlet />
-          ) : (
-            <AppShell>
+          <ConsolePostHogProvider>
+            {isAuthSplit ? (
+              <AuthSplitForm initialMode={pathname === "/sign-up" ? "signup" : "signin"} />
+            ) : isStandalone ? (
               <Outlet />
-            </AppShell>
-          )}
-          <Toaster />
+            ) : (
+              <AppShell>
+                <Outlet />
+              </AppShell>
+            )}
+            <Toaster />
+          </ConsolePostHogProvider>
         </QueryClientProvider>
         <Scripts />
       </body>

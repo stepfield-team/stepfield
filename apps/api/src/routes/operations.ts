@@ -540,6 +540,18 @@ export function createOperationsRouter(api: ApiServices) {
       metadata: { status: updated.status },
     });
 
+    api.posthog.capture({
+      distinctId: actor.userId ?? actor.actorId,
+      event: "incident_updated",
+      organizationId: actor.organizationId,
+      properties: {
+        incident_id: updated.id,
+        status: updated.status,
+        severity: updated.severity,
+        project_id: updated.projectId ?? null,
+      },
+    });
+
     api.events.publish(
       makeStreamEvent(actor.organizationId, "incident.updated", {
         incidentId: updated.id,

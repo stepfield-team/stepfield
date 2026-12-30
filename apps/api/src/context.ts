@@ -7,6 +7,7 @@ import type { Redis } from "ioredis";
 import type { StepfieldMailer } from "./email";
 import type { StepfieldEventBus } from "./events";
 import type { DodoBillingService } from "./lib/dodo-payments";
+import type { StepfieldPostHog } from "./lib/posthog";
 
 export interface ApiServices {
   db: StepfieldDb;
@@ -17,6 +18,7 @@ export interface ApiServices {
   kekVersion: number;
   events: StepfieldEventBus;
   dodoBilling: DodoBillingService;
+  posthog: StepfieldPostHog;
   emailSender?: StepfieldMailer;
   rateLimitMax: number;
   mcpResource: string;

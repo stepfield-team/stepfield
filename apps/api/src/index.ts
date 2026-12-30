@@ -20,6 +20,7 @@ import { evaluateAlerts } from "./jobs/alerts";
 import { backfillProviderMetrics } from "./jobs/backfill";
 import { pollDueOrganizationsTelemetry } from "./jobs/analytics-sync";
 import { createDodoBillingService } from "./lib/dodo-payments";
+import { createStepfieldPostHog } from "./lib/posthog";
 import { handleProtectedMcpRequest } from "./mcp/server";
 import { createApiV1Router } from "./routes/index";
 
@@ -157,6 +158,11 @@ const dodoBilling = createDodoBillingService({
   teamAnnual: env.DODO_PRODUCT_TEAM_ANNUAL,
 });
 
+const posthog = createStepfieldPostHog({
+  apiKey: env.POSTHOG_API_KEY,
+  host: env.POSTHOG_HOST,
+});
+
 const inngestIsDev = env.INNGEST_DEV === "1";
 const inngestEnabled = Boolean(
   (env.INNGEST_EVENT_KEY && env.INNGEST_SIGNING_KEY) ||
@@ -172,6 +178,7 @@ const services: ApiServices = {
   kekVersion: env.STEPFIELD_KEK_VERSION,
   events,
   dodoBilling,
+  posthog,
   emailSender,
   rateLimitMax: env.RATE_LIMIT_API_MAX,
   mcpResource: env.STEPFIELD_MCP_RESOURCE,
@@ -371,6 +378,7 @@ app.get("/health", async (c) => {
       vaultConfigured: Boolean(kekRing),
       billingConfigured: dodoBilling.isConfigured(),
       billingEnvironment: env.DODO_PAYMENTS_ENVIRONMENT,
+      posthogConfigured: posthog.isEnabled(),
       inngestConfigured: services.inngestEnabled,
       time: new Date().toISOString(),
     });
@@ -591,7 +599,7 @@ async function shutdown(signal: string) {
 
   timers.forEach((timer) => clearInterval(timer));
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-  await Promise.allSettled([...inFlight, subscriber?.quit()]);
+  await Promise.allSettled([...inFlight, subscriber?.quit(), posthog.shutdown()]);
   await Promise.allSettled([dbBundle.close(), redis.quit()]);
   clearTimeout(forceExit);
   process.exit(0);

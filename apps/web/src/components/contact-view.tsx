@@ -13,6 +13,7 @@ import { BurnHeading } from "./burn-heading";
 import { ClosingCtaSection } from "./closing-cta-section";
 import { OrganicMist } from "./organic-mist";
 import { Reveal } from "./reveal";
+import { captureMarketingEvent } from "@/lib/posthog";
 
 const CONTACT_FAQS = [
   {
@@ -65,6 +66,10 @@ export function ContactView() {
     }
     setError("");
     setSent(true);
+    captureMarketingEvent("contact_form_submitted", {
+      topic,
+      has_company: Boolean(company.trim()),
+    });
   };
 
   return (

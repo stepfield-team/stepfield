@@ -439,6 +439,17 @@ async function finalizeOAuthConnection(
     },
   });
 
+  api.posthog.capture({
+    distinctId: ctx.userId,
+    event: outcomeAction === "updated" ? "provider_reconnected" : "provider_connected",
+    organizationId: ctx.organizationId,
+    properties: {
+      provider: ctx.provider,
+      auth_method: exchanged.credentials.authMethod ?? "oauth",
+      connection_id: connectionId,
+    },
+  });
+
   await completeOAuthAttempt(api.redis, ctx.attemptId, {
     status: "success",
     action: outcomeAction,
@@ -1415,6 +1426,17 @@ export function createConnectionsRouter(api: ApiServices) {
       },
     });
 
+    api.posthog.capture({
+      distinctId: actor.userId ?? actor.actorId,
+      event: outcomeAction === "updated" ? "provider_reconnected" : "provider_connected",
+      organizationId: actor.organizationId,
+      properties: {
+        provider,
+        auth_method: "token",
+        connection_id: savedRow.id,
+      },
+    });
+
     api.events.publish(
       makeStreamEvent(actor.organizationId, "connection.updated", {
         provider,
@@ -1536,6 +1558,16 @@ export function createConnectionsRouter(api: ApiServices) {
       resourceId: deleted.id,
       requestId,
       metadata: { provider: deleted.provider },
+    });
+
+    api.posthog.capture({
+      distinctId: actor.userId ?? actor.actorId,
+      event: "provider_disconnected",
+      organizationId: actor.organizationId,
+      properties: {
+        provider: deleted.provider,
+        connection_id: deleted.id,
+      },
     });
 
     return c.json({ ok: true, id: deleted.id });

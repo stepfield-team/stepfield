@@ -207,6 +207,17 @@ export function createBillingRouter(api: ApiServices) {
         metadata: { provider: "dodo", plan, billingCycle, productId, trialDays },
       });
 
+      api.posthog.capture({
+        distinctId: actor.userId ?? actor.actorId,
+        event: "billing_checkout_started",
+        organizationId: orgRow.id,
+        properties: {
+          plan,
+          billing_cycle: billingCycle,
+          trial_days: trialDays,
+        },
+      });
+
       return c.json({
         checkoutUrl: session.checkoutUrl,
         sessionId: session.sessionId,
@@ -672,6 +683,17 @@ export function createBillingRouter(api: ApiServices) {
             billingCycle,
           },
         });
+        api.posthog.capture({
+          distinctId: actor.userId ?? actor.actorId,
+          event: "billing_upgrade_checkout_started",
+          organizationId: orgRow.id,
+          properties: {
+            previous_plan: previousPlan,
+            target_plan: plan,
+            billing_cycle: billingCycle,
+            mode: "payment_link",
+          },
+        });
         return c.json({
           mode: "checkout" as const,
           checkoutUrl: paymentLink,
@@ -803,6 +825,17 @@ export function createBillingRouter(api: ApiServices) {
           scheduledPlan: plan,
           scheduledBillingCycle: billingCycle,
           effectiveAt: scheduledEffectiveAt?.toISOString() ?? null,
+        },
+      });
+
+      api.posthog.capture({
+        distinctId: actor.userId ?? actor.actorId,
+        event: "billing_plan_change_scheduled",
+        organizationId: actor.organizationId,
+        properties: {
+          previous_plan: previousPlan,
+          scheduled_plan: plan,
+          scheduled_billing_cycle: billingCycle,
         },
       });
 

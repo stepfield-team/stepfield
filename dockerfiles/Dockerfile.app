@@ -24,6 +24,18 @@ COPY packages/auth ./packages/auth
 COPY packages/contracts ./packages/contracts
 COPY packages/connectors ./packages/connectors
 COPY packages/db ./packages/db
+ARG VITE_AUTH_URL="https://auth.stepfield.dev"
+ARG VITE_API_URL="https://api.stepfield.dev"
+ARG VITE_MCP_URL="https://api.stepfield.dev/mcp"
+ARG VITE_WEB_URL="https://stepfield.dev"
+ARG VITE_POSTHOG_KEY=""
+ARG VITE_POSTHOG_HOST="https://eu.i.posthog.com"
+ENV VITE_AUTH_URL=$VITE_AUTH_URL
+ENV VITE_API_URL=$VITE_API_URL
+ENV VITE_MCP_URL=$VITE_MCP_URL
+ENV VITE_WEB_URL=$VITE_WEB_URL
+ENV VITE_POSTHOG_KEY=$VITE_POSTHOG_KEY
+ENV VITE_POSTHOG_HOST=$VITE_POSTHOG_HOST
 RUN pnpm --filter @stepfield/app build
 
 FROM node:22-alpine AS runner

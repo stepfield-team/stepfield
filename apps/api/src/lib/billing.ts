@@ -732,6 +732,30 @@ export async function applyDodoSubscriptionState(
     }),
   );
 
+  api.posthog.groupIdentifyOrganization(params.organizationId, {
+    plan: nextPlan,
+    billing_cycle: nextCycle,
+    subscription_status: params.status,
+  });
+
+  api.posthog.capture({
+    distinctId: params.ownerUserId ?? existing?.ownerUserId ?? params.organizationId,
+    event:
+      params.auditAction === "billing.refund_requested"
+        ? "billing_refund_requested"
+        : nextPlan !== previousPlan
+          ? "billing_plan_changed"
+          : "billing_subscription_updated",
+    organizationId: params.organizationId,
+    properties: {
+      previous_plan: previousPlan,
+      plan: nextPlan,
+      billing_cycle: nextCycle,
+      status: params.status,
+      audit_action: params.auditAction,
+    },
+  });
+
   if (params.notifyEmail) {
     void notifyBillingOwner(api, params.organizationId, {
       ...params.notifyEmail,

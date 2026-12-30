@@ -38,6 +38,7 @@ import {
 } from "~/components/workspace-transition-loader";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
+import { captureConsoleEvent, setConsoleOrganizationGroup } from "~/lib/posthog";
 import {
   WORKSPACE_SLUG_PATTERN,
   buildWorkspacePath,
@@ -367,6 +368,19 @@ function WorkspaceSetupPage() {
 
       const orgId = created.data.id;
       const orgSlug = created.data.slug;
+
+      setConsoleOrganizationGroup({
+        id: orgId,
+        name: trimmedName,
+        slug: orgSlug,
+        plan: "starter",
+      });
+      captureConsoleEvent("workspace_created", {
+        organization_id: orgId,
+        organization_slug: orgSlug,
+        invite_count: finalInvites.length,
+        is_additional: isCreatingAdditional,
+      });
 
       const activeRes = await authClient.organization.setActive({
         organizationId: orgId,

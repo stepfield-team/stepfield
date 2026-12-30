@@ -10,6 +10,7 @@ import { BurnHeading } from "./burn-heading";
 import { CardGlow } from "./card-glow";
 import { ClosingCtaSection } from "./closing-cta-section";
 import { CONSOLE_SIGN_UP_URL } from "@/lib/urls";
+import { captureMarketingEvent } from "@/lib/posthog";
 import { Reveal } from "./reveal";
 
 type BillingCycle = "monthly" | "yearly";
@@ -319,7 +320,10 @@ export function PricingView() {
                     key={opt.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setCycle(opt.id)}
+                    onClick={() => {
+                      setCycle(opt.id);
+                      captureMarketingEvent("pricing_cycle_toggled", { cycle: opt.id });
+                    }}
                     className="relative flex h-10 cursor-pointer items-center gap-2 rounded-full px-4 text-sm leading-none font-medium text-muted-foreground transition-colors duration-200 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-pressed:text-foreground"
                   >
                     {active ? (
@@ -386,6 +390,12 @@ export function PricingView() {
 
                       <a
                         href={CONSOLE_SIGN_UP_URL}
+                        onClick={() =>
+                          captureMarketingEvent("pricing_cta_clicked", {
+                            tier: tier.id,
+                            cycle,
+                          })
+                        }
                         className={`group mt-8 flex h-10.5 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-[13px]/none font-medium whitespace-nowrap transition-[background-color,transform] duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.98] sm:h-12 sm:gap-2 sm:px-6 sm:text-[15px]/none ${
                           isFeatured
                             ? "bg-[#f7f3ec] text-[#0a0a09] hover:bg-white"

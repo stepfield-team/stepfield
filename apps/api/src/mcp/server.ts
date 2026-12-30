@@ -106,6 +106,17 @@ async function authorizeTool(
     },
   });
 
+  api.posthog.capture({
+    distinctId: ctx.userId,
+    event: "mcp_tool_invoked",
+    organizationId: ctx.organizationId,
+    properties: {
+      tool_name: toolName,
+      client_id: ctx.clientId,
+      scope_count: ctx.scopes.size,
+    },
+  });
+
   return { ok: true };
 }
 
