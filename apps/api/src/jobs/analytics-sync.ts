@@ -28,6 +28,7 @@ import { makeStreamEvent } from "../events";
 import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials } from "../lib/credentials";
 import { enforceLogIngestionQuota } from "../lib/log-quota";
+import { syncConnectionSpend } from "../lib/spend-sync";
 import { runOrganizationSyntheticProbes } from "./synthetic-probes";
 
 const MANUAL_COOLDOWN_SEC = 10;
@@ -549,23 +550,13 @@ export async function syncOrganizationAnalytics(
         }
 
         if (connector.fetchSpend) {
-          const spendSamples = await connector.fetchSpend(creds, { since, until });
-          for (const sp of spendSamples) {
-            const matchedSvc = sp.serviceExternalId ? svcLookup.get(sp.serviceExternalId) : undefined;
-            await api.db.insert(spendSnapshots).values({
-              id: randomUUID(),
-              organizationId,
-              projectId: matchedSvc?.projectId ?? null,
-              providerConnectionId: conn.id,
-              provider,
-              periodStart: sp.periodStart,
-              periodEnd: sp.periodEnd,
-              currency: sp.currency,
-              amountCents: sp.amountCents,
-              breakdown: sp.breakdown,
-            });
-            spendUpserted++;
-          }
+          spendUpserted += await syncConnectionSpend(
+            api,
+            organizationId,
+            conn,
+            creds,
+            svcLookup,
+          );
         }
 
         // Plan-bounded incremental log tailing -> ClickHouse (parallel concurrency 4)

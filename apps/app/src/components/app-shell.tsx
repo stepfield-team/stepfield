@@ -744,7 +744,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const resolvedSlug = urlOrg?.slug ?? activeOrg.slug;
   const planName = billingQuery.data?.planName ?? "Starter";
   const projectsUsed = billingQuery.data?.usage.projects.used ?? projectList.length;
-  const projectsLimit = billingQuery.data?.usage.projects.limit ?? 2;
+  const projectsLimit = billingQuery.data ? billingQuery.data.usage.projects.limit : null;
   const projectsRatio =
     projectsLimit === null || projectsLimit === 0
       ? 0.16

@@ -1833,4 +1833,55 @@ describe("Phase 1 zero-extra-analytics telemetry & log-derived endpoint APM", ()
     assert.equal(list.length, 1);
     assert.equal(list[0]?.name, "web-app");
   });
+
+  it("falls back to live per-project and branch metrics on Neon Free plans when consumption_history returns 403", async () => {
+    const neon = getConnector("neon", async (url) => {
+      const target = String(url);
+      if (target.includes("/users/me/organizations")) {
+        return new Response(JSON.stringify({ organizations: [{ id: "org-test-123" }] }), {
+          status: 200,
+        });
+      }
+      if (target.includes("/consumption_history/")) {
+        return new Response(
+          JSON.stringify({ code: "FORBIDDEN", message: "Consumption metrics require a paid plan" }),
+          { status: 403 },
+        );
+      }
+      if (target.endsWith("/projects/rapid-waterfall-1/branches")) {
+        return new Response(
+          JSON.stringify({ branches: [{ id: "br-main", logical_size: 45 * 1024 * 1024 }] }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/projects/rapid-waterfall-1")) {
+        return new Response(
+          JSON.stringify({
+            project: {
+              id: "rapid-waterfall-1",
+              compute_time_seconds: 353771,
+              data_transfer_bytes: 20 * 1024 * 1024,
+              synthetic_storage_size: 0,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const samples = await neon.fetchAnalytics!(
+      { token: "napi_free_key" },
+      {
+        resourceIds: ["rapid-waterfall-1"],
+        since: new Date("2026-12-29T00:00:00Z"),
+        until: new Date("2026-12-30T00:00:00Z"),
+      },
+    );
+    assert.equal(samples.length, 1);
+    assert.equal(samples[0]?.serviceExternalId, "rapid-waterfall-1");
+    assert.equal(samples[0]?.metrics.computeSeconds, 353771);
+    assert.equal(samples[0]?.metrics.storageMb, 45);
+    assert.equal(samples[0]?.metrics.transferMb, 20);
+  });
 });

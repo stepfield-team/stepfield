@@ -19,6 +19,7 @@ import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials, loadDecryptedCredentials } from "../lib/credentials";
+import { syncConnectionSpend } from "../lib/spend-sync";
 
 export { loadDecryptedCredentials };
 
@@ -696,6 +697,9 @@ export async function syncConnection(
         }
       }
     }
+
+    // Fetch account plan type, base fee, and usage/overage immediately on connect & sync
+    await syncConnectionSpend(api, organizationId, conn, creds).catch(() => 0);
 
     await api.db
       .update(providerConnections)

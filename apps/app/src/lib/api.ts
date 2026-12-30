@@ -461,7 +461,48 @@ export const api = {
     }>(withProject("/api/v1/logs", projectId, extra), {}, orgId);
   },
   listSpend: (orgId?: string, projectId?: string | null) =>
-    apiRequest<{ items: SpendSnapshot[] }>(withProject("/api/v1/spend", projectId), {}, orgId),
+    apiRequest<{
+      items: SpendSnapshot[];
+      stepfieldPlan?: {
+        plan: PlanTier;
+        planName: string;
+        billingCycle: BillingCycle | null;
+        status: string;
+        isTrialing: boolean;
+        trialEndsAt: string | null;
+        currentPeriodEnd: string | null;
+        monthlyEquivalentCents: number;
+      };
+      connectedAccounts?: Array<{
+        connectionId: string;
+        provider: string;
+        displayName: string;
+        status: string;
+        planName: string;
+        planTier: string;
+        amountCents: number;
+        baseMonthlyCents: number;
+        usageCents: number;
+        overageCents: number;
+        currency: string;
+        statusNote: string | null;
+        meters: Array<{ label: string; used: string; limit?: string; overage?: boolean }>;
+        recordedAt: string | null;
+      }>;
+      summary?: {
+        totalMonthlyCents: number;
+        baseMonthlyCents: number;
+        usageCents: number;
+        overageCents: number;
+        overageProvidersCount: number;
+      };
+    }>(withProject("/api/v1/spend", projectId), {}, orgId),
+  refreshSpend: (orgId?: string) =>
+    apiRequest<{ ok: boolean; updated: number }>(
+      "/api/v1/spend/refresh",
+      { method: "POST" },
+      orgId,
+    ),
 
   // Unified Analytics (All Projects Combined & Project-Wise)
   getAnalyticsSummary: (
@@ -627,6 +668,41 @@ export const api = {
       orgId,
     ),
 
-  listAuditEvents: (orgId?: string) =>
-    apiRequest<{ items: AuditEvent[] }>("/api/v1/audit-events?limit=150", {}, orgId),
+  listAuditEvents: (
+    orgId?: string,
+    opts?: {
+      page?: number;
+      pageSize?: number;
+      category?: string;
+      actorType?: string;
+      search?: string;
+      range?: string;
+    },
+  ) => {
+    const extra: Record<string, string | number> = {
+      page: opts?.page ?? 1,
+      pageSize: opts?.pageSize ?? 25,
+    };
+    if (opts?.category && opts.category !== "all") extra.category = opts.category;
+    if (opts?.actorType && opts.actorType !== "all") extra.actorType = opts.actorType;
+    if (opts?.search?.trim()) extra.search = opts.search.trim();
+    if (opts?.range && opts.range !== "all") extra.range = opts.range;
+    return apiRequest<{
+      items: AuditEvent[];
+      page?: number;
+      pageSize?: number;
+      total?: number;
+      totalPages?: number;
+      countsByCategory?: {
+        all: number;
+        projects: number;
+        connections: number;
+        incidents: number;
+        billing: number;
+        mcp: number;
+      };
+      retentionDays?: number;
+      planTier?: string;
+    }>(withProject("/api/v1/audit-events", null, extra), {}, orgId);
+  },
 };

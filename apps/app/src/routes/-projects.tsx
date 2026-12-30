@@ -105,7 +105,7 @@ export function ProjectsPage() {
 
   const allItems = projects.data?.items ?? [];
   const used = billing.data?.usage.projects.used ?? allItems.length;
-  const limit = billing.data?.usage.projects.limit ?? 2;
+  const limit = billing.data ? billing.data.usage.projects.limit : null;
   const planName = billing.data?.planName ?? "Starter";
   const atLimit = limit !== null && used >= limit;
   const nearLimit = limit !== null && !atLimit && used / Math.max(1, limit) >= 0.8;

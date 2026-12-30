@@ -17,7 +17,10 @@ import {
   projectServices,
   projects,
   providerConnections,
+  serviceEdges,
   services,
+  spendSnapshots,
+  syntheticProbes,
 } from "@stepfield/db/schema";
 import { and, count, desc, eq, inArray, isNull, ne, or, sql } from "@stepfield/db/operators";
 import { Hono } from "hono";
@@ -866,10 +869,137 @@ export function createProjectsRouter(api: ApiServices) {
     const actor = c.get("actor");
     const requestId = c.get("requestId");
     const id = c.req.param("id");
+    const orgId = actor.organizationId;
+
+    const [existing] = await api.db
+      .select({ id: projects.id, slug: projects.slug })
+      .from(projects)
+      .where(and(eq(projects.id, id), eq(projects.organizationId, orgId)))
+      .limit(1);
+
+    if (!existing) {
+      return c.json(
+        { error: { code: "not_found", message: "Project not found.", requestId } },
+        404,
+      );
+    }
+
+    // Identify services exclusively belonging to this project vs shared with other projects.
+    const [directSvcs, linkedRows, otherLinkRows] = await Promise.all([
+      api.db
+        .select({ id: services.id, kind: services.kind })
+        .from(services)
+        .where(and(eq(services.organizationId, orgId), eq(services.projectId, id))),
+      api.db
+        .select({ serviceId: projectServices.serviceId })
+        .from(projectServices)
+        .where(and(eq(projectServices.organizationId, orgId), eq(projectServices.projectId, id))),
+      api.db
+        .select({
+          serviceId: projectServices.serviceId,
+          projectId: projectServices.projectId,
+        })
+        .from(projectServices)
+        .where(and(eq(projectServices.organizationId, orgId), ne(projectServices.projectId, id))),
+    ]);
+
+    const otherProjectBySvc = new Map<string, string>();
+    for (const r of otherLinkRows) {
+      if (!otherProjectBySvc.has(r.serviceId)) {
+        otherProjectBySvc.set(r.serviceId, r.projectId);
+      }
+    }
+
+    const projectSvcIdSet = new Set<string>([
+      ...directSvcs.map((s) => s.id),
+      ...linkedRows.map((r) => r.serviceId),
+    ]);
+    const exclusiveSvcIds = Array.from(projectSvcIdSet).filter(
+      (sid) => !otherProjectBySvc.has(sid),
+    );
+    const sharedPrimarySvcs = directSvcs.filter((s) => otherProjectBySvc.has(s.id));
+    const exclusiveRepoSvcIds = directSvcs
+      .filter((s) => s.kind === "repo" && !otherProjectBySvc.has(s.id))
+      .map((s) => s.id);
+
+    // Purge ALL project-scoped records (incidents, deployments, spend, probes, board edges)
+    // including any orphaned records tied to services exclusively mapped to this project
+    // so re-creating the project later never resurrects old resolved incidents or stale history.
+    await Promise.all([
+      api.db
+        .delete(incidents)
+        .where(
+          and(
+            eq(incidents.organizationId, orgId),
+            exclusiveSvcIds.length > 0
+              ? or(eq(incidents.projectId, id), inArray(incidents.serviceId, exclusiveSvcIds))
+              : eq(incidents.projectId, id),
+          ),
+        ),
+      api.db
+        .delete(deployments)
+        .where(
+          and(
+            eq(deployments.organizationId, orgId),
+            exclusiveSvcIds.length > 0
+              ? or(eq(deployments.projectId, id), inArray(deployments.serviceId, exclusiveSvcIds))
+              : eq(deployments.projectId, id),
+          ),
+        ),
+      api.db
+        .delete(spendSnapshots)
+        .where(and(eq(spendSnapshots.organizationId, orgId), eq(spendSnapshots.projectId, id))),
+      api.db
+        .delete(syntheticProbes)
+        .where(
+          and(
+            eq(syntheticProbes.organizationId, orgId),
+            exclusiveSvcIds.length > 0
+              ? or(
+                  eq(syntheticProbes.projectId, id),
+                  inArray(syntheticProbes.serviceId, exclusiveSvcIds),
+                )
+              : eq(syntheticProbes.projectId, id),
+          ),
+        ),
+      api.db
+        .delete(serviceEdges)
+        .where(and(eq(serviceEdges.organizationId, orgId), eq(serviceEdges.projectId, id))),
+    ]);
+
+    // Remove project-only GitHub repo nodes and detach exclusive cloud resources cleanly;
+    // re-home shared infrastructure services (e.g. shared Postgres/Redis) to another linked project.
+    if (exclusiveRepoSvcIds.length > 0) {
+      await api.db
+        .delete(services)
+        .where(
+          and(eq(services.organizationId, orgId), inArray(services.id, exclusiveRepoSvcIds)),
+        );
+    }
+    const remainingExclusiveIds = exclusiveSvcIds.filter(
+      (sid) => !exclusiveRepoSvcIds.includes(sid),
+    );
+    if (remainingExclusiveIds.length > 0) {
+      await api.db
+        .update(services)
+        .set({ projectId: null, positionX: null, positionY: null, updatedAt: new Date() })
+        .where(
+          and(eq(services.organizationId, orgId), inArray(services.id, remainingExclusiveIds)),
+        );
+    }
+    for (const shared of sharedPrimarySvcs) {
+      const nextProj = otherProjectBySvc.get(shared.id);
+      if (nextProj) {
+        await api.db
+          .update(services)
+          .set({ projectId: nextProj, updatedAt: new Date() })
+          .where(and(eq(services.id, shared.id), eq(services.organizationId, orgId)));
+      }
+    }
 
     const [deleted] = await api.db
       .delete(projects)
-      .where(and(eq(projects.id, id), eq(projects.organizationId, actor.organizationId)))
+      .where(and(eq(projects.id, id), eq(projects.organizationId, orgId)))
       .returning({ id: projects.id, slug: projects.slug });
 
     if (!deleted) {
@@ -879,8 +1009,31 @@ export function createProjectsRouter(api: ApiServices) {
       );
     }
 
+    // Best-effort purge of ClickHouse logs/routes/traces and Redis cursors for this project
+    void api.telemetry.clickhouse
+      .deleteProjectData({
+        orgId,
+        projectId: id,
+        exclusiveServiceIds: exclusiveSvcIds,
+      })
+      .catch(() => undefined);
+
+    const redisKeys = [
+      `telemetry:last-synced:${orgId}:${id}`,
+      ...exclusiveSvcIds.flatMap((sid) => [
+        `telemetry:log-cursor:${sid}`,
+        `telemetry:log-seen:${sid}`,
+        `telemetry:log-pending:${sid}`,
+        `telemetry:log-backfill:${sid}`,
+        `telemetry:log-deep-cooldown:${sid}`,
+      ]),
+    ];
+    if (redisKeys.length > 0) {
+      await api.redis.del(...redisKeys).catch(() => undefined);
+    }
+
     await recordAuditEvent(api.db, {
-      organizationId: actor.organizationId,
+      organizationId: orgId,
       actorUserId: actor.userId,
       actorType: actor.actorType,
       actorId: actor.actorId,
@@ -888,7 +1041,10 @@ export function createProjectsRouter(api: ApiServices) {
       resourceType: "project",
       resourceId: deleted.id,
       requestId,
-      metadata: { slug: deleted.slug },
+      metadata: {
+        slug: deleted.slug,
+        purgedExclusiveServices: exclusiveSvcIds.length,
+      },
     });
 
     return c.json({ ok: true, id: deleted.id });

@@ -95,7 +95,7 @@ export function createRenderConnector(
     fetchImpl,
     capabilities: {
       canFetchAnalytics: true,
-      canFetchSpend: false,
+      canFetchSpend: true,
       canTailLogs: true,
       canCheckDeployStatus: true,
     },
@@ -757,6 +757,68 @@ export function createRenderConnector(
         });
       }
       return out;
+    },
+
+    async fetchSpend(creds, options) {
+      const headers = bearerHeaders(creds.token);
+      const planPriceCents: Record<string, number> = {
+        free: 0,
+        starter: 700,
+        starter_plus: 1500,
+        standard: 2500,
+        standard_plus: 5000,
+        pro: 8500,
+        pro_plus: 17500,
+        pro_max: 22500,
+        pro_ultra: 45000,
+      };
+      try {
+        const res = await providerFetch(fetchImpl, `${RENDER_API}/services?limit=50`, { headers });
+        if (!res.ok) return [];
+        const rows = (await res.json().catch(() => [])) as Array<{
+          service?: { name?: string; serviceDetails?: { plan?: string } };
+        }>;
+        let baseCents = 0;
+        let paidCount = 0;
+        const meters: Array<{ label: string; used: string }> = [];
+        for (const row of rows) {
+          const plan = (row.service?.serviceDetails?.plan ?? "free").toLowerCase();
+          const cents = planPriceCents[plan] ?? 0;
+          baseCents += cents;
+          if (cents > 0) paidCount++;
+          if (row.service?.name) {
+            meters.push({
+              label: row.service.name,
+              used: cents > 0 ? `$${(cents / 100).toFixed(0)}/mo (${plan})` : "Free",
+            });
+          }
+        }
+        return [
+          {
+            serviceExternalId: null,
+            periodStart: options.since,
+            periodEnd: options.until,
+            currency: "USD",
+            amountCents: baseCents,
+            breakdown: {
+              planName: paidCount > 0 ? `Paid (${paidCount} paid service${paidCount === 1 ? "" : "s"})` : "Free",
+              planTier: paidCount > 0 ? "paid" : "free",
+              baseMonthlyCents: baseCents,
+              usageCents: 0,
+              overageCents: 0,
+              billingCycle: "monthly",
+              statusNote:
+                paidCount > 0
+                  ? `Estimated base across ${rows.length} Render service${rows.length === 1 ? "" : "s"}`
+                  : `All ${rows.length} Render service${rows.length === 1 ? "" : "s"} on Free tier`,
+              source: "plan_detected",
+              meters: meters.slice(0, 5),
+            },
+          },
+        ];
+      } catch {
+        return [];
+      }
     },
 
     verifyWebhook(rawBody, signatureHeader, secret) {
@@ -1515,6 +1577,71 @@ export function createRailwayConnector(
       return out;
     },
 
+    async fetchSpend(creds, options) {
+      try {
+        const res = await providerFetch(fetchImpl, RAILWAY_GQL, {
+          method: "POST",
+          headers: bearerHeaders(creds.token, { "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            query: `query { me { workspaces { id name plan customer { currentUsage creditBalance } } } }`,
+          }),
+        });
+        if (!res.ok) return [];
+        const body = (await res.json().catch(() => null)) as {
+          data?: {
+            me?: {
+              workspaces?: Array<{
+                id?: string;
+                name?: string;
+                plan?: string;
+                customer?: { currentUsage?: number; creditBalance?: number };
+              }>;
+            };
+          };
+        } | null;
+        const ws = body?.data?.me?.workspaces?.[0];
+        if (!ws) return [];
+        const rawPlan = (ws.plan ?? "FREE").toUpperCase();
+        const isFree = rawPlan === "FREE" || rawPlan === "TRIAL";
+        const isHobby = rawPlan === "HOBBY";
+        const isPro = rawPlan === "PRO";
+        const baseMonthlyCents = isHobby ? 500 : isPro ? 2000 : 0;
+        const includedCreditDollars = isHobby ? 5 : 0;
+        const currentUsageDollars =
+          typeof ws.customer?.currentUsage === "number" ? ws.customer.currentUsage : 0;
+        const overageDollars = Math.max(0, currentUsageDollars - includedCreditDollars);
+        const overageCents = Math.round(overageDollars * 100);
+        const usageCents = Math.round(currentUsageDollars * 100);
+        const planName = isFree ? "Free / Trial" : isHobby ? "Hobby" : isPro ? "Pro" : rawPlan;
+        return [
+          {
+            serviceExternalId: null,
+            periodStart: options.since,
+            periodEnd: options.until,
+            currency: "USD",
+            amountCents: baseMonthlyCents + overageCents,
+            breakdown: {
+              planName,
+              planTier: isFree ? "free" : "paid",
+              baseMonthlyCents,
+              usageCents,
+              overageCents,
+              billingCycle: "monthly",
+              statusNote:
+                overageCents > 0
+                  ? `$${overageDollars.toFixed(2)} usage above included plan credit`
+                  : isFree
+                    ? "Free / trial allowance"
+                    : `$${currentUsageDollars.toFixed(2)} current metered usage`,
+              source: "provider_api",
+            },
+          },
+        ];
+      } catch {
+        return [];
+      }
+    },
+
     verifyWebhook() {
       return false;
     },
@@ -2114,7 +2241,7 @@ export function createCoolifyConnector(
     fetchImpl,
     capabilities: {
       canFetchAnalytics: true,
-      canFetchSpend: false,
+      canFetchSpend: true,
       canTailLogs: true,
     },
 
@@ -2895,6 +3022,28 @@ export function createCoolifyConnector(
       }
 
       return out;
+    },
+
+    async fetchSpend(_creds, options) {
+      return [
+        {
+          serviceExternalId: null,
+          periodStart: options.since,
+          periodEnd: options.until,
+          currency: "USD",
+          amountCents: 0,
+          breakdown: {
+            planName: "Self-hosted",
+            planTier: "self_hosted",
+            baseMonthlyCents: 0,
+            usageCents: 0,
+            overageCents: 0,
+            billingCycle: "monthly",
+            statusNote: "Self-hosted on your own VM — $0 Coolify platform fee",
+            source: "plan_detected",
+          },
+        },
+      ];
     },
 
     verifyWebhook() {

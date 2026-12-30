@@ -21,6 +21,17 @@ export const UpdateAgentPolicySchema = z.object({
 });
 export type UpdateAgentPolicyInput = z.infer<typeof UpdateAgentPolicySchema>;
 
+export const AuditCategorySchema = z.enum([
+  "projects",
+  "board",
+  "connections",
+  "incidents",
+  "billing",
+  "mcp",
+  "security",
+]);
+export type AuditCategory = z.infer<typeof AuditCategorySchema>;
+
 export const AuditEventSchema = z.object({
   id: z.string(),
   organizationId: z.string().nullable(),
@@ -33,5 +44,12 @@ export const AuditEventSchema = z.object({
   requestId: z.string().nullable(),
   metadata: z.record(z.string(), z.unknown()),
   createdAt: z.string(),
+  // Enriched human-readable fields returned by /api/v1/audit-events
+  title: z.string().optional(),
+  summary: z.string().optional(),
+  category: AuditCategorySchema.optional(),
+  actorLabel: z.string().optional(),
+  actorEmail: z.string().nullable().optional(),
+  resourceLabel: z.string().optional(),
 });
 export type AuditEvent = z.infer<typeof AuditEventSchema>;

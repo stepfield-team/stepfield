@@ -320,7 +320,7 @@ export function SettingsModal({
   const billingData = billing.data;
   const planName = billingData?.planName ?? "Starter";
   const projectsUsed = billingData?.usage.projects.used ?? 0;
-  const projectsLimit = billingData?.usage.projects.limit ?? 2;
+  const projectsLimit = billingData ? billingData.usage.projects.limit : null;
   const projectsLeft =
     projectsLimit === null ? "Unlimited" : `${Math.max(0, projectsLimit - projectsUsed)} left`;
   const membersUsed = billingData?.usage.members.used ?? 1;

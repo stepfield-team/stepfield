@@ -23,6 +23,7 @@ import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials } from "../lib/credentials";
+import { syncConnectionSpend } from "../lib/spend-sync";
 import {
   linkServicesToProject,
   listProjectServiceIds,
@@ -555,29 +556,165 @@ export function createOperationsRouter(api: ApiServices) {
 
   router.get("/spend", requireOrgAuth(api, { spend: ["read"] }), async (c) => {
     const actor = c.get("actor");
+    const orgId = actor.organizationId;
     const projectId = c.req.query("projectId")?.trim() || null;
-    const rows = await api.db
-      .select()
-      .from(spendSnapshots)
-      .where(
-        projectId
-          ? and(
-              eq(spendSnapshots.organizationId, actor.organizationId),
-              eq(spendSnapshots.projectId, projectId),
-            )
-          : eq(spendSnapshots.organizationId, actor.organizationId),
-      )
-      .orderBy(desc(spendSnapshots.periodStart))
-      .limit(120);
+
+    const [rows, conns, planCtx] = await Promise.all([
+      api.db
+        .select()
+        .from(spendSnapshots)
+        .where(
+          projectId
+            ? and(
+                eq(spendSnapshots.organizationId, orgId),
+                eq(spendSnapshots.projectId, projectId),
+              )
+            : eq(spendSnapshots.organizationId, orgId),
+        )
+        .orderBy(desc(spendSnapshots.recordedAt))
+        .limit(120),
+      api.db
+        .select()
+        .from(providerConnections)
+        .where(eq(providerConnections.organizationId, orgId))
+        .orderBy(desc(providerConnections.createdAt)),
+      getOrgPlanContext(api.db, orgId),
+    ]);
+
+    // Deduplicate to latest snapshot per (connectionId ?? provider, projectId)
+    const latestByKey = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) {
+      const key = `${r.providerConnectionId ?? r.provider}:${r.projectId ?? "org"}`;
+      if (!latestByKey.has(key)) {
+        latestByKey.set(key, r);
+      }
+    }
+    const deduped = Array.from(latestByKey.values());
+
+    // Stepfield's own active subscription plan (monthly run-rate equivalent)
+    const sfMonthlyUsd =
+      planCtx.plan === "starter"
+        ? 0
+        : planCtx.billingCycle === "annual"
+          ? planCtx.entitlements.yearlyPriceUsd
+          : planCtx.entitlements.monthlyPriceUsd;
+    const stepfieldMonthlyCents = Math.round(sfMonthlyUsd * 100);
+    const stepfieldPlan = {
+      plan: planCtx.plan,
+      planName: planCtx.entitlements.name,
+      billingCycle: planCtx.billingCycle,
+      status: planCtx.status,
+      isTrialing: planCtx.isTrialing,
+      trialEndsAt: planCtx.trialEndsAt ? planCtx.trialEndsAt.toISOString() : null,
+      currentPeriodEnd: planCtx.currentPeriodEnd ? planCtx.currentPeriodEnd.toISOString() : null,
+      monthlyEquivalentCents: stepfieldMonthlyCents,
+    };
+
+    const snapByConn = new Map<string, (typeof rows)[number]>();
+    for (const r of deduped) {
+      if (r.providerConnectionId && !snapByConn.has(r.providerConnectionId)) {
+        snapByConn.set(r.providerConnectionId, r);
+      }
+    }
+
+    const connectedAccounts = conns.map((cn) => {
+      const snap = snapByConn.get(cn.id);
+      const bd = (snap?.breakdown ?? {}) as Record<string, unknown>;
+      const planName =
+        typeof bd.planName === "string"
+          ? bd.planName
+          : cn.provider === "coolify"
+            ? "Self-hosted"
+            : "Connected";
+      const planTier =
+        typeof bd.planTier === "string"
+          ? bd.planTier
+          : cn.provider === "coolify"
+            ? "self_hosted"
+            : "unknown";
+      const baseMonthlyCents =
+        typeof bd.baseMonthlyCents === "number" ? bd.baseMonthlyCents : (snap?.amountCents ?? 0);
+      const usageCents = typeof bd.usageCents === "number" ? bd.usageCents : 0;
+      const overageCents = typeof bd.overageCents === "number" ? bd.overageCents : 0;
+      const statusNote = typeof bd.statusNote === "string" ? bd.statusNote : null;
+      const meters = Array.isArray(bd.meters)
+        ? (bd.meters as Array<{
+            label: string;
+            used: string;
+            limit?: string;
+            overage?: boolean;
+          }>)
+        : [];
+      return {
+        connectionId: cn.id,
+        provider: cn.provider as ProviderId,
+        displayName: cn.displayName,
+        status: cn.status,
+        planName,
+        planTier,
+        amountCents: snap?.amountCents ?? 0,
+        baseMonthlyCents,
+        usageCents,
+        overageCents,
+        currency: snap?.currency ?? "USD",
+        statusNote,
+        meters,
+        recordedAt: snap ? snap.recordedAt.toISOString() : null,
+      };
+    });
+
+    let baseMonthlyCents = projectId ? 0 : stepfieldMonthlyCents;
+    let usageCents = 0;
+    let overageCents = 0;
+    let totalMonthlyCents = projectId ? 0 : stepfieldMonthlyCents;
+    for (const r of deduped) {
+      const bd = (r.breakdown ?? {}) as Record<string, unknown>;
+      totalMonthlyCents += r.amountCents;
+      baseMonthlyCents +=
+        typeof bd.baseMonthlyCents === "number" ? bd.baseMonthlyCents : r.amountCents;
+      usageCents += typeof bd.usageCents === "number" ? bd.usageCents : 0;
+      overageCents += typeof bd.overageCents === "number" ? bd.overageCents : 0;
+    }
 
     return c.json({
-      items: rows.map((r) => ({
+      items: deduped.map((r) => ({
         ...r,
         periodStart: r.periodStart.toISOString(),
         periodEnd: r.periodEnd.toISOString(),
         recordedAt: r.recordedAt.toISOString(),
       })),
+      stepfieldPlan,
+      connectedAccounts,
+      summary: {
+        totalMonthlyCents,
+        baseMonthlyCents,
+        usageCents,
+        overageCents,
+        overageProvidersCount: connectedAccounts.filter((a) => a.overageCents > 0).length,
+      },
     });
+  });
+
+  router.post("/spend/refresh", requireOrgAuth(api, { spend: ["read"] }), async (c) => {
+    const actor = c.get("actor");
+    const orgId = actor.organizationId;
+    const conns = await api.db
+      .select()
+      .from(providerConnections)
+      .where(
+        and(
+          eq(providerConnections.organizationId, orgId),
+          eq(providerConnections.status, "active"),
+        ),
+      );
+    let updated = 0;
+    await Promise.allSettled(
+      conns.map(async (conn) => {
+        const creds = await getFreshCredentials(api, conn);
+        updated += await syncConnectionSpend(api, orgId, conn, creds);
+      }),
+    );
+    return c.json({ ok: true, updated });
   });
 
   async function reconcileLiveServiceStatus(

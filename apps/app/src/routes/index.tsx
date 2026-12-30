@@ -189,7 +189,7 @@ export function OverviewPage() {
   const recentDeps = overviewQuery.data?.recentDeployments ?? [];
   const projectsUsed =
     billingQuery.data?.usage.projects.used ?? summary?.kpis.totalProjects ?? 0;
-  const projectsLimit = billingQuery.data?.usage.projects.limit ?? 2;
+  const projectsLimit = billingQuery.data ? billingQuery.data.usage.projects.limit : null;
 
   const projectNameById = useMemo(
     () => new Map((summary?.projectBreakdown ?? []).map((p) => [p.projectId, p.name])),
@@ -789,7 +789,10 @@ export function OverviewPage() {
                     {
                       label: "Monthly logs",
                       used: billingQuery.data?.usage.logsThisMonth?.used ?? 0,
-                      limit: billingQuery.data?.usage.logsThisMonth?.limit ?? 250_000,
+                      limit: billingQuery.data
+                        ? (billingQuery.data.usage.logsThisMonth?.limit ??
+                          billingQuery.data.entitlements.maxLogsPerMonth)
+                        : null,
                       format: (v: number) => formatCompactNumber(v),
                     },
                     {
@@ -801,13 +804,13 @@ export function OverviewPage() {
                     {
                       label: "Connected providers",
                       used: billingQuery.data?.usage.connections.used ?? 0,
-                      limit: billingQuery.data?.usage.connections.limit ?? 5,
+                      limit: billingQuery.data ? billingQuery.data.usage.connections.limit : null,
                       format: (v: number) => String(v),
                     },
                     {
                       label: "Mapped services",
                       used: billingQuery.data?.usage.services.used ?? summary.kpis.totalServices,
-                      limit: billingQuery.data?.usage.services.limit ?? null,
+                      limit: billingQuery.data ? billingQuery.data.usage.services.limit : null,
                       format: (v: number) => String(v),
                     },
                   ].map((meter) => {

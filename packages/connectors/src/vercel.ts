@@ -54,7 +54,7 @@ export function createVercelConnector(
     fetchImpl,
     capabilities: {
       canFetchAnalytics: true,
-      canFetchSpend: false,
+      canFetchSpend: true,
       canTailLogs: true,
       canCheckDeployStatus: true,
     },
@@ -899,6 +899,123 @@ export function createVercelConnector(
         return null;
       } catch {
         return null;
+      }
+    },
+
+    async fetchSpend(creds, options) {
+      const headers = { Authorization: `Bearer ${creds.token}` };
+      const url = creds.teamId
+        ? `${VERCEL_API}/v2/teams/${encodeURIComponent(creds.teamId)}`
+        : `${VERCEL_API}/v2/user`;
+      try {
+        const res = await fetchImpl(url, { headers });
+        if (!res.ok) return [];
+        const raw = (await res.json().catch(() => null)) as {
+          billing?: {
+            plan?: string;
+            status?: string;
+            period?: { start?: number; end?: number };
+            invoiceItems?: Record<
+              string,
+              { price?: number; quantity?: number; hidden?: boolean }
+            >;
+          };
+          softBlock?: { reason?: string } | null;
+          user?: {
+            billing?: {
+              plan?: string;
+              status?: string;
+              period?: { start?: number; end?: number };
+              invoiceItems?: Record<
+                string,
+                { price?: number; quantity?: number; hidden?: boolean }
+              >;
+            };
+            softBlock?: { reason?: string } | null;
+          };
+        } | null;
+        const billing = raw?.billing ?? raw?.user?.billing;
+        const softBlock = raw?.softBlock ?? raw?.user?.softBlock ?? null;
+        const rawPlan = (billing?.plan ?? "hobby").toLowerCase();
+
+        const isFree = rawPlan === "hobby" || rawPlan === "free";
+        const isPro = rawPlan === "pro";
+        const isEnt = rawPlan === "enterprise";
+        const planName = isFree
+          ? "Hobby (Free)"
+          : isPro
+            ? "Pro"
+            : isEnt
+              ? "Enterprise"
+              : rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1);
+        const planTier = isFree ? "free" : "paid";
+
+        let baseMonthlyCents = isPro ? 2000 : 0;
+        let usageCents = 0;
+        let overageCents = 0;
+        const meters: Array<{ label: string; used: string; overage?: boolean }> = [];
+
+        if (billing?.invoiceItems && typeof billing.invoiceItems === "object") {
+          let computedSeats = 0;
+          for (const [key, item] of Object.entries(billing.invoiceItems)) {
+            if (!item || item.hidden) continue;
+            const qty = typeof item.quantity === "number" ? item.quantity : 0;
+            const price = typeof item.price === "number" ? item.price : 0;
+            const lineCents = Math.round(qty * price);
+            if (key === "pro" || key === "teamSeats") {
+              if (lineCents > 0) computedSeats += lineCents;
+            } else if (lineCents > 0) {
+              usageCents += lineCents;
+              if (/overage|bandwidth|edge|function|fluid|fast/i.test(key)) {
+                overageCents += lineCents;
+                meters.push({
+                  label: key.replace(/([A-Z])/g, " $1").trim(),
+                  used: `$${(lineCents / 100).toFixed(2)}`,
+                  overage: true,
+                });
+              }
+            }
+          }
+          if (computedSeats > 0) baseMonthlyCents = computedSeats;
+        }
+
+        const periodStart = billing?.period?.start
+          ? new Date(billing.period.start)
+          : options.since;
+        const periodEnd = billing?.period?.end
+          ? new Date(billing.period.end)
+          : options.until;
+
+        const statusNote = softBlock?.reason
+          ? `Account paused (${softBlock.reason.replaceAll("_", " ").toLowerCase()})`
+          : isFree
+            ? "Free Hobby tier — hard limits apply instead of overage billing"
+            : overageCents > 0
+              ? "Metered usage overages active this billing cycle"
+              : "Within included plan allowance";
+
+        return [
+          {
+            serviceExternalId: null,
+            periodStart,
+            periodEnd,
+            currency: "USD",
+            amountCents: baseMonthlyCents + usageCents,
+            breakdown: {
+              planName,
+              planTier,
+              baseMonthlyCents,
+              usageCents,
+              overageCents,
+              billingCycle: "monthly",
+              statusNote,
+              source: "provider_api",
+              meters,
+            },
+          },
+        ];
+      } catch {
+        return [];
       }
     },
 

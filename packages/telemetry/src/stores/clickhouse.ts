@@ -103,6 +103,11 @@ export interface ClickHouseStore {
     projectId?: string | null;
     serviceIds?: readonly string[];
   }): Promise<{ earliestAt: Date | null }>;
+  deleteProjectData(args: {
+    orgId: string;
+    projectId: string;
+    exclusiveServiceIds?: readonly string[];
+  }): Promise<void>;
   queryRouteStats(args: {
     orgId: string;
     serviceIds?: readonly string[];
@@ -676,6 +681,29 @@ export function createClickHouseStore(options: {
       );
       if (candidates.length === 0) return { earliestAt: null };
       return { earliestAt: new Date(Math.min(...candidates)) };
+    },
+
+    async deleteProjectData(args): Promise<void> {
+      if (!baseUrl) return;
+      const params: Record<string, string> = {
+        orgId: args.orgId,
+        projectId: args.projectId,
+      };
+      let scopeClause = "project_id = {projectId:String}";
+      if (args.exclusiveServiceIds && args.exclusiveServiceIds.length > 0) {
+        scopeClause =
+          "(project_id = {projectId:String} OR has(splitByChar(',', {serviceIds:String}), service_id))";
+        params.serviceIds = args.exclusiveServiceIds.join(",");
+      }
+      const where = `org_id = {orgId:String} AND ${scopeClause}`;
+      await Promise.allSettled([
+        exec(`ALTER TABLE ${db}.sf_logs DELETE WHERE ${where}`, { database: db, params }),
+        exec(`ALTER TABLE ${db}.sf_http_route_events DELETE WHERE ${where}`, {
+          database: db,
+          params,
+        }),
+        exec(`ALTER TABLE ${db}.sf_traces DELETE WHERE ${where}`, { database: db, params }),
+      ]);
     },
 
     async queryRouteStats(args): Promise<QueriedRouteStat[]> {

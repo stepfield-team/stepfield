@@ -24,7 +24,7 @@ export function createSupabaseConnector(
     fetchImpl,
     capabilities: {
       canFetchAnalytics: true,
-      canFetchSpend: false,
+      canFetchSpend: true,
       canTailLogs: true,
     },
 
@@ -343,6 +343,57 @@ export function createSupabaseConnector(
       return out;
     },
 
+    async fetchSpend(creds, options): Promise<ConnectorSpendSample[]> {
+      try {
+        const res = await providerFetch(fetchImpl, `${SUPABASE_API}/organizations`, {
+          headers: bearerHeaders(creds.token),
+        });
+        if (!res.ok) return [];
+        const orgs = (await res.json().catch(() => [])) as Array<{
+          id?: string;
+          name?: string;
+          plan?: string;
+        }>;
+        const org = orgs[0];
+        const rawPlan = (org?.plan ?? "free").toLowerCase();
+        const baseMap: Record<string, { name: string; cents: number; tier: "free" | "paid" }> = {
+          free: { name: "Free", cents: 0, tier: "free" },
+          pro: { name: "Pro", cents: 2500, tier: "paid" },
+          team: { name: "Team", cents: 59900, tier: "paid" },
+          enterprise: { name: "Enterprise", cents: 0, tier: "paid" },
+        };
+        const info = baseMap[rawPlan] ?? {
+          name: rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1),
+          cents: 0,
+          tier: rawPlan === "free" ? "free" : "paid",
+        };
+        return [
+          {
+            serviceExternalId: null,
+            periodStart: options.since,
+            periodEnd: options.until,
+            currency: "USD",
+            amountCents: info.cents,
+            breakdown: {
+              planName: info.name,
+              planTier: info.tier,
+              baseMonthlyCents: info.cents,
+              usageCents: 0,
+              overageCents: 0,
+              billingCycle: "monthly",
+              statusNote:
+                info.tier === "free"
+                  ? "Free tier — projects pause on inactivity or quota cap"
+                  : "Base plan fee (compute/storage add-ons billed by Supabase)",
+              source: "plan_detected",
+            },
+          },
+        ];
+      } catch {
+        return [];
+      }
+    },
+
     verifyWebhook() {
       return false;
     },
@@ -450,15 +501,23 @@ export function createNeonConnector(
           current_state?: string;
           disabled?: boolean;
           suspended?: boolean;
+          autoscaling_limit_min_cu?: number;
+          autoscaling_limit_max_cu?: number;
         }> = [];
+        let branchLogicalBytes = 0;
 
-        const [detailRes, epRes] = await Promise.allSettled([
+        const [detailRes, epRes, brRes] = await Promise.allSettled([
           providerFetch(fetchImpl, neonUrl(`/projects/${encodeURIComponent(proj.id)}`, creds), {
             headers: bearerHeaders(creds.token),
           }),
           providerFetch(
             fetchImpl,
             neonUrl(`/projects/${encodeURIComponent(proj.id)}/endpoints`, creds),
+            { headers: bearerHeaders(creds.token) },
+          ),
+          providerFetch(
+            fetchImpl,
+            neonUrl(`/projects/${encodeURIComponent(proj.id)}/branches`, creds),
             { headers: bearerHeaders(creds.token) },
           ),
         ]);
@@ -480,6 +539,24 @@ export function createNeonConnector(
             endpoints = epBody.endpoints;
           }
         }
+
+        if (brRes.status === "fulfilled" && brRes.value.ok) {
+          const brBody = (await brRes.value.json().catch(() => null)) as {
+            branches?: Array<{ logical_size?: number }>;
+          } | null;
+          for (const br of brBody?.branches ?? []) {
+            if (typeof br.logical_size === "number" && br.logical_size > 0) {
+              branchLogicalBytes += br.logical_size;
+            }
+          }
+        }
+
+        const effectiveStorageBytes =
+          (fullProj.synthetic_storage_size ?? 0) > 0
+            ? fullProj.synthetic_storage_size!
+            : branchLogicalBytes > 0
+              ? branchLogicalBytes
+              : (fullProj.written_data_bytes ?? 0);
 
         const quota = fullProj.settings?.quota ?? {};
         const checks: Array<{ label: string; used: number; limit: number }> = [
@@ -578,7 +655,7 @@ export function createNeonConnector(
             computeLimitSeconds: quota.compute_time_seconds ?? null,
             activeTimeSeconds: fullProj.active_time_seconds ?? null,
             activeTimeLimitSeconds: quota.active_time_seconds ?? null,
-            storageBytes: fullProj.synthetic_storage_size ?? null,
+            storageBytes: effectiveStorageBytes > 0 ? effectiveStorageBytes : (fullProj.synthetic_storage_size ?? null),
             storageLimitBytes: quota.logical_size_bytes ?? null,
             dataTransferBytes: fullProj.data_transfer_bytes ?? null,
             dataTransferLimitBytes: quota.data_transfer_bytes ?? null,
@@ -606,90 +683,311 @@ export function createNeonConnector(
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
       const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
       const granularity = spanHours <= 48 ? "hourly" : "daily";
-      const params = new URLSearchParams({
+      const headers = bearerHeaders(creds.token);
+
+      // Neon v2 consumption_history endpoints require explicit `org_id` AND `metrics`.
+      let resolvedOrgId = creds.orgSlug ?? creds.teamId ?? null;
+      if (!resolvedOrgId) {
+        try {
+          const orgsRes = await providerFetch(fetchImpl, `${NEON_API}/users/me/organizations`, {
+            headers,
+          });
+          if (orgsRes.ok) {
+            const orgsBody = (await orgsRes.json().catch(() => null)) as {
+              organizations?: Array<{ id?: string }>;
+            } | null;
+            resolvedOrgId = orgsBody?.organizations?.[0]?.id ?? null;
+          }
+        } catch {
+          // Fall through to project inspection fallback
+        }
+      }
+
+      const v2Params = new URLSearchParams({
+        from: options.since.toISOString(),
+        to: options.until.toISOString(),
+        granularity,
+        metrics: "compute_unit_seconds,synthetic_storage_size_bytes,public_network_transfer_bytes",
+      });
+      if (resolvedOrgId) v2Params.set("org_id", resolvedOrgId);
+      if (options.resourceIds?.length) {
+        v2Params.set("project_ids", options.resourceIds.slice(0, 100).join(","));
+      }
+
+      const legacyParams = new URLSearchParams({
         from: options.since.toISOString(),
         to: options.until.toISOString(),
         granularity,
       });
+      if (resolvedOrgId) legacyParams.set("org_id", resolvedOrgId);
+      if (options.resourceIds?.length) {
+        legacyParams.set("project_ids", options.resourceIds.slice(0, 100).join(","));
+      }
 
+      const out: ConnectorAnalyticsSample[] = [];
       let res = await providerFetch(
         fetchImpl,
-        neonUrl(`/consumption_history/v2/projects?${params.toString()}`, creds),
-        { headers: bearerHeaders(creds.token) },
+        `${NEON_API}/consumption_history/v2/projects?${v2Params.toString()}`,
+        { headers },
       );
       if (!res.ok) {
         res = await providerFetch(
           fetchImpl,
-          neonUrl(`/consumption_history/projects?${params.toString()}`, creds),
-          { headers: bearerHeaders(creds.token) },
+          `${NEON_API}/consumption_history/projects?${legacyParams.toString()}`,
+          { headers },
         );
       }
-      if (!res.ok) return [];
-      const data = (await res.json()) as {
-        projects?: Array<{
-          project_id: string;
-          periods?: Array<{
-            consumption?: Array<{
-              timeframe_start?: string;
-              timeframe_end?: string;
-              compute_time_seconds?: number;
-              compute_unit_seconds?: number;
-              synthetic_storage_size_bytes?: number;
-              root_branch_bytes_month?: number;
-              data_transfer_bytes?: number;
-              public_network_transfer_bytes?: number;
+
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          projects?: Array<{
+            project_id: string;
+            periods?: Array<{
+              consumption?: Array<{
+                timeframe_start?: string;
+                timeframe_end?: string;
+                compute_time_seconds?: number;
+                compute_unit_seconds?: number;
+                synthetic_storage_size_bytes?: number;
+                root_branch_bytes_month?: number;
+                data_transfer_bytes?: number;
+                public_network_transfer_bytes?: number;
+                metrics?: Array<{ metric_name?: string; value?: number }>;
+              }>;
             }>;
           }>;
-        }>;
-      };
-      const out: ConnectorAnalyticsSample[] = [];
-      for (const p of data.projects ?? []) {
-        if (options.resourceIds?.length && !options.resourceIds.includes(p.project_id)) {
-          continue;
+        } | null;
+
+        for (const p of data?.projects ?? []) {
+          if (options.resourceIds?.length && !options.resourceIds.includes(p.project_id)) {
+            continue;
+          }
+          for (const period of p.periods ?? []) {
+            for (const c of period.consumption ?? []) {
+              if (!c.timeframe_start) continue;
+              const start = safeIsoDate(c.timeframe_start);
+              const end = c.timeframe_end
+                ? safeIsoDate(c.timeframe_end)
+                : new Date(
+                    start.getTime() + (granularity === "hourly" ? 3_600_000 : 86_400_000),
+                  );
+              const metricMap = new Map<string, number>();
+              for (const entry of c.metrics ?? []) {
+                if (entry.metric_name && typeof entry.value === "number") {
+                  metricMap.set(entry.metric_name, entry.value);
+                }
+              }
+              const computeSeconds =
+                metricMap.get("compute_unit_seconds") ??
+                c.compute_unit_seconds ??
+                c.compute_time_seconds ??
+                0;
+              const storageBytes =
+                metricMap.get("synthetic_storage_size_bytes") ??
+                c.synthetic_storage_size_bytes ??
+                c.root_branch_bytes_month ??
+                0;
+              const transferBytes =
+                metricMap.get("public_network_transfer_bytes") ??
+                c.public_network_transfer_bytes ??
+                c.data_transfer_bytes ??
+                0;
+              out.push({
+                serviceExternalId: p.project_id,
+                category: "database",
+                bucketStart: start,
+                bucketEnd: end,
+                metrics: {
+                  computeSeconds,
+                  storageBytes,
+                  storageMb: Math.round(storageBytes / (1024 * 1024)),
+                  transferBytes,
+                  transferMb: Number((transferBytes / (1024 * 1024)).toFixed(2)),
+                },
+              });
+            }
+          }
         }
-        for (const period of p.periods ?? []) {
-          for (const c of period.consumption ?? []) {
-            if (!c.timeframe_start) continue;
-            const start = safeIsoDate(c.timeframe_start);
-            const end = c.timeframe_end
-              ? safeIsoDate(c.timeframe_end)
-              : new Date(start.getTime() + (granularity === "hourly" ? 3_600_000 : 86_400_000));
-            const computeSeconds = c.compute_unit_seconds ?? c.compute_time_seconds ?? 0;
-            const storageBytes = c.synthetic_storage_size_bytes ?? c.root_branch_bytes_month ?? 0;
-            const transferBytes = c.public_network_transfer_bytes ?? c.data_transfer_bytes ?? 0;
+      }
+
+      if (out.length > 0) return out;
+
+      // Fallback for Neon Free / Launch plans where /consumption_history/* returns 403/400:
+      // pull live per-project compute, storage (including branch logical_size), and transfer
+      // directly from /projects/{id} and /projects/{id}/branches which work on every plan.
+      const targetIds = (options.resourceIds ?? []).slice(0, 12);
+      if (targetIds.length === 0) return [];
+
+      const now = new Date();
+      const bucketStart = new Date(Math.floor(now.getTime() / 300_000) * 300_000);
+      const bucketEnd = new Date(bucketStart.getTime() + 300_000);
+
+      await Promise.allSettled(
+        targetIds.map(async (projectId) => {
+          const [projRes, brRes] = await Promise.allSettled([
+            providerFetch(fetchImpl, neonUrl(`/projects/${encodeURIComponent(projectId)}`, creds), {
+              headers,
+            }),
+            providerFetch(
+              fetchImpl,
+              neonUrl(`/projects/${encodeURIComponent(projectId)}/branches`, creds),
+              { headers },
+            ),
+          ]);
+          if (projRes.status !== "fulfilled" || !projRes.value.ok) return;
+          const projBody = (await projRes.value.json().catch(() => null)) as {
+            project?: {
+              id?: string;
+              compute_time_seconds?: number;
+              active_time_seconds?: number;
+              data_transfer_bytes?: number;
+              written_data_bytes?: number;
+              synthetic_storage_size?: number;
+            };
+          } | null;
+          const p = projBody?.project;
+          if (!p) return;
+
+          let branchLogicalBytes = 0;
+          if (brRes.status === "fulfilled" && brRes.value.ok) {
+            const brBody = (await brRes.value.json().catch(() => null)) as {
+              branches?: Array<{ logical_size?: number }>;
+            } | null;
+            for (const br of brBody?.branches ?? []) {
+              if (typeof br.logical_size === "number" && br.logical_size > 0) {
+                branchLogicalBytes += br.logical_size;
+              }
+            }
+          }
+
+          const computeSeconds = p.compute_time_seconds ?? p.active_time_seconds ?? 0;
+          const storageBytes =
+            (p.synthetic_storage_size ?? 0) > 0
+              ? p.synthetic_storage_size!
+              : branchLogicalBytes > 0
+                ? branchLogicalBytes
+                : (p.written_data_bytes ?? 0);
+          const transferBytes = p.data_transfer_bytes ?? 0;
+
+          if (computeSeconds > 0 || storageBytes > 0 || transferBytes > 0) {
             out.push({
-              serviceExternalId: p.project_id,
+              serviceExternalId: projectId,
               category: "database",
-              bucketStart: start,
-              bucketEnd: end,
+              bucketStart,
+              bucketEnd,
               metrics: {
                 computeSeconds,
+                storageBytes,
                 storageMb: Math.round(storageBytes / (1024 * 1024)),
+                transferBytes,
                 transferMb: Number((transferBytes / (1024 * 1024)).toFixed(2)),
               },
             });
           }
-        }
-      }
+        }),
+      );
+
       return out;
     },
 
     async fetchSpend(creds, options): Promise<ConnectorSpendSample[]> {
-      const samples = this.fetchAnalytics ? await this.fetchAnalytics(creds, options) : [];
-      if (samples.length === 0) return [];
-      const computeHours = samples.reduce(
-        (sum, s) => sum + (s.metrics.computeSeconds ?? 0) / 3600,
-        0,
-      );
-      const cents = Math.round(computeHours * 16);
+      const headers = bearerHeaders(creds.token);
+      let rawPlan = "free";
+      try {
+        const orgsRes = await providerFetch(fetchImpl, `${NEON_API}/users/me/organizations`, {
+          headers,
+        });
+        if (orgsRes.ok) {
+          const body = (await orgsRes.json().catch(() => null)) as {
+            organizations?: Array<{ id?: string; plan?: string; subscription_type?: string }>;
+          } | null;
+          const first = body?.organizations?.[0];
+          rawPlan = (first?.plan ?? first?.subscription_type ?? "free").toLowerCase();
+        }
+      } catch {
+        // Non-fatal
+      }
+
+      const isFree = rawPlan.includes("free");
+      const isLaunch = rawPlan.includes("launch");
+      const isScale = rawPlan.includes("scale");
+      const isBusiness = rawPlan.includes("business");
+      const planName = isFree
+        ? "Free"
+        : isLaunch
+          ? "Launch"
+          : isScale
+            ? "Scale"
+            : isBusiness
+              ? "Business"
+              : rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1);
+      const baseMonthlyCents = isLaunch ? 1900 : isScale ? 6900 : isBusiness ? 70000 : 0;
+
+      // Also inspect project-level compute hours to estimate usage / overage reliably
+      let totalComputeSec = 0;
+      let totalTransferBytes = 0;
+      let quotaHit = false;
+      try {
+        const projRes = await providerFetch(fetchImpl, neonUrl("/projects?limit=50", creds), {
+          headers,
+        });
+        if (projRes.ok) {
+          const pData = (await projRes.json().catch(() => null)) as {
+            projects?: Array<{
+              compute_time_seconds?: number;
+              data_transfer_bytes?: number;
+              quota_exceeded?: boolean;
+            }>;
+          } | null;
+          for (const p of pData?.projects ?? []) {
+            totalComputeSec += p.compute_time_seconds ?? 0;
+            totalTransferBytes += p.data_transfer_bytes ?? 0;
+            if (p.quota_exceeded) quotaHit = true;
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+
+      const computeHours = Number((totalComputeSec / 3600).toFixed(2));
+      const includedCuHours = isFree ? 191.9 : isLaunch ? 300 : isScale ? 750 : 0;
+      const excessHours = !isFree && includedCuHours > 0 ? Math.max(0, computeHours - includedCuHours) : 0;
+      const overageCents = Math.round(excessHours * 16);
+      const amountCents = isFree ? 0 : baseMonthlyCents + overageCents;
+
       return [
         {
-          serviceExternalId: samples[0]?.serviceExternalId ?? null,
+          serviceExternalId: null,
           periodStart: options.since,
           periodEnd: options.until,
           currency: "USD",
-          amountCents: cents,
-          breakdown: { computeHours: Number(computeHours.toFixed(2)) },
+          amountCents,
+          breakdown: {
+            planName,
+            planTier: isFree ? "free" : "paid",
+            baseMonthlyCents,
+            usageCents: overageCents,
+            overageCents,
+            computeHours,
+            transferMb: Number((totalTransferBytes / (1024 * 1024)).toFixed(1)),
+            billingCycle: "monthly",
+            statusNote: quotaHit
+              ? "Free tier quota exceeded — compute suspended"
+              : isFree
+                ? `${computeHours} / 191.9 free CU-hrs used this period`
+                : overageCents > 0
+                  ? `${excessHours.toFixed(1)} CU-hrs above included allowance`
+                  : "Within included compute allowance",
+            source: "provider_api",
+            meters: [
+              {
+                label: "Compute",
+                used: `${computeHours} CU-hrs`,
+                limit: includedCuHours > 0 ? `${includedCuHours} CU-hrs` : undefined,
+                overage: quotaHit || overageCents > 0,
+              },
+            ],
+          },
         },
       ];
     },
@@ -1044,22 +1342,57 @@ export function createUpstashConnector(
       const dbs = (await res.json()) as Array<{
         database_id?: string;
         database_name?: string;
+        type?: string;
+        budget?: number;
         monthly_billing?: number;
       }>;
-      const samples: ConnectorSpendSample[] = [];
+      let totalBillingCents = 0;
+      let overageCents = 0;
+      let hasPaid = false;
+      const meters: Array<{ label: string; used: string; limit?: string; overage?: boolean }> = [];
       for (const db of dbs) {
-        if (typeof db.monthly_billing === "number") {
-          samples.push({
-            serviceExternalId: db.database_id ?? null,
-            periodStart: options.since,
-            periodEnd: options.until,
-            currency: "USD",
-            amountCents: Math.round(db.monthly_billing * 100),
-            breakdown: { databaseName: db.database_name ?? null },
-          });
+        const billing = typeof db.monthly_billing === "number" ? db.monthly_billing : 0;
+        const budget = typeof db.budget === "number" ? db.budget : 0;
+        const typeStr = (db.type ?? "").toLowerCase();
+        if (billing > 0 || (typeStr && typeStr !== "free")) hasPaid = true;
+        const cents = Math.round(billing * 100);
+        totalBillingCents += cents;
+        const over = budget > 0 && billing >= budget;
+        if (over) {
+          overageCents += Math.max(0, Math.round((billing - budget) * 100));
         }
+        meters.push({
+          label: db.database_name ?? db.database_id ?? "Redis DB",
+          used: `$${billing.toFixed(2)}`,
+          limit: budget > 0 ? `$${budget} cap` : typeStr === "free" ? "Free tier" : undefined,
+          overage: over,
+        });
       }
-      return samples;
+      return [
+        {
+          serviceExternalId: null,
+          periodStart: options.since,
+          periodEnd: options.until,
+          currency: "USD",
+          amountCents: totalBillingCents,
+          breakdown: {
+            planName: hasPaid ? "Pay as you go" : "Free",
+            planTier: hasPaid ? "usage" : "free",
+            baseMonthlyCents: 0,
+            usageCents: totalBillingCents,
+            overageCents,
+            billingCycle: "usage",
+            statusNote:
+              overageCents > 0
+                ? "Monthly budget cap reached on one or more Redis databases"
+                : hasPaid
+                  ? `Metered across ${dbs.length} Upstash Redis database${dbs.length === 1 ? "" : "s"}`
+                  : `Free tier (${dbs.length} Redis database${dbs.length === 1 ? "" : "s"})`,
+            source: "provider_api",
+            meters: meters.slice(0, 5),
+          },
+        },
+      ];
     },
 
     verifyWebhook() {
@@ -1151,7 +1484,7 @@ export function createInngestConnector(
     fetchImpl,
     capabilities: {
       canFetchAnalytics: true,
-      canFetchSpend: false,
+      canFetchSpend: true,
       canTailLogs: true,
     },
 
@@ -1432,7 +1765,7 @@ export function createTriggerDevConnector(
     fetchImpl,
     capabilities: {
       canFetchAnalytics: true,
-      canFetchSpend: false,
+      canFetchSpend: true,
       canTailLogs: true,
     },
 
