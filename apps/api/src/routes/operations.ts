@@ -696,6 +696,8 @@ export function createOperationsRouter(api: ApiServices) {
                 resourceId: targetSvc.externalId,
                 deploymentId: deploymentId ?? liveState.deploymentId ?? undefined,
                 limit,
+                serviceKind: targetSvc.kind as import("@stepfield/connectors").SyncedService["kind"],
+                metadata: (targetSvc.metadata ?? {}) as Record<string, unknown>,
               });
               for (const item of providerLogs) {
                 batch.push({
@@ -856,6 +858,8 @@ export function createOperationsRouter(api: ApiServices) {
               resourceId: targetSvc.externalId,
               deploymentId: targetDepId,
               limit,
+              serviceKind: targetSvc.kind as import("@stepfield/connectors").SyncedService["kind"],
+              metadata: (targetSvc.metadata ?? {}) as Record<string, unknown>,
             });
             for (const item of batch) {
               entries.push({
@@ -893,6 +897,8 @@ export function createOperationsRouter(api: ApiServices) {
             resourceId: svc.externalId,
             deploymentId,
             limit: Math.min(40, limit),
+            serviceKind: svc.kind as import("@stepfield/connectors").SyncedService["kind"],
+            metadata: (svc.metadata ?? {}) as Record<string, unknown>,
           });
           for (const item of batch) {
             entries.push({

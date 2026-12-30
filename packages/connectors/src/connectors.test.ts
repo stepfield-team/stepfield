@@ -1481,4 +1481,291 @@ describe("Phase 1 zero-extra-analytics telemetry & log-derived endpoint APM", ()
     assert.equal(seenClientId, "abc123.access");
     assert.equal(seenClientSecret, "secret-val");
   });
+
+  it("Coolify uses show_timestamps, routes DB/cache logs to /databases, and fails fast on 404 metrics", async () => {
+    const seenUrls: string[] = [];
+    const coolify = getConnector("coolify", async (url) => {
+      const target = String(url);
+      seenUrls.push(target);
+      if (target.includes("/databases/db_1/logs")) {
+        return new Response(
+          JSON.stringify({
+            logs: '2026-12-29T10:00:01.123456789Z {"level":30,"msg":"ready","err":null}\n',
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (target.endsWith("/api/v1/servers")) {
+        return new Response(JSON.stringify([{ uuid: "srv_1" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const logs = await coolify.tailLogs(
+      { token: "1|tok", regionUrl: "https://ops.example.com" },
+      { resourceId: "db_1", serviceKind: "database", limit: 20 },
+    );
+    assert.ok(seenUrls.some((u) => u.includes("/databases/db_1/logs") && u.includes("show_timestamps=true")));
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0]?.timestamp, "2026-12-29T10:00:01.123Z");
+    assert.equal(logs[0]?.level, "info");
+    assert.ok(!logs[0]!.message.startsWith("2026-12-29"));
+
+    seenUrls.length = 0;
+    const samples = await coolify.fetchAnalytics!(
+      { token: "1|tok", regionUrl: "https://ops.example.com" },
+      {
+        resourceIds: ["a1", "a2", "a3"],
+        since: new Date("2026-12-29T09:00:00Z"),
+        until: new Date("2026-12-29T10:00:00Z"),
+      },
+    );
+    assert.equal(samples.length, 0);
+    // Only 1 probe per unsupported endpoint kind (/applications, /databases, /servers)
+    assert.equal(seenUrls.filter((u) => u.includes("/applications/") && u.includes("/metrics")).length, 1);
+    assert.equal(seenUrls.filter((u) => u.includes("/databases/") && u.includes("/metrics")).length, 1);
+    assert.equal(seenUrls.filter((u) => u.includes("/servers/") && u.includes("/metrics")).length, 1);
+  });
+
+  it("Vercel reads live NDJSON stream incrementally, queries observability events, and honors runtimeOnly", async () => {
+    let calledBuildEvents = false;
+    const vercel = getConnector("vercel", async (url, init) => {
+      const target = String(url);
+      if (target.includes("/runtime-logs")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({
+                  rowId: "vrt_1",
+                  timestampInMs: "1798545660000",
+                  level: "info",
+                  proxy: { method: "GET", path: "/api/health", statusCode: 200 },
+                  durationMs: 18,
+                }) + "\n",
+              ),
+            );
+            // Keep stream open until aborted by idle timer
+            init?.signal?.addEventListener("abort", () => {
+              try {
+                controller.close();
+              } catch {
+                // Already closed
+              }
+            });
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      if (target.includes("/v1/observability/events")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "vobs_1",
+                timestampInMs: 1798545665000,
+                level: "error",
+                requestMethod: "POST",
+                requestPath: "/api/checkout",
+                responseStatusCode: 500,
+                durationMs: 910,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/v3/deployments/")) {
+        calledBuildEvents = true;
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const logs = await vercel.tailLogs(
+      { token: "vcp_tok", teamId: "team_1" },
+      {
+        resourceId: "prj_1",
+        deploymentId: "dpl_1",
+        since: new Date("2026-12-29T11:00:00Z"),
+        runtimeOnly: true,
+        limit: 20,
+      },
+    );
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0]?.id, "vrt_1");
+    assert.match(logs[0]?.message ?? "", /"path":"\/api\/health"/);
+    assert.equal(logs[1]?.id, "vobs_1");
+    assert.equal(logs[1]?.level, "error");
+    assert.equal(calledBuildEvents, false);
+  });
+
+  it("Render scopes logs by resource & ownerId without limit; Railway runtimeOnly; Fly fallback; Upstash arrays; Supabase edge_logs", async () => {
+    let renderUrl = "";
+    const render = getConnector("render", async (url) => {
+      const target = String(url);
+      if (target.includes("/v1/logs")) {
+        renderUrl = target;
+        return new Response(
+          JSON.stringify({
+            logs: [
+              {
+                id: "rl_1",
+                timestamp: "2026-12-29T12:00:00Z",
+                message: "hello",
+                labels: [{ name: "resource", value: "srv_1" }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/metrics/http-requests")) {
+        return new Response(
+          JSON.stringify([
+            {
+              resourceId: "srv_1",
+              labels: [{ field: "statusCode", value: "502" }],
+              values: [{ timestamp: "2026-12-29T12:00:00Z", value: 4 }],
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const rLogs = await render.tailLogs(
+      { token: "rnd_tok" },
+      { resourceId: "srv_1", metadata: { ownerId: "tea_1" }, limit: 15 },
+    );
+    assert.ok(renderUrl.includes("ownerId=tea_1"));
+    assert.ok(renderUrl.includes("resource=srv_1"));
+    assert.ok(!renderUrl.includes("limit="));
+    assert.equal(rLogs[0]?.serviceName, "srv_1");
+
+    const rAnalytics = await render.fetchAnalytics!(
+      { token: "rnd_tok" },
+      {
+        resourceIds: ["srv_1"],
+        since: new Date("2026-12-29T11:00:00Z"),
+        until: new Date("2026-12-29T12:00:00Z"),
+      },
+    );
+    assert.equal(rAnalytics.find((s) => s.category === "http")?.metrics.count5xx, 4);
+
+    let rwSawBuildLogs = false;
+    const rw = getConnector("railway", async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { query?: string; variables?: Record<string, unknown> };
+      if (body.query?.includes("buildLogs")) rwSawBuildLogs = true;
+      if (body.query?.includes("deploymentLogs")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              deploymentLogs: [
+                { timestamp: "2026-12-29T12:00:00Z", message: '{"level":30,"msg":"ok"}', severity: "INFO" },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ data: {} }), { status: 200 });
+    });
+    const rwLogs = await rw.tailLogs(
+      { token: "rw_tok" },
+      { deploymentId: "dep_1", runtimeOnly: true, since: new Date("2026-12-29T11:55:00Z") },
+    );
+    assert.equal(rwSawBuildLogs, false);
+    assert.equal(rwLogs[0]?.message, '{"level":30,"msg":"ok"}');
+
+    const fly = getConnector("fly", async (url) => {
+      const target = String(url);
+      if (target.includes("fly_instance_cpu%7B") || target.includes("fly_instance_cpu{")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: { result: [{ metric: { app: "my-app" }, values: [[1766700000, "32.1"]] }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.includes("net_recv_bytes")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: { result: [{ metric: { app: "my-app" }, values: [[1766700000, "4096"]] }] },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ status: "success", data: { result: [] } }), { status: 200 });
+    });
+    const flySamples = await fly.fetchAnalytics!(
+      { token: "FlyV1 tok", orgSlug: "personal" },
+      {
+        resourceIds: ["my-app"],
+        since: new Date("2026-12-29T11:00:00Z"),
+        until: new Date("2026-12-29T12:00:00Z"),
+      },
+    );
+    assert.equal(flySamples[0]?.metrics.cpuPct, 32.1);
+    assert.equal(flySamples[0]?.metrics.networkRxBps, 4096);
+
+    const upstash = getConnector("upstash", async () =>
+      new Response(
+        JSON.stringify({
+          daily_net_commands: 900,
+          connection_count: [{ x: "2026-12-29T12:00:00Z", y: 14 }],
+          keyspace: [{ x: "2026-12-29T12:00:00Z", y: 2500 }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const upSamples = await upstash.fetchAnalytics!(
+      { token: "up_tok", email: "dev@example.com" },
+      {
+        resourceIds: ["db_1"],
+        since: new Date("2026-12-29T11:00:00Z"),
+        until: new Date("2026-12-29T12:00:00Z"),
+      },
+    );
+    assert.equal(upSamples[0]?.metrics.commands, 900);
+    assert.equal(upSamples[0]?.metrics.activeConnections, 14);
+    assert.equal(upSamples[0]?.metrics.keysTotal, 2500);
+
+    const supa = getConnector("supabase", async () =>
+      new Response(
+        JSON.stringify({
+          result: [
+            {
+              id: "supa_1",
+              timestamp: 1798545660000000,
+              event_message: "GET /rest/v1/users",
+              metadata: [
+                {
+                  request: [{ method: "GET", path: "/rest/v1/users" }],
+                  response: [{ status_code: 200, origin_time: 14.5 }],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const sLogs = await supa.tailLogs(
+      { token: "sbp_tok" },
+      { resourceId: "projref", since: new Date("2026-12-29T11:00:00Z") },
+    );
+    assert.equal(sLogs.length, 1);
+    const parsedSupa = JSON.parse(sLogs[0]!.message) as { method: string; path: string; status: number; durationMs: number };
+    assert.equal(parsedSupa.method, "GET");
+    assert.equal(parsedSupa.path, "/rest/v1/users");
+    assert.equal(parsedSupa.status, 200);
+    assert.equal(parsedSupa.durationMs, 14.5);
+  });
 });

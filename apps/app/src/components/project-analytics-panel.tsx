@@ -445,15 +445,37 @@ export function ProjectAnalyticsPanel({
       }),
     onSuccess: (res) => {
       queryClient.setQueryData(windowQueryKey, res.summary);
+      void queryClient.invalidateQueries({ queryKey: ["explorer", orgId, projectId] });
       const firstErr = res.sync.providerErrors?.[0];
       if (firstErr) {
         toast.error(`${firstErr.provider} metrics blocked`, {
           description: firstErr.message,
         });
-      } else {
-        toast.success(`${projectName} synced`, {
-          description: `Updated telemetry for ${rangePhrase(dateSelection)}.`,
+      } else if (res.sync.skipped) {
+        toast.info(`${projectName} already up to date`, {
+          description: "Telemetry was refreshed less than 30 seconds ago.",
         });
+      } else {
+        const metricsWritten = res.sync.metricsWritten ?? 0;
+        const routeEventsWritten = res.sync.routeEventsWritten ?? 0;
+        const logsWritten = res.sync.logsWritten ?? 0;
+        const probesRecorded = res.sync.probesRecorded ?? 0;
+        const parts: string[] = [];
+        if (metricsWritten > 0) parts.push(`${metricsWritten} metrics`);
+        if (routeEventsWritten > 0) parts.push(`${routeEventsWritten} route events`);
+        if (logsWritten > 0) parts.push(`${logsWritten} logs`);
+        if (probesRecorded > 0) parts.push(`${probesRecorded} probes`);
+        if (parts.length > 0) {
+          toast.success(`${projectName} synced`, {
+            description: parts.join(" · "),
+          });
+        } else {
+          toast.info(`${projectName} up to date`, {
+            description:
+              res.sync.providerNotes?.[0]?.message ??
+              "No new metrics or log events since the last poll.",
+          });
+        }
       }
     },
     onError: (err) => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getConnector } from "@stepfield/connectors";
+import { getConnector, type SyncedService } from "@stepfield/connectors";
 import type { ProviderId } from "@stepfield/contracts";
 import {
   deployments,
@@ -18,6 +18,7 @@ import {
   type NormalizedLogEvent,
   type NormalizedMetricPoint,
   type NormalizedRouteEvent,
+  type PendingHttpRequest,
   type ServiceLookupMeta,
   type ServiceSpikeMetricsInput,
 } from "@stepfield/telemetry";
@@ -305,10 +306,12 @@ export async function syncOrganizationAnalytics(
   metricsWritten: number;
   logsWritten: number;
   routeEventsWritten: number;
+  duplicatesSkipped: number;
   spendUpserted: number;
   probesRecorded: number;
   spikesDetected: number;
   providerErrors: Array<{ provider: ProviderId; message: string }>;
+  providerNotes: Array<{ provider: ProviderId; message: string }>;
   /** Legacy response alias kept for console compatibility */
   snapshotsUpserted: number;
   endpointsUpserted: number;
@@ -335,10 +338,12 @@ export async function syncOrganizationAnalytics(
       metricsWritten: 0,
       logsWritten: 0,
       routeEventsWritten: 0,
+      duplicatesSkipped: 0,
       spendUpserted: 0,
       probesRecorded: 0,
       spikesDetected: 0,
       providerErrors: [],
+      providerNotes: [],
       snapshotsUpserted: 0,
       endpointsUpserted: 0,
       skipped: true,
@@ -399,6 +404,8 @@ export async function syncOrganizationAnalytics(
   const allLogEvents: NormalizedLogEvent[] = [];
   const allRouteEvents: NormalizedRouteEvent[] = [];
   const providerErrors: Array<{ provider: ProviderId; message: string }> = [];
+  const providerNotes: Array<{ provider: ProviderId; message: string }> = [];
+  let duplicatesSkipped = 0;
   let spendUpserted = 0;
 
   // Parallelize all provider connections cleanly so slow providers never serialize the whole org sync.
@@ -417,16 +424,13 @@ export async function syncOrganizationAnalytics(
       }
       const resourceIds = providerSvcs.map((s) => s.externalId);
 
+      const logEligibleKinds = new Set(["api", "fullstack", "frontend", "worker", "database", "cache"]);
       const shouldCollectLogs =
         LOG_COLLECT_PROVIDERS.has(provider) &&
         providerSvcs.some(
           (s) =>
             Boolean(s.projectId || primaryProjectByService.has(s.id)) &&
-            (s.kind === "api" ||
-              s.kind === "fullstack" ||
-              s.kind === "frontend" ||
-              s.kind === "worker" ||
-              s.kind === "database"),
+            logEligibleKinds.has(s.kind),
         );
 
       if (!connector.fetchAnalytics && !connector.fetchSpend && !shouldCollectLogs) {
@@ -454,6 +458,14 @@ export async function syncOrganizationAnalytics(
           });
           allMetricPoints.push(...normalized.metrics);
           allRouteEvents.push(...normalized.routeEvents);
+
+          if (provider === "coolify" && providerSvcs.length > 0 && rawSamples.length === 0) {
+            providerNotes.push({
+              provider: "coolify",
+              message:
+                "Coolify v4 API provides logs and deployments; container CPU/RAM requires the Stepfield host agent or OTLP.",
+            });
+          }
         }
 
         if (connector.fetchSpend) {
@@ -482,11 +494,7 @@ export async function syncOrganizationAnalytics(
             .filter(
               (s) =>
                 Boolean(s.projectId || primaryProjectByService.has(s.id)) &&
-                (s.kind === "api" ||
-                  s.kind === "fullstack" ||
-                  s.kind === "frontend" ||
-                  s.kind === "worker" ||
-                  s.kind === "database"),
+                logEligibleKinds.has(s.kind),
             )
             .slice(0, 8);
 
@@ -499,27 +507,57 @@ export async function syncOrganizationAnalytics(
                 if (!svc) break;
                 try {
                   const cursorKey = `telemetry:log-cursor:${svc.id}`;
-                  const lastCursorIso = await api.redis.get(cursorKey).catch(() => null);
+                  const seenKey = `telemetry:log-seen:${svc.id}`;
+                  const pendingKey = `telemetry:log-pending:${svc.id}`;
+
+                  const [lastCursorIso, seenMembers, pendingRaw] = await Promise.all([
+                    api.redis.get(cursorKey).catch(() => null),
+                    api.redis.smembers(seenKey).catch(() => [] as string[]),
+                    api.redis.get(pendingKey).catch(() => null),
+                  ]);
+
                   const lastCursorMs = lastCursorIso ? Date.parse(lastCursorIso) : 0;
+                  const overlapSince =
+                    Number.isFinite(lastCursorMs) && lastCursorMs > 0
+                      ? new Date(lastCursorMs - 1000)
+                      : undefined;
+                  const seenKeys = new Set(Array.isArray(seenMembers) ? seenMembers : []);
+                  let pendingRequests: Record<string, PendingHttpRequest> = {};
+                  if (pendingRaw) {
+                    try {
+                      const parsed = JSON.parse(pendingRaw);
+                      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                        pendingRequests = parsed as Record<string, PendingHttpRequest>;
+                      }
+                    } catch {
+                      pendingRequests = {};
+                    }
+                  }
 
                   const logBatch = await connector.tailLogs(creds, {
                     resourceId: svc.externalId,
                     limit: Math.min(1000, entitlements.maxLogLinesPerPoll),
+                    since: overlapSince,
+                    serviceKind: svc.kind as SyncedService["kind"],
+                    runtimeOnly: true,
+                    metadata: (svc.metadata ?? {}) as Record<string, unknown>,
                   });
                   if (logBatch.length === 0) continue;
 
-                  const freshLogs =
-                    Number.isFinite(lastCursorMs) && lastCursorMs > 0
+                  // Keep a 1s overlap window so burst lines at cursor boundary and split
+                  // 2-line request/response pairs are never dropped; exact dedup runs inside normalizeLogBatch.
+                  const candidateLogs =
+                    overlapSince !== undefined
                       ? logBatch.filter((l) => {
                           const t = Date.parse(l.timestamp);
-                          return Number.isNaN(t) || t > lastCursorMs;
+                          return Number.isNaN(t) || t >= overlapSince.getTime();
                         })
                       : logBatch;
 
-                  if (freshLogs.length === 0) continue;
+                  if (candidateLogs.length === 0) continue;
 
                   const normalizedLogs = normalizeLogBatch({
-                    logs: freshLogs,
+                    logs: candidateLogs,
                     orgId: organizationId,
                     projectId: svc.projectId ?? primaryProjectByService.get(svc.id) ?? null,
                     serviceId: svc.id,
@@ -527,17 +565,45 @@ export async function syncOrganizationAnalytics(
                     serviceKind: svc.kind,
                     provider,
                     retentionDays: entitlements.logRetentionDays,
+                    seenKeys,
+                    pendingRequests,
                   });
 
+                  duplicatesSkipped += normalizedLogs.duplicatesSkipped;
                   allLogEvents.push(...normalizedLogs.logEvents);
                   allRouteEvents.push(...normalizedLogs.routeEvents);
                   allMetricPoints.push(...normalizedLogs.httpMetrics);
+
+                  if (normalizedLogs.newSeenKeys.length > 0) {
+                    const currentCard = await api.redis.scard(seenKey).catch(() => 0);
+                    if (currentCard > 5000) {
+                      await api.redis.del(seenKey).catch(() => undefined);
+                    }
+                    for (let i = 0; i < normalizedLogs.newSeenKeys.length; i += 250) {
+                      const chunk = normalizedLogs.newSeenKeys.slice(i, i + 250);
+                      await api.redis.sadd(seenKey, ...chunk).catch(() => undefined);
+                    }
+                    await api.redis.expire(seenKey, 48 * 3600).catch(() => undefined);
+                  }
+
+                  if (Object.keys(normalizedLogs.pendingRequests).length > 0) {
+                    await api.redis
+                      .set(
+                        pendingKey,
+                        JSON.stringify(normalizedLogs.pendingRequests),
+                        "EX",
+                        180,
+                      )
+                      .catch(() => undefined);
+                  } else {
+                    await api.redis.del(pendingKey).catch(() => undefined);
+                  }
 
                   const maxTs = normalizedLogs.logEvents.reduce(
                     (acc, ev) => (ev.ts.getTime() > acc ? ev.ts.getTime() : acc),
                     lastCursorMs || 0,
                   );
-                  if (maxTs > 0) {
+                  if (maxTs > lastCursorMs) {
                     await api.redis
                       .set(cursorKey, new Date(maxTs).toISOString(), "EX", 7 * 86_400)
                       .catch(() => null);
@@ -627,10 +693,12 @@ export async function syncOrganizationAnalytics(
     metricsWritten,
     logsWritten,
     routeEventsWritten,
+    duplicatesSkipped,
     spendUpserted,
     probesRecorded,
     spikesDetected,
     providerErrors,
+    providerNotes,
     snapshotsUpserted: metricsWritten,
     endpointsUpserted: routeEventsWritten,
   };

@@ -3,17 +3,17 @@ import type { StreamEvent } from "@stepfield/contracts";
 
 /**
  * Lightweight per-org pub/sub event bus backing SSE live streams in `apps/app`.
- * Single-instance deployments emit in-process; swap to Redis Pub/Sub when scaling
- * horizontally beyond one API node.
+ * Worker events are forwarded to API replicas using Redis Pub/Sub in split mode.
  */
 export class StepfieldEventBus {
   private readonly emitter = new EventEmitter();
 
-  constructor() {
+  constructor(private readonly forward?: (event: StreamEvent) => void) {
     this.emitter.setMaxListeners(500);
   }
 
   publish(event: StreamEvent): void {
+    this.forward?.(event);
     this.emitter.emit(`org:${event.organizationId}`, event);
   }
 

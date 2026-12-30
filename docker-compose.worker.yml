@@ -1,0 +1,18 @@
+# Optional overlay for the root host-network Compose deployment.
+services:
+  stepfield-api:
+    environment:
+      STEPFIELD_PROCESS_ROLE: api
+  stepfield-worker:
+    image: stepfield/stepfield-api:local
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      stepfield-api:
+        condition: service_healthy
+    env_file:
+      - ${SECRETS_DIR:-../secrets}/api.env
+    environment:
+      STEPFIELD_PROCESS_ROLE: worker
+      STEPFIELD_AUTO_MIGRATE: "false"
+      STEPFIELD_BACKFILL_DAYS: "30"

@@ -117,7 +117,7 @@ jobs:
             db_migrations=true
           fi
 
-          if [ "$web" = "true" ] || [ "$app" = "true" ] || [ "$api" = "true" ] || echo "$changed" | grep -qE '^(apps/|packages/)'; then
+          if [ "$web" = "true" ] || [ "$app" = "true" ] || [ "$api" = "true" ] || echo "$changed" | grep -qE '^(apps/|packages/|dockerfiles/Dockerfile\.agent$|docker-compose\.agent\.yml$)'; then
             any_code=true
           fi
 
@@ -161,6 +161,9 @@ jobs:
           else
             pnpm typecheck
           fi
+
+      - name: Check host collector
+        run: pnpm --filter @stepfield/agent build
 
       - name: Lint web
         if: needs.changes.outputs.web == 'true'

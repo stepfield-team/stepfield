@@ -148,7 +148,11 @@ export function createSupabaseConnector(
       if (!ref) return [];
       const limit = Math.min(options?.limit ?? 60, 150);
       try {
-        const sql = `SELECT id, timestamp, event_message, metadata FROM logs WHERE source_name IN ('postgres_logs', 'edge_logs') ORDER BY timestamp DESC LIMIT ${limit}`;
+        const sinceClause =
+          options?.since && !Number.isNaN(options.since.getTime())
+            ? ` AND timestamp >= ${Math.floor(options.since.getTime() * 1000)}`
+            : "";
+        const sql = `SELECT id, timestamp, event_message, metadata FROM logs WHERE source_name IN ('postgres_logs', 'edge_logs')${sinceClause} ORDER BY timestamp DESC LIMIT ${limit}`;
         const qs = new URLSearchParams({ sql });
         const res = await providerFetch(
           fetchImpl,
@@ -161,17 +165,50 @@ export function createSupabaseConnector(
             id?: string;
             timestamp?: number | string;
             event_message?: string;
+            metadata?: unknown;
           }>;
         } | null;
         return (body?.result ?? []).map((row, idx) => {
-          const msg = row.event_message ?? "";
+          let msg = row.event_message ?? "";
+          const metaObj = Array.isArray(row.metadata)
+            ? (row.metadata[0] as Record<string, unknown> | undefined)
+            : row.metadata && typeof row.metadata === "object"
+              ? (row.metadata as Record<string, unknown>)
+              : undefined;
+          if (metaObj && !msg.trimStart().startsWith("{")) {
+            const reqArr = Array.isArray(metaObj.request) ? metaObj.request[0] : metaObj.request;
+            const resArr = Array.isArray(metaObj.response) ? metaObj.response[0] : metaObj.response;
+            const req = reqArr && typeof reqArr === "object" ? (reqArr as Record<string, unknown>) : null;
+            const resp = resArr && typeof resArr === "object" ? (resArr as Record<string, unknown>) : null;
+            const method = typeof req?.method === "string" ? req.method : null;
+            const path = typeof req?.path === "string" ? req.path : typeof req?.url === "string" ? req.url : null;
+            const status = Number(resp?.status_code ?? resp?.status ?? NaN);
+            if (method && path && Number.isInteger(status) && status >= 100 && status <= 599) {
+              const dur =
+                typeof resp?.origin_time === "number"
+                  ? resp.origin_time
+                  : typeof metaObj.duration_ms === "number"
+                    ? metaObj.duration_ms
+                    : null;
+              msg = JSON.stringify({
+                method,
+                path,
+                status,
+                durationMs: dur,
+                message: msg,
+              });
+            }
+          }
+
           const lower = msg.toLowerCase();
-          const tsVal =
-            typeof row.timestamp === "number"
-              ? new Date(row.timestamp > 1e15 ? row.timestamp / 1000 : row.timestamp)
-              : row.timestamp
-                ? new Date(row.timestamp)
-                : new Date();
+          let tsMs: number = NaN;
+          if (typeof row.timestamp === "number" || (typeof row.timestamp === "string" && /^\d+(?:\.\d+)?$/.test(row.timestamp))) {
+            const n = Number(row.timestamp);
+            tsMs = n > 1e17 ? n / 1e6 : n > 1e14 ? n / 1e3 : n > 1e11 ? n : n > 1e9 ? n * 1000 : NaN;
+          } else if (typeof row.timestamp === "string") {
+            tsMs = Date.parse(row.timestamp);
+          }
+          const tsVal = Number.isFinite(tsMs) ? new Date(tsMs) : new Date();
           return {
             id: row.id ?? `supa-log-${ref}-${idx}`,
             timestamp: Number.isNaN(tsVal.getTime()) ? new Date().toISOString() : tsVal.toISOString(),
@@ -807,11 +844,15 @@ export function createUpstashConnector(
           total_monthly_requests?: number;
           total_monthly_read_requests?: number;
           total_monthly_write_requests?: number;
+          daily_net_commands?: number;
+          daily_read_requests?: number;
+          daily_write_requests?: number;
           hit_rate?: number;
           current_storage?: number;
-          keyspace?: number;
+          keyspace?: number | XYPoint[];
           total_keys?: number;
           connections?: number;
+          connection_count?: number | XYPoint[];
           throughput?: XYPoint[];
           hits?: XYPoint[];
           misses?: XYPoint[];
@@ -831,6 +872,8 @@ export function createUpstashConnector(
             latP50Count: number;
             latP99Max: number;
             storageBytes: number;
+            connectionsMax: number | null;
+            keysMax: number | null;
           }
         >();
 
@@ -854,6 +897,8 @@ export function createUpstashConnector(
               latP50Count: 0,
               latP99Max: 0,
               storageBytes: 0,
+              connectionsMax: null,
+              keysMax: null,
             };
             byBucket.set(key, cur);
           }
@@ -891,6 +936,40 @@ export function createUpstashConnector(
             b.storageBytes = pt.y;
           }
         }
+        if (Array.isArray(stats.connection_count)) {
+          for (const pt of stats.connection_count) {
+            const b = ensureBucket(pt.x);
+            if (b && typeof pt.y === "number") {
+              b.connectionsMax = Math.max(b.connectionsMax ?? 0, pt.y);
+            }
+          }
+        }
+        if (Array.isArray(stats.keyspace)) {
+          for (const pt of stats.keyspace) {
+            const b = ensureBucket(pt.x);
+            if (b && typeof pt.y === "number") {
+              b.keysMax = Math.max(b.keysMax ?? 0, pt.y);
+            }
+          }
+        }
+
+        const scalarConnections =
+          typeof stats.connection_count === "number"
+            ? stats.connection_count
+            : typeof stats.connections === "number"
+              ? stats.connections
+              : undefined;
+        const scalarKeys =
+          typeof stats.keyspace === "number"
+            ? stats.keyspace
+            : typeof stats.total_keys === "number"
+              ? stats.total_keys
+              : undefined;
+        const totalRequestsFallback = stats.total_monthly_requests ?? stats.daily_net_commands ?? 0;
+        const readRequestsFallback =
+          stats.total_monthly_read_requests ?? stats.daily_read_requests;
+        const writeRequestsFallback =
+          stats.total_monthly_write_requests ?? stats.daily_write_requests;
 
         if (byBucket.size > 0) {
           const stepMs = spanHours <= 48 ? 3_600_000 : 86_400_000;
@@ -900,13 +979,15 @@ export function createUpstashConnector(
               hitTotal > 0
                 ? Number(((b.hits / hitTotal) * 100).toFixed(1))
                 : Number(((stats.hit_rate ?? 0) * 100).toFixed(1));
+            const conns = b.connectionsMax ?? scalarConnections;
+            const keys = b.keysMax ?? scalarKeys;
             out.push({
               serviceExternalId: dbId,
               category: "cache",
               bucketStart: b.start,
               bucketEnd: new Date(b.start.getTime() + stepMs),
               metrics: {
-                commands: Math.round(b.throughput),
+                commands: Math.round(b.throughput || totalRequestsFallback),
                 hits: Math.round(b.hits),
                 misses: Math.round(b.misses),
                 hitRatePct,
@@ -914,19 +995,15 @@ export function createUpstashConnector(
                   b.latP50Count > 0 ? Number((b.latP50Sum / b.latP50Count).toFixed(2)) : 0,
                 latencyP99Ms: Number(b.latP99Max.toFixed(2)),
                 storageBytes: b.storageBytes || (stats.current_storage ?? 0),
-                monthlyRequests: stats.total_monthly_requests ?? 0,
-                ...(typeof stats.total_monthly_read_requests === "number"
-                  ? { readRequests: stats.total_monthly_read_requests }
+                monthlyRequests: totalRequestsFallback,
+                ...(typeof readRequestsFallback === "number"
+                  ? { readRequests: readRequestsFallback }
                   : {}),
-                ...(typeof stats.total_monthly_write_requests === "number"
-                  ? { writeRequests: stats.total_monthly_write_requests }
+                ...(typeof writeRequestsFallback === "number"
+                  ? { writeRequests: writeRequestsFallback }
                   : {}),
-                ...(typeof stats.connections === "number"
-                  ? { activeConnections: stats.connections }
-                  : {}),
-                ...(typeof (stats.keyspace ?? stats.total_keys) === "number"
-                  ? { keysTotal: (stats.keyspace ?? stats.total_keys)! }
-                  : {}),
+                ...(typeof conns === "number" ? { activeConnections: Math.round(conns) } : {}),
+                ...(typeof keys === "number" ? { keysTotal: Math.round(keys) } : {}),
               },
             });
           }
@@ -941,18 +1018,16 @@ export function createUpstashConnector(
             bucketStart: dayStart,
             bucketEnd: new Date(dayStart.getTime() + 86_400_000),
             metrics: {
-              commands: stats.total_monthly_requests ?? 0,
-              readRequests: stats.total_monthly_read_requests ?? 0,
-              writeRequests: stats.total_monthly_write_requests ?? 0,
+              commands: totalRequestsFallback,
+              readRequests: readRequestsFallback ?? 0,
+              writeRequests: writeRequestsFallback ?? 0,
               hitRatePct: Number(((stats.hit_rate ?? 0) * 100).toFixed(1)),
               storageBytes: stats.current_storage ?? 0,
-              monthlyRequests: stats.total_monthly_requests ?? 0,
-              ...(typeof stats.connections === "number"
-                ? { activeConnections: stats.connections }
+              monthlyRequests: totalRequestsFallback,
+              ...(typeof scalarConnections === "number"
+                ? { activeConnections: scalarConnections }
                 : {}),
-              ...(typeof (stats.keyspace ?? stats.total_keys) === "number"
-                ? { keysTotal: (stats.keyspace ?? stats.total_keys)! }
-                : {}),
+              ...(typeof scalarKeys === "number" ? { keysTotal: scalarKeys } : {}),
             },
           });
         }

@@ -78,12 +78,13 @@ export interface TelemetryLabels {
   service_id: string;
   provider: ProviderId;
   service_kind: string;
+  extra?: Record<string, string>;
   route_pattern?: string;
   method?: string;
 }
 
 export interface NormalizedMetricPoint {
-  metric: TelemetryMetricName;
+  metric: TelemetryMetricName | (string & {});
   value: number;
   timestampMs: number;
   labels: TelemetryLabels;

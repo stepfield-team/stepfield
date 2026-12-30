@@ -124,7 +124,15 @@ export interface ProviderConnector {
   ): Promise<SyncedDeployment[]>;
   tailLogs(
     creds: ConnectorCredentials,
-    options?: { deploymentId?: string; resourceId?: string; limit?: number },
+    options?: {
+      deploymentId?: string;
+      resourceId?: string;
+      limit?: number;
+      since?: Date;
+      serviceKind?: SyncedService["kind"];
+      runtimeOnly?: boolean;
+      metadata?: Record<string, unknown>;
+    },
   ): Promise<ConnectorLogEntry[]>;
   getDeploymentStatus?(
     creds: ConnectorCredentials,

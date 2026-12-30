@@ -71,6 +71,23 @@ services:
       timeout: 5s
       retries: 12
 
+  inngest:
+    image: inngest/inngest:v1.45.1
+    container_name: stepfield-local-inngest
+    restart: unless-stopped
+    command:
+      - inngest
+      - dev
+      - --host
+      - 0.0.0.0
+      - --no-discovery
+      - -u
+      - http://host.docker.internal:4200/api/inngest
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8288:8288"
+
 volumes:
   stepfield_local_pgdata:
   stepfield_local_redisdata:

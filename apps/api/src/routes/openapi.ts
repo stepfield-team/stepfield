@@ -10,6 +10,7 @@ export function buildOpenApiSpec(apiOrigin: string) {
     servers: [{ url: apiOrigin }],
     components: {
       securitySchemes: {
+        ingestKey: { type: "http", scheme: "bearer", description: "Upload-only service key" },
         sessionCookie: {
           type: "apiKey",
           in: "cookie",
@@ -23,6 +24,34 @@ export function buildOpenApiSpec(apiOrigin: string) {
       },
     },
     paths: {
+      "/api/v1/ingest/prometheus": {
+        post: {
+          security: [{ ingestKey: [] }],
+          summary: "Prometheus remote write v1 with service ingest key",
+        },
+      },
+      "/api/v1/ingest/otlp/v1/{signal}": {
+        post: {
+          security: [{ ingestKey: [] }],
+          summary: "OTLP/HTTP metrics, logs or traces with service ingest key",
+        },
+      },
+      "/api/v1/ingest/logs/{provider}": {
+        post: {
+          security: [{ ingestKey: [] }],
+          summary: "JSON, NDJSON or text log drain with service ingest key",
+        },
+      },
+      "/api/v1/projects/{projectId}/monitoring": {
+        get: { summary: "List monitoring configuration" },
+        post: { summary: "Create an ingest key, saved view or alert" },
+      },
+      "/api/v1/projects/{projectId}/monitoring/{id}": {
+        delete: { summary: "Remove monitoring configuration" },
+      },
+      "/api/v1/projects/{projectId}/explore": {
+        post: { summary: "Query scoped metrics, structured logs and traces" },
+      },
       "/api/v1/me": { get: { summary: "Current authenticated user & active org" } },
       "/api/v1/overview": { get: { summary: "Workspace counts, recent deployments & open incidents" } },
       "/api/v1/analytics/summary": { get: { summary: "Unified analytics across all projects or one project" } },

@@ -6,7 +6,7 @@ import type {
   DailyLatencyBar,
   ProviderTelemetryNotice,
 } from "@stepfield/contracts";
-import { SegmentedTabs } from "@stepfield/ui";
+import { Button, SegmentedTabs } from "@stepfield/ui";
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -560,12 +560,14 @@ export function ServicesAnchorCard({
  */
 export function FocusRailCard({
   spikes,
+  onTraces,
   logsHref,
   mcpHref,
   projectId,
   mcpUrl = "https://api.stepfield.dev/mcp",
 }: {
   spikes: readonly ActiveSpike[];
+  onTraces?: (serviceId: string, route: string) => void;
   logsHref: string;
   mcpHref: string;
   projectId?: string | null;
@@ -599,6 +601,11 @@ export function FocusRailCard({
               ? `commit ${topSpike.suspectedCommitSha.slice(0, 7)}`
               : topSpike.serviceName}
           </span>
+          {topSpike.routePattern && onTraces && (
+            <Button size="xs" variant="secondary" onClick={() => onTraces(topSpike.serviceId, topSpike.routePattern!)}>
+              Traces
+            </Button>
+          )}
           <WorkspaceLink
             href={targetUrl}
             className="inline-flex shrink-0 items-center gap-1 font-medium text-accent-ink hover:underline"

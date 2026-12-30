@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ProviderId } from "@stepfield/contracts";
 import { redactSecrets } from "@stepfield/crypto";
 import {
@@ -14,6 +15,21 @@ export interface ParsedHttpLine {
   routePattern: string;
   statusCode: number;
   durationMs: number | null;
+}
+
+export interface PendingHttpRequest {
+  method: string;
+  routePattern: string;
+  timestampMs: number;
+}
+
+export interface NormalizeLogBatchResult {
+  logEvents: NormalizedLogEvent[];
+  routeEvents: NormalizedRouteEvent[];
+  httpMetrics: NormalizedMetricPoint[];
+  pendingRequests: Record<string, PendingHttpRequest>;
+  newSeenKeys: string[];
+  duplicatesSkipped: number;
 }
 
 const VALID_METHODS = new Set([
@@ -37,6 +53,35 @@ const HEX_ID_RE = /^[0-9a-f]{20,}$/i;
 const NUMERIC_ID_RE = /^\d+$/;
 const OPAQUE_TOKEN_RE =
   /^(?:[a-zA-Z0-9_-]{22,}|(?:usr|org|prj|srv|dep|con|inc|evt|req|tok|key)_[a-zA-Z0-9_-]{6,})$/;
+
+const ANSI_ESCAPE_RE = /\u001B\[[0-9;]*[A-Za-z]/g;
+const STREAM_PREFIX_RE = /^\[(build|runtime|stdout|stderr)\]\s*/i;
+const DOCKER_TS_PREFIX_RE =
+  /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.(\d+))?(?:Z|[+-]\d{2}:?\d{2}))\s+/;
+const CLF_TS_RE =
+  /\[(\d{2})\/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\/(\d{4}):(\d{2}):(\d{2}):(\d{2})\s+([+-]\d{4})\]/i;
+const BRACKET_TOD_RE = /^\[(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?\s*(AM|PM)?\]/i;
+const POSITIONAL_ID_RE =
+  /^(?:coolify-log|rw-build|rw-run|vercel-rt|vercel-ev|render-log|supa-log)-/;
+
+const MONTHS: Readonly<Record<string, number>> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+const MIN_VALID_TS_MS = Date.UTC(2015, 0, 1);
+const PENDING_TTL_MS = 180_000;
+const PENDING_MAX_ENTRIES = 200;
 
 /**
  * Normalizes raw HTTP paths into low-cardinality route patterns so per-endpoint
@@ -84,106 +129,481 @@ export function normalizeRoutePattern(rawPath: string): string | null {
   return normalized.length > 120 ? `${normalized.slice(0, 117)}...` : normalized;
 }
 
-function parseDurationToMs(raw: unknown): number | null {
-  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw < 600_000) {
-    return Number(raw.toFixed(1));
+function normalizeRfc3339(raw: string): string {
+  const spaced = raw.trim().replace(" ", "T");
+  // Truncate sub-millisecond fractional digits so JS Date parses Docker nanosecond timestamps cleanly.
+  return spaced.replace(/(\.\d{3})\d+(Z|[+-]\d{2}:?\d{2})?$/i, "$1$2");
+}
+
+function isReasonableTimestamp(ms: number): boolean {
+  return Number.isFinite(ms) && ms >= MIN_VALID_TS_MS && ms <= Date.now() + 10 * 60_000;
+}
+
+/**
+ * Parses epoch seconds, milliseconds, microseconds, nanoseconds (number or numeric string),
+ * or RFC3339/ISO date strings safely into a `Date`.
+ */
+export function parseFlexibleTimestamp(raw: unknown): Date | null {
+  if (raw === null || raw === undefined) return null;
+
+  let num: number | null = null;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    num = raw;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      num = Number(trimmed);
+    } else {
+      const parsed = Date.parse(normalizeRfc3339(trimmed));
+      if (isReasonableTimestamp(parsed)) return new Date(parsed);
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  if (num === null || !Number.isFinite(num) || num <= 0) return null;
+  let ms: number;
+  if (num > 1e17) ms = num / 1e6;
+  else if (num > 1e14) ms = num / 1e3;
+  else if (num > 1e11) ms = num;
+  else if (num > 1e9) ms = num * 1000;
+  else return null;
+
+  return isReasonableTimestamp(ms) ? new Date(ms) : null;
+}
+
+export function parseDurationToMs(
+  raw: unknown,
+  unitHint?: "ms" | "s" | "ns" | "us",
+): number | null {
+  let ms: number | null = null;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    if (unitHint === "ns") ms = raw / 1e6;
+    else if (unitHint === "us") ms = raw / 1e3;
+    else if (unitHint === "s") ms = raw * 1000;
+    else ms = raw;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const nsMatch = /^(\d+(?:\.\d+)?)\s*ns$/i.exec(trimmed);
+    if (nsMatch) ms = parseFloat(nsMatch[1]!) / 1e6;
+    else {
+      const usMatch = /^(\d+(?:\.\d+)?)\s*(?:µs|μs|us)$/i.exec(trimmed);
+      if (usMatch) ms = parseFloat(usMatch[1]!) / 1e3;
+      else {
+        const msMatch = /^(\d+(?:\.\d+)?)\s*ms$/i.exec(trimmed);
+        if (msMatch) ms = parseFloat(msMatch[1]!);
+        else {
+          const sMatch = /^(\d+(?:\.\d+)?)\s*s$/i.exec(trimmed);
+          if (sMatch) ms = parseFloat(sMatch[1]!) * 1000;
+          else {
+            const mMatch = /^(\d+(?:\.\d+)?)\s*m$/i.exec(trimmed);
+            if (mMatch) ms = parseFloat(mMatch[1]!) * 60_000;
+            else if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+              const num = Number(trimmed);
+              if (Number.isFinite(num) && num >= 0) {
+                if (unitHint === "ns") ms = num / 1e6;
+                else if (unitHint === "us") ms = num / 1e3;
+                else if (unitHint === "s") ms = num * 1000;
+                else ms = num;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (ms === null || !Number.isFinite(ms) || ms < 0 || ms >= 600_000) return null;
+  return Number(ms.toFixed(1));
+}
+
+interface PreprocessedLine {
+  cleanBody: string;
+  displayMessage: string;
+  isBuildLine: boolean;
+  prefixTimestamp: Date | null;
+}
+
+function preprocessLogLine(rawMessage: string): PreprocessedLine {
+  let working = rawMessage.replace(ANSI_ESCAPE_RE, "").trim();
+  let isBuildLine = false;
+
+  const streamMatch = STREAM_PREFIX_RE.exec(working);
+  if (streamMatch) {
+    const tag = streamMatch[1]!.toLowerCase();
+    if (tag === "build") {
+      isBuildLine = true;
+    } else {
+      working = working.slice(streamMatch[0].length).trimStart();
+    }
+  }
+
+  let prefixTimestamp: Date | null = null;
+  const dockerTsMatch = DOCKER_TS_PREFIX_RE.exec(working);
+  if (dockerTsMatch) {
+    prefixTimestamp = parseFlexibleTimestamp(dockerTsMatch[1]!);
+    if (prefixTimestamp) {
+      working = working.slice(dockerTsMatch[0].length).trimStart();
+    }
+  }
+
+  return {
+    cleanBody: working,
+    displayMessage: working,
+    isBuildLine,
+    prefixTimestamp,
+  };
+}
+
+function extractTextTimestamp(body: string, fallback: Date): Date | null {
+  const clfMatch = CLF_TS_RE.exec(body);
+  if (clfMatch) {
+    const day = clfMatch[1]!;
+    const month = MONTHS[clfMatch[2]!.toLowerCase()];
+    const year = clfMatch[3]!;
+    const hh = clfMatch[4]!;
+    const mm = clfMatch[5]!;
+    const ss = clfMatch[6]!;
+    const tzRaw = clfMatch[7]!;
+    const tz = `${tzRaw.slice(0, 3)}:${tzRaw.slice(3)}`;
+    if (month !== undefined) {
+      const monthNum = String(month + 1).padStart(2, "0");
+      const iso = `${year}-${monthNum}-${day}T${hh}:${mm}:${ss}${tz}`;
+      const dt = parseFlexibleTimestamp(iso);
+      if (dt) return dt;
+    }
+  }
+
+  const todMatch = BRACKET_TOD_RE.exec(body);
+  if (todMatch) {
+    let hour = Number(todMatch[1]);
+    const min = Number(todMatch[2]);
+    const sec = Number(todMatch[3]);
+    const ms = todMatch[4] ? Number(todMatch[4].padEnd(3, "0")) : 0;
+    const ampm = todMatch[5]?.toUpperCase();
+    if (ampm === "PM" && hour < 12) hour += 12;
+    else if (ampm === "AM" && hour === 12) hour = 0;
+    if (hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59) {
+      let candidate = Date.UTC(
+        fallback.getUTCFullYear(),
+        fallback.getUTCMonth(),
+        fallback.getUTCDate(),
+        hour,
+        min,
+        sec,
+        ms,
+      );
+      if (candidate > fallback.getTime() + 5 * 60_000) {
+        candidate -= 86_400_000;
+      }
+      if (isReasonableTimestamp(candidate)) {
+        return new Date(candidate);
+      }
+    }
+  }
+
+  return null;
+}
+
+interface ExtractedJsonFields {
+  correlationId: string | null;
+  method: string | null;
+  routePattern: string | null;
+  statusCode: number | null;
+  durationMs: number | null;
+  timestamp: Date | null;
+  level: "info" | "warn" | "error" | null;
+  rawObj: Record<string, unknown> | null;
+}
+
+function mapLevelValue(raw: unknown): "info" | "warn" | "error" | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (raw >= 50) return "error";
+    if (raw >= 40) return "warn";
+    return "info";
   }
   if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    const msMatch = /^(\d+(?:\.\d+)?)\s*ms$/i.exec(trimmed);
-    if (msMatch) return Number(parseFloat(msMatch[1]!).toFixed(1));
-    const secMatch = /^(\d+(?:\.\d+)?)\s*s$/i.exec(trimmed);
-    if (secMatch) return Number((parseFloat(secMatch[1]!) * 1000).toFixed(1));
-    const num = Number(trimmed);
-    if (Number.isFinite(num) && num >= 0 && num < 600_000) {
-      return Number(num.toFixed(1));
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (n >= 50) return "error";
+      if (n >= 40) return "warn";
+      return "info";
     }
+    if (/^(?:fatal|error|err|crit|critical|alert|emerg|panic)$/.test(trimmed)) return "error";
+    if (/^(?:warn|warning)$/.test(trimmed)) return "warn";
+    if (/^(?:info|debug|trace|notice|log)$/.test(trimmed)) return "info";
   }
   return null;
 }
 
-function tryParseJsonHttpLine(message: string, fallbackTimestamp: Date): ParsedHttpLine | null {
-  const start = message.indexOf("{");
-  const end = message.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
+function asObj(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
 
-  let obj: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(message.slice(start, end + 1));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    obj = parsed as Record<string, unknown>;
-  } catch {
+function strField(v: unknown): string | null {
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+}
+
+function extractCorrelationId(obj: Record<string, unknown>, req: Record<string, unknown> | null): string | null {
+  const candidates = [
+    obj.reqId,
+    obj.requestId,
+    obj.request_id,
+    obj.traceId,
+    obj.trace_id,
+    obj.correlationId,
+    obj.correlation_id,
+    obj["x-request-id"],
+    req?.id,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim().length > 0) return c.trim().slice(0, 128);
+    if (typeof c === "number" && Number.isFinite(c)) return String(c);
+  }
+  return null;
+}
+
+function extractJsonFieldsFallback(slice: string): ExtractedJsonFields | null {
+  const readStr = (keys: string): string | null => {
+    const re = new RegExp(`"(?:${keys})"\\s*:\\s*"([^",}\\s]+)`, "i");
+    const m = re.exec(slice);
+    return m ? m[1]!.trim() : null;
+  };
+  const readNumOrStr = (keys: string): string | number | null => {
+    const re = new RegExp(`"(?:${keys})"\\s*:\\s*(?:"([^"\\r\\n]+)"|(\\d+(?:\\.\\d+)?))`, "i");
+    const m = re.exec(slice);
+    if (!m) return null;
+    if (m[1] !== undefined) return m[1];
+    if (m[2] !== undefined) return Number(m[2]);
+    return null;
+  };
+
+  const levelRaw = readNumOrStr("level|severity|lvl");
+  const tsRaw = readNumOrStr("timestampInMs|time|ts|timestamp|StartUTC|@timestamp");
+  const correlationId = readStr("reqId|requestId|request_id|traceId|trace_id|correlationId|correlation_id");
+  const rawMethod = readStr("RequestMethod|requestMethod|httpMethod|http_method|method")?.toUpperCase() ?? null;
+  const method = rawMethod && VALID_METHODS.has(rawMethod) ? rawMethod : null;
+
+  // Stop at quote, comma, brace, or whitespace so upstream redactions that eat closing quotes still recover the route.
+  const rawPath = readStr("RequestPath|requestPath|requestUrl|route|path|url|uri");
+  const routePattern = rawPath ? normalizeRoutePattern(rawPath) : null;
+
+  const rawStatus = readNumOrStr("DownstreamStatus|OriginStatus|responseStatusCode|statusCode|status_code|status");
+  const statusNum = rawStatus !== null ? Number(rawStatus) : NaN;
+  const statusCode =
+    Number.isInteger(statusNum) && statusNum >= 100 && statusNum <= 599 ? statusNum : null;
+
+  const durTraefik = readNumOrStr("Duration");
+  const durMs =
+    readNumOrStr("durationMs|duration_ms|responseTime|latencyMs|latency_ms|elapsedMs|response_time_ms|response_time|latency|elapsed|duration");
+  const durationMs =
+    durTraefik !== null && durMs === null
+      ? parseDurationToMs(durTraefik, "ns")
+      : durMs !== null
+        ? parseDurationToMs(durMs)
+        : null;
+
+  const timestamp = parseFlexibleTimestamp(tsRaw);
+  const level = mapLevelValue(levelRaw);
+
+  if (!correlationId && !method && !routePattern && !statusCode && !timestamp && !level) {
     return null;
   }
 
-  const req = (obj.req && typeof obj.req === "object" ? obj.req : null) as Record<
-    string,
-    unknown
-  > | null;
-  const res = (obj.res && typeof obj.res === "object" ? obj.res : null) as Record<
-    string,
-    unknown
-  > | null;
+  return {
+    correlationId,
+    method,
+    routePattern,
+    statusCode,
+    durationMs,
+    timestamp,
+    level,
+    rawObj: null,
+  };
+}
 
-  const rawMethod = String(
-    obj.method ?? obj.httpMethod ?? req?.method ?? obj.requestMethod ?? "",
+function extractJsonFields(body: string): ExtractedJsonFields | null {
+  const start = body.indexOf("{");
+  const end = body.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+
+  const slice = body.slice(start, end + 1);
+  let obj: Record<string, unknown> | null = null;
+  try {
+    obj = asObj(JSON.parse(slice));
+  } catch {
+    return extractJsonFieldsFallback(slice);
+  }
+  if (!obj) return null;
+
+  const req = asObj(obj.req) ?? asObj(obj.request);
+  const res = asObj(obj.res) ?? asObj(obj.response);
+  const proxy = asObj(obj.proxy);
+  const httpRequest = asObj(obj.httpRequest);
+
+  const correlationId = extractCorrelationId(obj, req);
+
+  const rawMethod = (
+    strField(obj.method) ??
+    strField(obj.httpMethod) ??
+    strField(obj.http_method) ??
+    strField(obj.requestMethod) ??
+    strField(obj.RequestMethod) ??
+    strField(proxy?.method) ??
+    strField(httpRequest?.requestMethod) ??
+    strField(req?.method) ??
+    ""
   ).toUpperCase();
-  if (!VALID_METHODS.has(rawMethod)) return null;
+  const method = VALID_METHODS.has(rawMethod) ? rawMethod : null;
 
-  const rawPath = String(
-    obj.path ??
-      obj.route ??
-      obj.requestPath ??
-      obj.url ??
-      req?.url ??
-      req?.path ??
-      "",
-  );
-  const routePattern = normalizeRoutePattern(rawPath);
-  if (!routePattern) return null;
+  const rawPath =
+    strField(obj.path) ??
+    strField(obj.route) ??
+    strField(obj.requestPath) ??
+    strField(obj.RequestPath) ??
+    strField(obj.uri) ??
+    strField(obj.url) ??
+    strField(proxy?.path) ??
+    strField(httpRequest?.requestUrl) ??
+    strField(req?.url) ??
+    strField(req?.path) ??
+    strField(req?.uri) ??
+    null;
+  const routePattern = rawPath ? normalizeRoutePattern(rawPath) : null;
 
   const rawStatus = Number(
     obj.status ??
       obj.statusCode ??
+      obj.status_code ??
       obj.responseStatusCode ??
+      obj.DownstreamStatus ??
+      obj.OriginStatus ??
+      proxy?.statusCode ??
+      httpRequest?.status ??
       res?.statusCode ??
       res?.status ??
+      (rawMethod && rawPath ? obj.code : NaN) ??
       NaN,
   );
-  if (!Number.isInteger(rawStatus) || rawStatus < 100 || rawStatus > 599) return null;
+  const statusCode =
+    Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
 
-  const durationMs = parseDurationToMs(
-    obj.durationMs ??
-      obj.duration_ms ??
-      obj.responseTime ??
-      obj.latencyMs ??
-      obj.latency_ms ??
-      obj.elapsedMs ??
-      obj.duration,
-  );
-
-  const rawTs = obj.ts ?? obj.timestamp ?? obj.time;
-  let timestamp = fallbackTimestamp;
-  if (typeof rawTs === "string" || typeof rawTs === "number") {
-    const parsedTs = new Date(rawTs);
-    if (!Number.isNaN(parsedTs.getTime())) timestamp = parsedTs;
+  let durationMs: number | null = null;
+  if (obj.RequestMethod !== undefined || obj.DownstreamStatus !== undefined) {
+    // Traefik JSON access logs report `Duration` in nanoseconds.
+    durationMs =
+      parseDurationToMs(obj.Duration, "ns") ??
+      parseDurationToMs(obj.OriginDuration, "ns") ??
+      parseDurationToMs(obj.durationMs ?? obj.duration_ms);
+  } else if (asObj(obj.request) && obj.duration !== undefined && typeof obj.duration === "number") {
+    // Caddy JSON access logs report `duration` in fractional seconds.
+    durationMs = parseDurationToMs(obj.duration, "s");
+  } else if (httpRequest?.latency !== undefined) {
+    durationMs = parseDurationToMs(httpRequest.latency, "s");
+  } else {
+    durationMs =
+      parseDurationToMs(
+        obj.durationMs ??
+          obj.duration_ms ??
+          obj.responseTime ??
+          obj.latencyMs ??
+          obj.latency_ms ??
+          obj.elapsedMs ??
+          obj.response_time_ms ??
+          obj.response_time,
+      ) ??
+      parseDurationToMs(obj.latency ?? obj.elapsed ?? obj.duration);
   }
 
+  const timestamp =
+    parseFlexibleTimestamp(obj.timestampInMs) ??
+    parseFlexibleTimestamp(obj.time) ??
+    parseFlexibleTimestamp(obj.ts) ??
+    parseFlexibleTimestamp(obj.timestamp) ??
+    parseFlexibleTimestamp(obj.StartUTC) ??
+    parseFlexibleTimestamp(obj["@timestamp"]) ??
+    parseFlexibleTimestamp(obj.date);
+
+  const level =
+    mapLevelValue(obj.level) ??
+    mapLevelValue(obj.severity) ??
+    mapLevelValue(obj.lvl);
+
   return {
-    timestamp,
-    method: rawMethod,
+    correlationId,
+    method,
     routePattern,
-    statusCode: rawStatus,
+    statusCode,
     durationMs,
+    timestamp,
+    level,
+    rawObj: obj,
   };
 }
 
+const GIN_PIPE_RE =
+  /\|\s*([1-5]\d{2})\s*\|\s*(\d+(?:\.\d+)?\s*(?:ns|µs|μs|us|ms|s))\s*\|[^|]*\|\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+"?((?:https?:\/\/[^\s"']+)?\/[^\s"']*)"?/i;
+
+const LOGFMT_PAIR_RE = /([a-zA-Z_][a-zA-Z0-9_.-]*)=(?:"([^"]*)"|'([^']*)'|([^\s]+))/g;
+
 const TEXT_HTTP_RE =
   /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?:\/\/[^\s"']+)?\/[^\s"']*)(?:\s+HTTP\/[0-9.]+)?"?\s+(?:->\s*)?([1-5]\d{2})\b/i;
-const TEXT_DURATION_RE = /\b(\d+(?:\.\d+)?)\s*(ms|s)\b/i;
+const TEXT_DURATION_RE = /\b(\d+(?:\.\d+)?)\s*(ns|µs|μs|us|ms|s)\b/i;
+const NGINX_RT_RE = /\b(?:rt|request_time|upstream_response_time)=(\d+(?:\.\d+)?)(ms|s)?\b/i;
+const NGINX_TRAILING_SEC_RE = /\s(\d+\.\d{2,4})\s*$/;
 
-function tryParseTextHttpLine(message: string, fallbackTimestamp: Date): ParsedHttpLine | null {
-  const m = TEXT_HTTP_RE.exec(message);
+function tryParseLogfmt(body: string, fallbackTimestamp: Date): ParsedHttpLine | null {
+  if (!body.includes("method=") || !body.includes("=")) return null;
+  const pairs: Record<string, string> = {};
+  LOGFMT_PAIR_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = LOGFMT_PAIR_RE.exec(body)) !== null) {
+    pairs[m[1]!.toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
+  }
+  const method = (pairs.method ?? pairs.http_method ?? "").toUpperCase();
+  if (!VALID_METHODS.has(method)) return null;
+  const rawPath = pairs.path ?? pairs.url ?? pairs.uri ?? pairs.route ?? "";
+  const routePattern = normalizeRoutePattern(rawPath);
+  if (!routePattern) return null;
+  const statusCode = Number(pairs.status ?? pairs.status_code ?? pairs.code ?? NaN);
+  if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) return null;
+
+  const durationMs =
+    parseDurationToMs(pairs.duration_ms ?? pairs.latency_ms ?? pairs.response_time_ms, "ms") ??
+    parseDurationToMs(pairs.rt ?? pairs.request_time, "s") ??
+    parseDurationToMs(pairs.duration ?? pairs.latency ?? pairs.elapsed ?? pairs.response_time);
+
+  const ts = parseFlexibleTimestamp(pairs.ts ?? pairs.time ?? pairs.timestamp) ?? fallbackTimestamp;
+  return { timestamp: ts, method, routePattern, statusCode, durationMs };
+}
+
+function tryParseTextHttpLine(body: string, fallbackTimestamp: Date): ParsedHttpLine | null {
+  const ginMatch = GIN_PIPE_RE.exec(body);
+  if (ginMatch) {
+    const statusCode = Number(ginMatch[1]);
+    const durationMs = parseDurationToMs(ginMatch[2]);
+    const method = ginMatch[3]!.toUpperCase();
+    const routePattern = normalizeRoutePattern(ginMatch[4]!);
+    if (routePattern && VALID_METHODS.has(method)) {
+      return {
+        timestamp: fallbackTimestamp,
+        method,
+        routePattern,
+        statusCode,
+        durationMs,
+      };
+    }
+  }
+
+  const logfmt = tryParseLogfmt(body, fallbackTimestamp);
+  if (logfmt) return logfmt;
+
+  const m = TEXT_HTTP_RE.exec(body);
   if (!m) return null;
 
   const method = m[1]!.toUpperCase();
@@ -193,9 +613,25 @@ function tryParseTextHttpLine(message: string, fallbackTimestamp: Date): ParsedH
   const statusCode = Number(m[3]);
   if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) return null;
 
-  const tail = message.slice(m.index + m[0].length);
-  const durMatch = TEXT_DURATION_RE.exec(tail) ?? TEXT_DURATION_RE.exec(message);
-  const durationMs = durMatch ? parseDurationToMs(`${durMatch[1]}${durMatch[2]}`) : null;
+  const tail = body.slice(m.index + m[0].length);
+  let durationMs: number | null = null;
+  const rtMatch = NGINX_RT_RE.exec(tail) ?? NGINX_RT_RE.exec(body);
+  if (rtMatch) {
+    durationMs = parseDurationToMs(
+      rtMatch[1],
+      rtMatch[2]?.toLowerCase() === "ms" ? "ms" : "s",
+    );
+  } else {
+    const durMatch = TEXT_DURATION_RE.exec(tail) ?? TEXT_DURATION_RE.exec(body);
+    if (durMatch) {
+      durationMs = parseDurationToMs(`${durMatch[1]}${durMatch[2]}`);
+    } else {
+      const trailMatch = NGINX_TRAILING_SEC_RE.exec(tail);
+      if (trailMatch) {
+        durationMs = parseDurationToMs(trailMatch[1], "s");
+      }
+    }
+  }
 
   return {
     timestamp: fallbackTimestamp,
@@ -207,7 +643,52 @@ function tryParseTextHttpLine(message: string, fallbackTimestamp: Date): ParsedH
 }
 
 export function parseHttpLogLine(message: string, fallbackTimestamp: Date): ParsedHttpLine | null {
-  return tryParseJsonHttpLine(message, fallbackTimestamp) ?? tryParseTextHttpLine(message, fallbackTimestamp);
+  const pre = preprocessLogLine(message);
+  if (pre.isBuildLine) return null;
+  const lineTs =
+    pre.prefixTimestamp ?? extractTextTimestamp(pre.cleanBody, fallbackTimestamp) ?? fallbackTimestamp;
+
+  const json = extractJsonFields(pre.cleanBody);
+  if (json && json.method && json.routePattern && json.statusCode) {
+    return {
+      timestamp: json.timestamp ?? lineTs,
+      method: json.method,
+      routePattern: json.routePattern,
+      statusCode: json.statusCode,
+      durationMs: json.durationMs,
+    };
+  }
+
+  return tryParseTextHttpLine(pre.cleanBody, lineTs);
+}
+
+const RUNTIME_ERROR_MARKER_RE =
+  /\b(?:TypeError|ReferenceError|SyntaxError|RangeError|UnhandledPromiseRejection|ECONNREFUSED|ETIMEDOUT|FATAL|PANIC)\b|Traceback \(most recent call last\)/;
+
+function resolveLineLevel(
+  rawLevel: "info" | "warn" | "error",
+  jsonLevel: "info" | "warn" | "error" | null,
+  statusCode: number | null,
+  body: string,
+): "info" | "warn" | "error" {
+  if (jsonLevel) {
+    if (jsonLevel === "info" && statusCode !== null) {
+      if (statusCode >= 500) return "error";
+      if (statusCode >= 400) return "warn";
+    }
+    return jsonLevel;
+  }
+
+  let level = rawLevel;
+  if (level === "info" && statusCode !== null) {
+    if (statusCode >= 500) level = "error";
+    else if (statusCode >= 400) level = "warn";
+  }
+
+  if (level === "info" && RUNTIME_ERROR_MARKER_RE.test(body)) {
+    return "error";
+  }
+  return level;
 }
 
 export function percentile(sorted: readonly number[], p: number): number | null {
@@ -225,10 +706,24 @@ function floorTo5MinUtc(dt: Date): number {
   return Math.floor(ms / 300_000) * 300_000;
 }
 
+function computeContentId(
+  serviceId: string,
+  timestampMs: number,
+  message: string,
+  occIdx: number,
+): string {
+  const hash = createHash("sha256")
+    .update(`${serviceId}\0${timestampMs}\0${message}\0${occIdx}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `sf_${hash}`;
+}
+
 /**
  * Redacts secrets, assigns plan-derived per-row expiration (`expires_at`),
- * extracts HTTP route access events for ClickHouse, and builds 5-min VictoriaMetrics
- * HTTP rollups from raw provider logs.
+ * correlates two-line request/response logs across orderings and poll boundaries,
+ * deduplicates repeated tail lines, extracts HTTP route access events for ClickHouse,
+ * and builds 5-min VictoriaMetrics HTTP rollups from raw provider logs.
  */
 export function normalizeLogBatch(args: {
   logs: readonly RawProviderLogEntry[];
@@ -239,11 +734,9 @@ export function normalizeLogBatch(args: {
   serviceKind: string;
   provider: ProviderId;
   retentionDays: number;
-}): {
-  logEvents: NormalizedLogEvent[];
-  routeEvents: NormalizedRouteEvent[];
-  httpMetrics: NormalizedMetricPoint[];
-} {
+  pendingRequests?: Readonly<Record<string, PendingHttpRequest>>;
+  seenKeys?: ReadonlySet<string>;
+}): NormalizeLogBatchResult {
   const {
     logs,
     orgId,
@@ -253,10 +746,71 @@ export function normalizeLogBatch(args: {
     serviceKind,
     provider,
     retentionDays,
+    pendingRequests,
+    seenKeys,
   } = args;
+
+  const nowMs = Date.now();
+  const reqLookup = new Map<string, PendingHttpRequest>();
+  if (pendingRequests) {
+    for (const [id, entry] of Object.entries(pendingRequests)) {
+      if (
+        entry &&
+        VALID_METHODS.has(entry.method) &&
+        entry.routePattern &&
+        Number.isFinite(entry.timestampMs) &&
+        entry.timestampMs >= nowMs - PENDING_TTL_MS
+      ) {
+        reqLookup.set(id, entry);
+      }
+    }
+  }
+
+  interface PreparedEntry {
+    raw: RawProviderLogEntry;
+    pre: PreprocessedLine;
+    redactedMessage: string;
+    json: ExtractedJsonFields | null;
+    eventTs: Date;
+  }
+
+  const prepared: PreparedEntry[] = [];
+
+  // Pass 1: preprocess ALL lines and index correlation IDs BEFORE dedup skipping
+  // so order-independent (asc/desc) and cross-poll request/response pairing always succeeds.
+  for (const raw of logs) {
+    const rawMsg = raw.message?.trim();
+    if (!rawMsg) continue;
+    const pre = preprocessLogLine(rawMsg);
+    if (!pre.cleanBody) continue;
+    const redactedMessage = redactSecrets(pre.displayMessage);
+    const parsedFallback = new Date(raw.timestamp);
+    const fallbackTs = Number.isNaN(parsedFallback.getTime()) ? new Date() : parsedFallback;
+    const json = extractJsonFields(redactedMessage);
+    const eventTs =
+      json?.timestamp ??
+      pre.prefixTimestamp ??
+      extractTextTimestamp(redactedMessage, fallbackTs) ??
+      fallbackTs;
+
+    if (!pre.isBuildLine && json?.correlationId && json.method && json.routePattern) {
+      reqLookup.set(json.correlationId, {
+        method: json.method,
+        routePattern: json.routePattern,
+        timestampMs: eventTs.getTime(),
+      });
+    }
+
+    prepared.push({ raw, pre, redactedMessage, json, eventTs });
+  }
 
   const logEvents: NormalizedLogEvent[] = [];
   const routeEvents: NormalizedRouteEvent[] = [];
+  const newSeenKeys: string[] = [];
+  const batchSeen = new Set<string>();
+  const matchedCorrIds = new Set<string>();
+  const occCounts = new Map<string, number>();
+  let duplicatesSkipped = 0;
 
   type BucketAcc = {
     tsMs: number;
@@ -268,25 +822,73 @@ export function normalizeLogBatch(args: {
   };
   const httpBuckets = new Map<number, BucketAcc>();
 
-  for (const raw of logs) {
-    const rawMsg = raw.message?.trim();
-    if (!rawMsg) continue;
-    const redactedMessage = redactSecrets(rawMsg);
-    const parsedDate = new Date(raw.timestamp);
-    const ts = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
-    const http = parseHttpLogLine(redactedMessage, ts);
-    const eventTs = http?.timestamp ?? ts;
+  // Pass 2: deduplicate, emit structured logs, correlate responses, and roll up 5m HTTP metrics.
+  for (const entry of prepared) {
+    const { raw, pre, redactedMessage, json, eventTs } = entry;
+    const tsMs = eventTs.getTime();
+
+    const occKey = `${tsMs}\0${redactedMessage}`;
+    const occIdx = occCounts.get(occKey) ?? 0;
+    occCounts.set(occKey, occIdx + 1);
+
+    const hasRealProviderId = Boolean(raw.id && !POSITIONAL_ID_RE.test(raw.id));
+    const dedupeKey = hasRealProviderId
+      ? `id:${raw.id}`
+      : computeContentId(serviceId, tsMs, redactedMessage, occIdx);
+
+    if (seenKeys?.has(dedupeKey) || batchSeen.has(dedupeKey)) {
+      duplicatesSkipped++;
+      continue;
+    }
+    batchSeen.add(dedupeKey);
+    newSeenKeys.push(dedupeKey);
+
+    let http: ParsedHttpLine | null = null;
+    if (!pre.isBuildLine) {
+      if (json && json.method && json.routePattern && json.statusCode) {
+        http = {
+          timestamp: eventTs,
+          method: json.method,
+          routePattern: json.routePattern,
+          statusCode: json.statusCode,
+          durationMs: json.durationMs,
+        };
+        if (json.correlationId) matchedCorrIds.add(json.correlationId);
+      } else if (json && json.correlationId && json.statusCode) {
+        const paired = reqLookup.get(json.correlationId);
+        if (paired) {
+          http = {
+            timestamp: eventTs,
+            method: paired.method,
+            routePattern: paired.routePattern,
+            statusCode: json.statusCode,
+            durationMs: json.durationMs,
+          };
+          matchedCorrIds.add(json.correlationId);
+        }
+      } else {
+        http = tryParseTextHttpLine(redactedMessage, eventTs);
+      }
+    }
+
+    const level = resolveLineLevel(
+      raw.level,
+      json?.level ?? null,
+      http?.statusCode ?? json?.statusCode ?? null,
+      redactedMessage,
+    );
     const expiresAt = computeExpiryDate(eventTs, retentionDays);
+    const eventId = hasRealProviderId ? raw.id : dedupeKey;
 
     logEvents.push({
-      id: raw.id,
+      id: eventId,
       org_id: orgId,
       project_id: projectId ?? "",
       service_id: serviceId,
       provider,
       service_name: serviceName,
       deployment_id: raw.deploymentId ?? "",
-      level: raw.level,
+      level,
       route_pattern: http?.routePattern ?? "",
       method: http?.method ?? "",
       status_code: http?.statusCode ?? 0,
@@ -355,5 +957,22 @@ export function normalizeLogBatch(args: {
     }
   }
 
-  return { logEvents, routeEvents, httpMetrics };
+  const nextPendingEntries = Array.from(reqLookup.entries())
+    .filter(([id, item]) => !matchedCorrIds.has(id) && item.timestampMs >= nowMs - PENDING_TTL_MS)
+    .sort((a, b) => b[1].timestampMs - a[1].timestampMs)
+    .slice(0, PENDING_MAX_ENTRIES);
+
+  const nextPendingRequests: Record<string, PendingHttpRequest> = {};
+  for (const [id, item] of nextPendingEntries) {
+    nextPendingRequests[id] = item;
+  }
+
+  return {
+    logEvents,
+    routeEvents,
+    httpMetrics,
+    pendingRequests: nextPendingRequests,
+    newSeenKeys,
+    duplicatesSkipped,
+  };
 }

@@ -8,6 +8,8 @@ dist
 .env.local
 .env*.local
 backup.key
+/.codex/deployment.local.md
+/agent-targets.local.json
 .DS_Store
 .taste-skill
 .impeccable/config.local.json

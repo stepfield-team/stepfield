@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { bearerHeaders, providerFetch, safeIsoDate } from "../http";
 import type {
   ConnectorAnalyticsSample,
@@ -370,14 +370,31 @@ export function createRenderConnector(
       creds: ConnectorCredentials,
       options,
     ): Promise<ConnectorLogEntry[]> {
-      const services = await this.listResources(creds);
-      const ownerId = services.find((s) => typeof s.metadata.ownerId === "string")?.metadata
-        .ownerId as string | undefined;
+      let ownerId =
+        typeof options?.metadata?.ownerId === "string" && options.metadata.ownerId.trim()
+          ? options.metadata.ownerId.trim()
+          : undefined;
+      if (!ownerId) {
+        const services = await this.listResources(creds);
+        ownerId = services.find((s) => typeof s.metadata.ownerId === "string")?.metadata
+          .ownerId as string | undefined;
+      }
       if (!ownerId) return [];
-      const limit = Math.min(options?.limit ?? 40, 100);
+      const limit = Math.min(options?.limit ?? 100, 500);
+      const params = new URLSearchParams({
+        ownerId,
+        direction: "backward",
+      });
+      if (options?.resourceId) {
+        params.append("resource", options.resourceId);
+      }
+      if (options?.since) {
+        params.set("startTime", options.since.toISOString());
+        params.set("endTime", new Date().toISOString());
+      }
       const res = await providerFetch(
         fetchImpl,
-        `${RENDER_API}/logs?ownerId=${encodeURIComponent(ownerId)}&limit=${limit}&direction=backward`,
+        `${RENDER_API}/logs?${params.toString()}`,
         { headers: bearerHeaders(creds.token) },
       );
       if (!res.ok) return [];
@@ -389,13 +406,16 @@ export function createRenderConnector(
           labels?: Array<{ name?: string; value?: string }>;
         }>;
       };
-      return (data.logs ?? []).map((entry, idx) => {
+      return (data.logs ?? []).slice(0, limit).map((entry, idx) => {
         const levelLabel = entry.labels?.find((l) => l.name === "level")?.value?.toLowerCase();
+        const svcLabel = entry.labels?.find(
+          (l) => l.name === "resource" || l.name === "service",
+        )?.value;
         return {
           id: entry.id ?? `render-log-${idx}`,
           timestamp: entry.timestamp ?? new Date().toISOString(),
           level: levelLabel === "error" ? "error" : levelLabel === "warn" ? "warn" : "info",
-          serviceName: "render",
+          serviceName: svcLabel ?? options?.resourceId ?? "render",
           deploymentId: null,
           message: entry.message ?? "",
         };
@@ -548,6 +568,34 @@ export function createRenderConnector(
       const kvFallback = kvIds[0] ?? "render-kv";
 
       recordSeries(httpMap, reqSeries, "requests", webFallback);
+      for (const s of reqSeries) {
+        const statusLabel = s.labels?.find(
+          (l) => l.field === "statusCode" || l.field === "status",
+        )?.value;
+        if (!statusLabel) continue;
+        const code = Number(statusLabel);
+        const rid = s.resourceId ?? webFallback;
+        const metricKey =
+          (Number.isFinite(code) && code >= 200 && code < 400) || /^2xx|^3xx/i.test(statusLabel)
+            ? "count2xx"
+            : (Number.isFinite(code) && code >= 400 && code < 500) || /^4xx/i.test(statusLabel)
+              ? "count4xx"
+              : (Number.isFinite(code) && code >= 500) || /^5xx/i.test(statusLabel)
+                ? "count5xx"
+                : null;
+        if (!metricKey) continue;
+        for (const pt of s.values ?? []) {
+          if (!pt.timestamp || typeof pt.value !== "number") continue;
+          const start = safeIsoDate(pt.timestamp);
+          const key = `${rid}:${start.toISOString()}`;
+          let cur = httpMap.get(key);
+          if (!cur) {
+            cur = { id: rid, start, metrics: {} };
+            httpMap.set(key, cur);
+          }
+          cur.metrics[metricKey] = (cur.metrics[metricKey] ?? 0) + pt.value;
+        }
+      }
       recordSeries(
         httpMap,
         latSeries,
@@ -1127,6 +1175,45 @@ export function createRailwayConnector(
         serviceLabel: string,
       ): Promise<ConnectorLogEntry[]> => {
         const out: ConnectorLogEntry[] = [];
+
+        if (options?.runtimeOnly) {
+          const runVars: Record<string, unknown> = { deploymentId, limit };
+          const hasSince = Boolean(options.since && !Number.isNaN(options.since.getTime()));
+          if (hasSince) runVars.startDate = options.since!.toISOString();
+          const query = hasSince
+            ? "query ($deploymentId: String!, $limit: Int, $startDate: DateTime) { deploymentLogs(deploymentId: $deploymentId, limit: $limit, startDate: $startDate) { timestamp message severity } }"
+            : "query ($deploymentId: String!, $limit: Int) { deploymentLogs(deploymentId: $deploymentId, limit: $limit) { timestamp message severity } }";
+          const res = await gql<{
+            deploymentLogs?: Array<{
+              timestamp?: string;
+              message?: string;
+              severity?: string | null;
+            }>;
+          }>(creds.token, query, runVars);
+          const occ = new Map<string, number>();
+          for (const row of res.deploymentLogs ?? []) {
+            const msg = (row.message ?? "").trim();
+            if (!msg) continue;
+            const ts = row.timestamp ?? new Date().toISOString();
+            const occKey = `${ts}\0${msg}`;
+            const count = occ.get(occKey) ?? 0;
+            occ.set(occKey, count + 1);
+            const h = createHash("sha256")
+              .update(`${deploymentId}\0${ts}\0${msg}\0${count}`)
+              .digest("hex")
+              .slice(0, 16);
+            out.push({
+              id: `rw-run-${deploymentId}-${h}`,
+              timestamp: ts,
+              level: mapSeverity(row.severity),
+              serviceName: serviceLabel,
+              deploymentId,
+              message: msg,
+            });
+          }
+          return out;
+        }
+
         const half = Math.max(10, Math.ceil(limit / 2));
 
         const [buildRes, runtimeRes] = await Promise.allSettled([
@@ -1331,34 +1418,46 @@ export function createRailwayConnector(
 
           for (const svc of projSvcs.slice(0, 6)) {
             try {
-              const res = await gql<{
-                metrics?: Array<{
-                  measurement?: string;
-                  values?: Array<{ ts?: number; value?: number }>;
-                }>;
-              }>(
-                creds.token,
-                `query ($projectId: String!, $serviceId: String!, $startDate: DateTime!, $endDate: DateTime!, $sampleRateSeconds: Int) {
-                  metrics(
-                    projectId: $projectId
-                    serviceId: $serviceId
-                    startDate: $startDate
-                    endDate: $endDate
-                    sampleRateSeconds: $sampleRateSeconds
-                    measurements: [CPU_USAGE, MEMORY_USAGE_GB, NETWORK_TX_GB, DISK_USAGE_GB]
-                  ) {
-                    measurement
-                    values { ts value }
-                  }
-                }`,
-                {
-                  projectId: proj.id,
-                  serviceId: svc.id,
-                  startDate: startIso,
-                  endDate: endIso,
-                  sampleRateSeconds,
-                },
-              );
+              const queryMetrics = (measurements: string) =>
+                gql<{
+                  metrics?: Array<{
+                    measurement?: string;
+                    values?: Array<{ ts?: number; value?: number }>;
+                  }>;
+                }>(
+                  creds.token,
+                  `query ($projectId: String!, $serviceId: String!, $startDate: DateTime!, $endDate: DateTime!, $sampleRateSeconds: Int) {
+                    metrics(
+                      projectId: $projectId
+                      serviceId: $serviceId
+                      startDate: $startDate
+                      endDate: $endDate
+                      sampleRateSeconds: $sampleRateSeconds
+                      measurements: [${measurements}]
+                    ) {
+                      measurement
+                      values { ts value }
+                    }
+                  }`,
+                  {
+                    projectId: proj.id,
+                    serviceId: svc.id,
+                    startDate: startIso,
+                    endDate: endIso,
+                    sampleRateSeconds,
+                  },
+                );
+
+              let res;
+              try {
+                res = await queryMetrics(
+                  "CPU_USAGE, MEMORY_USAGE_GB, MEMORY_LIMIT_GB, NETWORK_RX_GB, NETWORK_TX_GB, DISK_USAGE_GB",
+                );
+              } catch {
+                res = await queryMetrics(
+                  "CPU_USAGE, MEMORY_USAGE_GB, NETWORK_TX_GB, DISK_USAGE_GB",
+                );
+              }
 
               for (const series of res.metrics ?? []) {
                 const m = (series.measurement ?? "").toUpperCase();
@@ -1373,6 +1472,15 @@ export function createRailwayConnector(
                     );
                   } else if (m === "MEMORY_USAGE_GB") {
                     pushMetric(svc.id, pt.ts, "memoryBytes", Math.round(pt.value * 1024 ** 3));
+                  } else if (m === "MEMORY_LIMIT_GB") {
+                    pushMetric(svc.id, pt.ts, "memoryLimitBytes", Math.round(pt.value * 1024 ** 3));
+                  } else if (m === "NETWORK_RX_GB") {
+                    pushMetric(
+                      svc.id,
+                      pt.ts,
+                      "networkRxBps",
+                      Math.round((pt.value * 1024 ** 3) / Math.max(1, sampleRateSeconds)),
+                    );
                   } else if (m === "NETWORK_TX_GB") {
                     pushMetric(
                       svc.id,
@@ -1590,14 +1698,20 @@ export function createFlyConnector(
       };
 
       const regex = appNames.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-      const [cpuRes, memRssRes, memTotalRes, diskRes, netTxRes, httpRes] = await Promise.all([
-        runProm(`sum by (app) (rate(fly_instance_cpu_seconds_total{app=~"${regex}",mode!="idle"}[5m])) * 100`),
-        runProm(`sum by (app) (fly_instance_memory_rss{app=~"${regex}"})`),
-        runProm(`sum by (app) (fly_instance_memory_mem_total{app=~"${regex}"})`),
-        runProm(`avg by (app) (100 * (1 - fly_instance_filesystem_avail_bytes{app=~"${regex}"} / fly_instance_filesystem_size_bytes{app=~"${regex}"}))`),
-        runProm(`sum by (app) (rate(fly_instance_net_sent_bytes_total{app=~"${regex}"}[5m]))`),
-        runProm(`sum by (app, status) (increase(fly_edge_http_responses_count{app=~"${regex}"}[${stepSec}s]))`),
-      ]);
+      const [cpuPrimaryRes, memRssRes, memTotalRes, diskRes, netRxRes, netTxRes, httpRes] =
+        await Promise.all([
+          runProm(`sum by (app) (rate(fly_instance_cpu_seconds_total{app=~"${regex}",mode!="idle"}[5m])) * 100`),
+          runProm(`sum by (app) (fly_instance_memory_rss{app=~"${regex}"})`),
+          runProm(`sum by (app) (fly_instance_memory_mem_total{app=~"${regex}"})`),
+          runProm(`avg by (app) (100 * (1 - fly_instance_filesystem_avail_bytes{app=~"${regex}"} / fly_instance_filesystem_size_bytes{app=~"${regex}"}))`),
+          runProm(`sum by (app) (rate(fly_instance_net_recv_bytes_total{app=~"${regex}"}[5m]))`),
+          runProm(`sum by (app) (rate(fly_instance_net_sent_bytes_total{app=~"${regex}"}[5m]))`),
+          runProm(`sum by (app, status) (increase(fly_edge_http_responses_count{app=~"${regex}"}[${stepSec}s]))`),
+        ]);
+      const cpuRes =
+        cpuPrimaryRes.length > 0
+          ? cpuPrimaryRes
+          : await runProm(`sum by (app) (rate(fly_instance_cpu{app=~"${regex}",mode!="idle"}[5m])) * 100`);
 
       const computeMap = new Map<string, { app: string; start: Date; metrics: Record<string, number> }>();
       const httpMap = new Map<string, { app: string; start: Date; metrics: Record<string, number> }>();
@@ -1624,6 +1738,7 @@ export function createFlyConnector(
       addCompute(memRssRes, "memoryBytes");
       addCompute(memTotalRes, "memoryLimitBytes");
       addCompute(diskRes, "diskPct");
+      addCompute(netRxRes, "networkRxBps");
       addCompute(netTxRes, "networkTxBps");
 
       for (const r of httpRes) {
@@ -2357,17 +2472,39 @@ export function createCoolifyConnector(
       const appUuid = options?.resourceId;
       if (!appUuid) return [];
 
-      const res = await providerFetch(
-        fetchImpl,
-        `${base.apiBase}/applications/${encodeURIComponent(appUuid)}/logs?lines=${limit}`,
-        { headers: coolifyHeaders(creds) },
-      );
-      const parsed = await readCoolifyJson<{ logs?: string }>(res, base.host);
-      if (!parsed.ok) {
-        if (parsed.gateError) throw new Error(parsed.gateError);
-        return [];
+      const coolifyType =
+        typeof options?.metadata?.coolifyType === "string"
+          ? options.metadata.coolifyType
+          : undefined;
+      const preferDb =
+        options?.serviceKind === "database" ||
+        options?.serviceKind === "cache" ||
+        coolifyType === "database";
+
+      const encoded = encodeURIComponent(appUuid);
+      const appUrl = `${base.apiBase}/applications/${encoded}/logs?lines=${limit}&show_timestamps=true`;
+      const dbUrl = `${base.apiBase}/databases/${encoded}/logs?lines=${limit}&show_timestamps=true`;
+      const candidates = preferDb
+        ? [dbUrl, appUrl]
+        : coolifyType === "application"
+          ? [appUrl]
+          : [appUrl, dbUrl];
+
+      let rawLogs = "";
+      for (const candidate of candidates) {
+        const res = await providerFetch(fetchImpl, candidate, {
+          headers: coolifyHeaders(creds),
+        });
+        const parsed = await readCoolifyJson<{ logs?: string }>(res, base.host);
+        if (!parsed.ok) {
+          if (parsed.gateError) throw new Error(parsed.gateError);
+          if (res.status === 404) continue;
+          return [];
+        }
+        rawLogs = typeof parsed.data.logs === "string" ? parsed.data.logs : "";
+        if (rawLogs.trim()) break;
       }
-      const rawLogs = typeof parsed.data.logs === "string" ? parsed.data.logs : "";
+
       if (!rawLogs.trim()) return [];
 
       const lines = rawLogs
@@ -2377,22 +2514,99 @@ export function createCoolifyConnector(
         .filter(Boolean)
         .slice(-limit);
 
-      const nowIso = new Date().toISOString();
-      return lines.map((line, idx) => {
-        const lower = line.toLowerCase();
-        const level: ConnectorLogEntry["level"] =
-          /\b(error|fatal|exception|panic|err)\b/.test(lower)
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const dockerTsRe =
+        /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.(\d+))?(?:Z|[+-]\d{2}:?\d{2}))\s+/;
+      const jsonTsRe = /"(?:timestampInMs|time|ts|timestamp)"\s*:\s*(?:"([^"]+)"|(\d+(?:\.\d+)?))/i;
+      const jsonLevelRe = /"level"\s*:\s*(\d+)/i;
+      const todRe = /^\[(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?\s*(AM|PM)?\]/i;
+      const occCounts = new Map<string, number>();
+
+      const parseEpochOrIso = (raw: string | number | undefined): string | null => {
+        if (raw === undefined || raw === null) return null;
+        if (typeof raw === "number" || /^\d+(?:\.\d+)?$/.test(raw)) {
+          const n = Number(raw);
+          if (!Number.isFinite(n) || n <= 0) return null;
+          const ms = n > 1e17 ? n / 1e6 : n > 1e14 ? n / 1e3 : n > 1e11 ? n : n > 1e9 ? n * 1000 : NaN;
+          if (!Number.isFinite(ms)) return null;
+          const dt = new Date(ms);
+          return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+        }
+        const norm = raw.replace(" ", "T").replace(/(\.\d{3})\d+(Z|[+-]\d{2}:?\d{2})?$/i, "$1$2");
+        const parsedMs = Date.parse(norm);
+        return Number.isNaN(parsedMs) ? null : new Date(parsedMs).toISOString();
+      };
+
+      return lines.map((line) => {
+        let cleanLine = line;
+        let tsIso: string | null = null;
+
+        const dockerMatch = dockerTsRe.exec(cleanLine);
+        if (dockerMatch) {
+          tsIso = parseEpochOrIso(dockerMatch[1]);
+          if (tsIso) {
+            cleanLine = cleanLine.slice(dockerMatch[0].length).trimStart();
+          }
+        }
+
+        if (!tsIso) {
+          const jMatch = jsonTsRe.exec(cleanLine);
+          if (jMatch) {
+            tsIso = parseEpochOrIso(jMatch[1] ?? jMatch[2]);
+          }
+        }
+
+        if (!tsIso) {
+          const todMatch = todRe.exec(cleanLine);
+          if (todMatch) {
+            let hh = Number(todMatch[1]);
+            const mm = Number(todMatch[2]);
+            const ss = Number(todMatch[3]);
+            const ms = todMatch[4] ? Number(todMatch[4].padEnd(3, "0")) : 0;
+            const ampm = todMatch[5]?.toUpperCase();
+            if (ampm === "PM" && hh < 12) hh += 12;
+            else if (ampm === "AM" && hh === 12) hh = 0;
+            let cand = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hh, mm, ss, ms);
+            if (cand > now.getTime() + 5 * 60_000) cand -= 86_400_000;
+            tsIso = new Date(cand).toISOString();
+          }
+        }
+
+        const finalTs = tsIso ?? nowIso;
+
+        let level: ConnectorLogEntry["level"] = "info";
+        const lvlMatch = jsonLevelRe.exec(cleanLine);
+        if (lvlMatch) {
+          const numLvl = Number(lvlMatch[1]);
+          level = numLvl >= 50 ? "error" : numLvl >= 40 ? "warn" : "info";
+        } else {
+          const strippedFalseErr = cleanLine
+            .replace(/"err"\s*:\s*null/gi, "")
+            .replace(/"error"\s*:\s*(?:null|false)/gi, "");
+          const lower = strippedFalseErr.toLowerCase();
+          level = /\b(error|fatal|exception|panic)\b/.test(lower)
             ? "error"
             : /\b(warn|warning)\b/.test(lower)
               ? "warn"
               : "info";
+        }
+
+        const occKey = `${finalTs}\0${cleanLine}`;
+        const occ = occCounts.get(occKey) ?? 0;
+        occCounts.set(occKey, occ + 1);
+        const hash = createHash("sha256")
+          .update(`${appUuid}\0${finalTs}\0${cleanLine}\0${occ}`)
+          .digest("hex")
+          .slice(0, 16);
+
         return {
-          id: `coolify-log-${appUuid}-${idx}`,
-          timestamp: nowIso,
+          id: `coolify-${hash}`,
+          timestamp: finalTs,
           level,
           serviceName: appUuid,
           deploymentId: options?.deploymentId ?? null,
-          message: line,
+          message: cleanLine,
         };
       });
     },
@@ -2524,57 +2738,38 @@ export function createCoolifyConnector(
         }
       }
 
-      // 2. Per-application and per-database Sentinel container metrics (parallelized, concurrency 4)
+      // 2. Per-application and per-database Sentinel container metrics (probe first resource, then parallelize; fail-fast on 404/405)
+      let appMetricsSupported = true;
+      let dbMetricsSupported = true;
+      let serverMetricsSupported = true;
       const coveredResources = new Set<string>();
       const queue = [...resourceIds];
-      const workers = Array.from({ length: Math.min(4, Math.max(1, queue.length)) }, async () => {
-        while (queue.length > 0) {
-          const uuid = queue.shift();
-          if (!uuid) break;
+
+      const probeResourceMetrics = async (uuid: string) => {
+        if (appMetricsSupported) {
           try {
             const appRes = await providerFetch(
               fetchImpl,
               `${base.apiBase}/applications/${encodeURIComponent(uuid)}/metrics?minutes=${spanMin}&types=cpu,memory,disk,network`,
               { headers },
             );
-            const appParsed = await readCoolifyJson<SentinelPayload>(appRes, base.host);
-            if (!appParsed.ok && appParsed.gateError) {
-              throw new Error(appParsed.gateError);
-            }
-            if (
-              appParsed.ok &&
-              (appParsed.data.cpu?.length ||
-                appParsed.data.memory?.length ||
-                appParsed.data.disk?.length)
-            ) {
-              coveredResources.add(uuid);
-              ingestSentinel(uuid, "compute", appParsed.data);
-              continue;
-            }
-          } catch (err) {
-            if (err instanceof Error && /cloudflare access|html login page/i.test(err.message)) {
-              throw err;
-            }
-          }
-
-          try {
-            const dbRes = await providerFetch(
-              fetchImpl,
-              `${base.apiBase}/databases/${encodeURIComponent(uuid)}/metrics?minutes=${spanMin}&types=cpu,memory,disk`,
-              { headers },
-            );
-            const dbParsed = await readCoolifyJson<SentinelPayload>(dbRes, base.host);
-            if (!dbParsed.ok && dbParsed.gateError) {
-              throw new Error(dbParsed.gateError);
-            }
-            if (
-              dbParsed.ok &&
-              (dbParsed.data.cpu?.length ||
-                dbParsed.data.memory?.length ||
-                dbParsed.data.disk?.length)
-            ) {
-              coveredResources.add(uuid);
-              ingestSentinel(uuid, "database", dbParsed.data);
+            if (appRes.status === 404 || appRes.status === 405) {
+              appMetricsSupported = false;
+            } else {
+              const appParsed = await readCoolifyJson<SentinelPayload>(appRes, base.host);
+              if (!appParsed.ok && appParsed.gateError) {
+                throw new Error(appParsed.gateError);
+              }
+              if (
+                appParsed.ok &&
+                (appParsed.data.cpu?.length ||
+                  appParsed.data.memory?.length ||
+                  appParsed.data.disk?.length)
+              ) {
+                coveredResources.add(uuid);
+                ingestSentinel(uuid, "compute", appParsed.data);
+                return;
+              }
             }
           } catch (err) {
             if (err instanceof Error && /cloudflare access|html login page/i.test(err.message)) {
@@ -2582,21 +2777,74 @@ export function createCoolifyConnector(
             }
           }
         }
-      });
-      await Promise.all(workers);
+
+        if (dbMetricsSupported) {
+          try {
+            const dbRes = await providerFetch(
+              fetchImpl,
+              `${base.apiBase}/databases/${encodeURIComponent(uuid)}/metrics?minutes=${spanMin}&types=cpu,memory,disk`,
+              { headers },
+            );
+            if (dbRes.status === 404 || dbRes.status === 405) {
+              dbMetricsSupported = false;
+            } else {
+              const dbParsed = await readCoolifyJson<SentinelPayload>(dbRes, base.host);
+              if (!dbParsed.ok && dbParsed.gateError) {
+                throw new Error(dbParsed.gateError);
+              }
+              if (
+                dbParsed.ok &&
+                (dbParsed.data.cpu?.length ||
+                  dbParsed.data.memory?.length ||
+                  dbParsed.data.disk?.length)
+              ) {
+                coveredResources.add(uuid);
+                ingestSentinel(uuid, "database", dbParsed.data);
+              }
+            }
+          } catch (err) {
+            if (err instanceof Error && /cloudflare access|html login page/i.test(err.message)) {
+              throw err;
+            }
+          }
+        }
+      };
+
+      const firstUuid = queue.shift();
+      if (firstUuid) {
+        await probeResourceMetrics(firstUuid);
+      }
+      if (queue.length > 0 && (appMetricsSupported || dbMetricsSupported)) {
+        const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+          while (queue.length > 0 && (appMetricsSupported || dbMetricsSupported)) {
+            const uuid = queue.shift();
+            if (!uuid) break;
+            await probeResourceMetrics(uuid);
+          }
+        });
+        await Promise.all(workers);
+      }
 
       // 3. Host VPS Sentinel metrics (`GET /api/v1/servers/{uuid}/metrics`) for services without per-container metrics
       const uncovered = resourceIds.filter((id) => !coveredResources.has(id));
-      if (serversList.length > 0 && (uncovered.length > 0 || resourceIds.length === 0)) {
+      if (
+        serverMetricsSupported &&
+        serversList.length > 0 &&
+        (uncovered.length > 0 || resourceIds.length === 0)
+      ) {
         await Promise.all(
           serversList.slice(0, 3).map(async (srv) => {
-            if (!srv.uuid) return;
+            if (!srv.uuid || !serverMetricsSupported) return;
             try {
               const mRes = await providerFetch(
                 fetchImpl,
                 `${base.apiBase}/servers/${encodeURIComponent(srv.uuid)}/metrics?minutes=${spanMin}&types=cpu,memory,disk,load,network`,
                 { headers },
               );
+              if (mRes.status === 404 || mRes.status === 405) {
+                serverMetricsSupported = false;
+                return;
+              }
               const parsed = await readCoolifyJson<SentinelPayload>(mRes, base.host);
               if (!parsed.ok) return;
               const targets = uncovered.length > 0 ? uncovered : [srv.uuid];

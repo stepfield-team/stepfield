@@ -1,5 +1,7 @@
 # Stepfield Engineering Rules (`AGENTS.md`)
 
+For product flows, package dependencies, and deployment, start with [the project context](docs/project-context.md). If present, `.codex/deployment.local.md` contains a dated, machine-local VM snapshot. Recheck live state before operational work.
+
 ## Package Manager & Runtime
 - **Node.js**: 22+ required.
 - **Package Manager**: `pnpm` strictly. Never use `npm` or `yarn` to install dependencies or manage lockfiles. (On Windows PowerShell 5.1, invoke `pnpm.cmd` for reliable output and exit codes.)

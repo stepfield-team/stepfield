@@ -15,6 +15,7 @@
     "dev": "turbo run dev --env-mode=loose",
     "dev:web": "turbo run dev --env-mode=loose --filter=web",
     "dev:app": "turbo run dev --env-mode=loose --filter=@stepfield/app",
+    "dev:worker": "pnpm --filter @stepfield/api worker",
     "dev:api": "turbo run dev --env-mode=loose --filter=@stepfield/api",
     "build": "turbo run build",
     "build:web": "turbo run build --filter=web",

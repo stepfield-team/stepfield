@@ -4,3 +4,4 @@ export * from "./billing";
 export * from "./vault";
 export * from "./governance";
 export * from "./operations";
+export * from "./monitoring";

@@ -1,16 +1,28 @@
 const REDACTED = "[REDACTED]";
 
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /\bBearer\s+[A-Za-z0-9._\-+/=]{8,}/gi,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bre_[A-Za-z0-9_]{16,}\b/g,
-  /\bsf_org_[A-Za-z0-9_\-]{12,}\b/g,
-  /\bvcp_[A-Za-z0-9]{20,}\b/g,
-  /\bsbp_[A-Za-z0-9]{20,}\b/g,
-  /\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
-  /\b(?:postgres(?:ql)?|mysql|redis(?:s)?|mongodb(?:\+srv)?):\/\/[^:\s/]+:[^@\s]+@/gi,
-  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|password|secret)\s*[:=]\s*["']?)[^\s"',;}]+/gi,
+const SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; hasPrefix?: boolean }> = [
+  { pattern: /\bBearer\s+[A-Za-z0-9._\-+/=]{8,}/gi },
+  { pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },
+  { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g },
+  { pattern: /\bre_[A-Za-z0-9_]{16,}\b/g },
+  { pattern: /\bsf_(?:org|ingest)_[A-Za-z0-9_\-]{12,}/g },
+  { pattern: /\bvcp_[A-Za-z0-9]{20,}\b/g },
+  { pattern: /\bsbp_[A-Za-z0-9]{20,}\b/g },
+  { pattern: /\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
+  {
+    pattern:
+      /\b(?:postgres(?:ql)?|mysql|redis(?:s)?|mongodb(?:\+srv)?):\/\/[^:\s/]+:[^@\s]+@/gi,
+  },
+  {
+    pattern:
+      /([?&](?:token|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|key)=)(?!\[REDACTED\](?:[&\s"'<>\\}\])]|$))[^&\s"'<>\\}\])]+/gi,
+    hasPrefix: true,
+  },
+  {
+    pattern:
+      /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|password|secret)["']?\s*[:=]\s*["']?)(?!\[REDACTED\](?:[\s"',;}\])&\\]|$))(?:\\.|[^\s"',;}\])&\\])+/gi,
+    hasPrefix: true,
+  },
 ];
 
 const SENSITIVE_KEY_PATTERN =
@@ -18,12 +30,12 @@ const SENSITIVE_KEY_PATTERN =
 
 /**
  * Scrubs known credential formats and DSN passwords from free-form text (logs,
- * error payloads, and MCP tool output).
+ * error payloads, and MCP tool output) while preserving JSON quotes and URL
+ * query parameter boundaries.
  */
 export function redactSecrets(input: string): string {
   let out = input;
-  for (let i = 0; i < SECRET_PATTERNS.length; i += 1) {
-    const pattern = SECRET_PATTERNS[i]!;
+  for (const { pattern, hasPrefix } of SECRET_PATTERNS) {
     out = out.replace(pattern, (match, prefix?: string) => {
       if (match.toLowerCase().startsWith("bearer ")) return `Bearer ${REDACTED}`;
       if (match.includes("://") && match.includes("@")) {
@@ -31,7 +43,7 @@ export function redactSecrets(input: string): string {
         const atIdx = match.lastIndexOf("@");
         return `${match.slice(0, schemeEnd)}${REDACTED}${match.slice(atIdx)}`;
       }
-      if (typeof prefix === "string" && i === SECRET_PATTERNS.length - 1) {
+      if (hasPrefix && typeof prefix === "string") {
         return `${prefix}${REDACTED}`;
       }
       return REDACTED;

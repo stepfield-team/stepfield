@@ -1,5 +1,9 @@
 import type {
   AgentPolicy,
+  ExplorerQuery,
+  ExplorerResult,
+  MonitorInput,
+  MonitorItem,
   AnalyticsGranularity,
   AnalyticsRange,
   AnalyticsSummary,
@@ -133,6 +137,30 @@ function withProject(path: string, projectId?: string | null, extra?: Record<str
 }
 
 export const api = {
+  monitors: (org: string, project: string) =>
+    apiRequest<{ items: MonitorItem[]; canManage: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(project)}/monitoring`,
+      {},
+      org,
+    ),
+  createMonitor: (org: string, project: string, input: MonitorInput) =>
+    apiRequest<{ id: string; token?: string }>(
+      `/api/v1/projects/${encodeURIComponent(project)}/monitoring`,
+      { method: "POST", body: JSON.stringify(input) },
+      org,
+    ),
+  removeMonitor: (org: string, project: string, id: string) =>
+    apiRequest<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(project)}/monitoring/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      org,
+    ),
+  explore: (org: string, project: string, query: ExplorerQuery) =>
+    apiRequest<ExplorerResult>(
+      `/api/v1/projects/${encodeURIComponent(project)}/explore`,
+      { method: "POST", body: JSON.stringify(query) },
+      org,
+    ),
   getBilling: (orgId?: string) =>
     apiRequest<BillingSummary>("/api/v1/billing", {}, orgId),
   createBillingCheckout: (input: CreateCheckoutInput, orgId?: string) =>
@@ -422,8 +450,12 @@ export const api = {
         ok: boolean;
         metricsWritten?: number;
         logsWritten?: number;
+        routeEventsWritten?: number;
+        duplicatesSkipped?: number;
+        probesRecorded?: number;
         spikesDetected?: number;
         providerErrors?: Array<{ provider: string; message: string }>;
+        providerNotes?: Array<{ provider: string; message: string }>;
         snapshotsUpserted: number;
         spendUpserted: number;
         skipped?: boolean;

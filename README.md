@@ -128,6 +128,8 @@ flowchart LR
 | `apps/web` | `web` | Public marketing, integrations, MCP, pricing, changelog, and contact site (`stepfield.dev`). Strictly zero auth, DB, or API routes. |
 | `apps/app` | `@stepfield/app` | Strictly read-only product console (`console.stepfield.dev`) built with TanStack Start, Vite 8, Nitro, and Dark / Light / System themes. |
 | `apps/api` | `@stepfield/api` | Hono v5 control plane (`api.stepfield.dev`), Better Auth issuer (`auth.stepfield.dev`), Inngest v4 sync jobs, Resend email templates, and Read-Only Remote MCP server. |
+| `apps/agent` | `@stepfield/agent` | Optional Docker host collector with PostgreSQL and Redis observers. |
+| `packages/telemetry` | `@stepfield/telemetry` | Provider and push ingestion, log parsing, metrics, traces and spike detection. |
 | `packages/ui` | `@stepfield/ui` | Shared Radix UI + CVA primitives, ReactBits SwipeToast, and design tokens (`tokens.css`). |
 | `packages/icons` | `@stepfield/icons` | Shared rounded icon components. |
 | `packages/db` | `@stepfield/db` | Drizzle ORM (`pg`) client, single-identity `./operators`, and `auth` / `public` / `audit` schemas. |
@@ -203,6 +205,8 @@ pnpm dev:infra:down   # Stop local Docker containers
 
 - [`PRODUCT.md`](./PRODUCT.md) — Product positioning, capabilities, and principles
 - [`DESIGN.md`](./DESIGN.md) — Visual tokens, layout rhythm, and console density rules
+- [Service monitoring](./docs/monitoring.md) covers ingest keys, the Docker agent, OpenTelemetry, Remote Write, drains, alerts and the worker.
+- [Project context](./docs/project-context.md) maps the workspace and deployment flow.
 - [`AGENTS.md`](./AGENTS.md) — Monorepo engineering conventions and hard boundaries
 - [`docs/integrations-setup-guide.md`](./docs/integrations-setup-guide.md) — Step-by-step minimal read-only setup for all 17 providers and login OAuth apps
 - Brand kit assets live in [`public/brand/`](./public/brand/) (`node scripts/generate-brand-assets.mjs` regenerates all PNGs, ICOs, Apple touch icons, and SVGs)

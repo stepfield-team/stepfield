@@ -11,6 +11,7 @@ dist
 .env.*
 !.env.example
 backup.key
+agent-targets.local.json
 *.key
 *.pem
 .agents

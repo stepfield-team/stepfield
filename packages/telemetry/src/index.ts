@@ -7,6 +7,8 @@ import {
 } from "./stores/index";
 
 export * from "./schema";
+export * from "./ingest";
+export * from "./wire";
 export * from "./log-parser";
 export * from "./normalizers";
 export * from "./stores/index";

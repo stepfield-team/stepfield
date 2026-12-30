@@ -1,3 +1,5 @@
+import { evaluateAlerts } from "./alerts";
+import { backfillProviderMetrics } from "./backfill";
 import { Inngest } from "inngest";
 import { serve as serveInngest } from "inngest/hono";
 import type { ApiServices } from "../context";
@@ -7,14 +9,23 @@ import {
 } from "./analytics-sync";
 import { syncConnection } from "./processor";
 
+export interface StepfieldInngestOptions {
+  eventKey?: string;
+  signingKey?: string;
+  baseUrl?: string;
+  isDev?: boolean;
+  serveOrigin?: string;
+}
+
 export function createStepfieldInngest(
   api: ApiServices,
-  eventKey?: string,
-  signingKey?: string,
+  opts: StepfieldInngestOptions = {},
 ) {
   const client = new Inngest({
     id: "stepfield-control-plane",
-    ...(eventKey ? { eventKey } : {}),
+    ...(opts.eventKey ? { eventKey: opts.eventKey } : {}),
+    ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
+    ...(opts.isDev !== undefined ? { isDev: opts.isDev } : {}),
   });
 
   const syncConnectionFn = client.createFunction(
@@ -38,9 +49,18 @@ export function createStepfieldInngest(
       triggers: [{ event: "stepfield/analytics.sync" }],
     },
     async ({ event, step }) => {
-      const data = event.data as { organizationId: string; force?: boolean };
+      const data = event.data as {
+        organizationId: string;
+        force?: boolean;
+        projectId?: string | null;
+        days?: number;
+      };
       return await step.run("sync-analytics", () =>
-        syncOrganizationAnalytics(api, data.organizationId, { force: data.force }),
+        syncOrganizationAnalytics(api, data.organizationId, {
+          force: data.force,
+          projectId: data.projectId ?? null,
+          days: data.days,
+        }),
       );
     },
   );
@@ -58,10 +78,26 @@ export function createStepfieldInngest(
     },
   );
 
+  const alertsFn = client.createFunction(
+    { id: "evaluate-telemetry-rules", retries: 1, triggers: [{ cron: "* * * * *" }] },
+    async () => {
+      await evaluateAlerts(api);
+      return { ok: true };
+    },
+  );
+  const historyFn = client.createFunction(
+    { id: "backfill-provider-metrics", retries: 1, triggers: [{ cron: "*/10 * * * *" }] },
+    async () => {
+      await backfillProviderMetrics(api, api.backfillDays ?? 30);
+      return { ok: true };
+    },
+  );
   const handler = serveInngest({
     client,
-    functions: [syncConnectionFn, syncAnalyticsFn, pollAllOrgsTelemetryFn],
-    ...(signingKey ? { signingKey } : {}),
+    functions: [syncConnectionFn, syncAnalyticsFn, pollAllOrgsTelemetryFn, alertsFn, historyFn],
+    ...(opts.signingKey ? { signingKey: opts.signingKey } : {}),
+    ...(opts.serveOrigin ? { serveOrigin: opts.serveOrigin } : {}),
+    servePath: "/api/inngest",
   });
 
   return { client, handler };

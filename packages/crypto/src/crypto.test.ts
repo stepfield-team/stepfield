@@ -87,4 +87,33 @@ describe("secret redaction", () => {
     assert.equal(out.headers["x-ok"], "yes");
     assert.equal(out.wrappedDek, "[REDACTED]");
   });
+
+  it("preserves valid JSON and query-param boundaries when redacting secrets", () => {
+    const jsonLog = JSON.stringify({
+      level: 30,
+      req: {
+        method: "GET",
+        url: "/proxy?token=secret123&page=2",
+        host: "api.example.com",
+      },
+      api_key: "sk_live_1234567890abcdef12",
+      password: 'abc"def',
+    });
+    const safeJson = redactSecrets(jsonLog);
+    const parsed = JSON.parse(safeJson) as {
+      req: { url: string; host: string };
+      api_key: string;
+      password: string;
+    };
+    assert.equal(parsed.req.url, "/proxy?token=[REDACTED]&page=2");
+    assert.equal(parsed.req.host, "api.example.com");
+    assert.equal(parsed.api_key, "[REDACTED]");
+    assert.equal(parsed.password, "[REDACTED]");
+
+    const plainUrl = "https://api.example.com/proxy?access_token=abc123&sort=asc";
+    assert.equal(
+      redactSecrets(plainUrl),
+      "https://api.example.com/proxy?access_token=[REDACTED]&sort=asc",
+    );
+  });
 });

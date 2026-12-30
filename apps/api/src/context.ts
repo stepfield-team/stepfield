@@ -23,6 +23,8 @@ export interface ApiServices {
   authOrigin: string;
   apiOrigin: string;
   consoleOrigin: string;
+  backgroundPollingExternal?: boolean;
+  backfillDays?: number;
   inngestEnabled: boolean;
   oauthEnv: ProviderOAuthEnv;
 }

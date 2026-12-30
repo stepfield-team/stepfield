@@ -2,6 +2,8 @@ import { z } from "zod";
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("production"),
+  STEPFIELD_PROCESS_ROLE: z.enum(["combined", "api", "worker"]).default("combined"),
+  STEPFIELD_BACKFILL_DAYS: z.coerce.number().int().min(0).max(30).optional(),
   HOST: z.string().default("127.0.0.1"),
   PORT: z.coerce.number().int().min(1).max(65535).default(4200),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
@@ -40,6 +42,9 @@ const envSchema = z.object({
   /** Optional self-hosted or Cloud Inngest keys for durable background execution. */
   INNGEST_EVENT_KEY: z.string().optional(),
   INNGEST_SIGNING_KEY: z.string().optional(),
+  INNGEST_BASE_URL: z.string().url().optional(),
+  INNGEST_DEV: z.enum(["0", "1"]).optional(),
+  INNGEST_SERVE_ORIGIN: z.string().url().optional(),
 
   RATE_LIMIT_API_MAX: z.coerce.number().int().min(10).max(10000).default(300),
 

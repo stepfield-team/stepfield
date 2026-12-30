@@ -11,7 +11,7 @@ import type {
   RiskRadarItem,
   SyntheticAnalytics,
 } from "@stepfield/contracts";
-import { Badge, Card } from "@stepfield/ui";
+import { Badge, Button, Card } from "@stepfield/ui";
 import {
   Activity,
   AlertTriangle,
@@ -895,10 +895,12 @@ export function DeployAnnotatedHttpChart({
  */
 export function EndpointPerformanceTable({
   endpoints,
+  onTraces,
   logsHref,
   projectId,
 }: {
   endpoints: EndpointMetricRow[];
+  onTraces?: (serviceId: string, route: string) => void;
   logsHref?: string;
   projectId?: string | null;
 }) {
@@ -1028,6 +1030,12 @@ export function EndpointPerformanceTable({
                           >
                             {ep.routePattern}
                           </span>
+                        )}
+                        {onTraces && (
+                          <Button size="xs" variant="ghost" aria-label={`Inspect traces for ${ep.routePattern}`}
+                            onClick={() => onTraces(ep.serviceId, ep.routePattern)}>
+                            Traces
+                          </Button>
                         )}
                       </div>
                       <p className="mt-0.5 truncate pl-15 font-mono text-xs text-muted-foreground">

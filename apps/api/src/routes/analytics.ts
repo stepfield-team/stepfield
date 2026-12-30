@@ -27,7 +27,9 @@ import { and, desc, eq, gte, inArray, isNotNull, lte, ne, or } from "@stepfield/
 import type { TelemetryMetricName, VmSeriesResult } from "@stepfield/telemetry";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import { evaluateAlerts } from "../jobs/alerts";
 import { syncOrganizationAnalytics } from "../jobs/analytics-sync";
+import { backfillProviderMetrics } from "../jobs/backfill";
 import { getOrgPlanContext } from "../lib/billing";
 import { requireOrgAuth } from "../middleware/auth";
 
@@ -2461,7 +2463,7 @@ export function createAnalyticsRouter(api: ApiServices) {
     const windowOpts = parseWindowParams(c);
 
     // Non-blocking plan-cadence background telemetry sync
-    void syncOrganizationAnalytics(api, actor.organizationId, { force: false });
+    if (!api.backgroundPollingExternal) void syncOrganizationAnalytics(api, actor.organizationId, { force: false });
 
     const summary = await computeAnalyticsSummary(
       api,
@@ -2479,11 +2481,24 @@ export function createAnalyticsRouter(api: ApiServices) {
     const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "14d";
     const projectId = c.req.query("projectId")?.trim() || null;
     const windowOpts = parseWindowParams(c);
+    const syncDays = Math.min(30, requestedDays(range));
 
     const syncResult = await syncOrganizationAnalytics(api, actor.organizationId, {
       force: true,
       projectId,
+      days: syncDays,
     });
+    if (!syncResult.skipped) {
+      const bf = await backfillProviderMetrics(api, syncDays, {
+        organizationId: actor.organizationId,
+        projectId,
+      }).catch(() => ({ backfilledServices: 0, pointsWritten: 0 }));
+      await evaluateAlerts(api).catch(() => undefined);
+      if (bf.pointsWritten > 0) {
+        syncResult.metricsWritten += bf.pointsWritten;
+        syncResult.snapshotsUpserted += bf.pointsWritten;
+      }
+    }
     const summary = await computeAnalyticsSummary(
       api,
       actor.organizationId,

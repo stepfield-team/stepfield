@@ -1,3 +1,5 @@
+import { createIngestRouter } from "./ingest";
+import { createMonitoringRouter } from "./monitoring";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { createAnalyticsRouter } from "./analytics";
@@ -35,6 +37,8 @@ export function createApiV1Router(api: ApiServices, apiOrigin: string) {
         },
       });
     })
+    .route("/ingest", createIngestRouter(api))
+    .route("/projects", createMonitoringRouter(api))
     .route("/billing", createBillingRouter(api))
     .route("/projects", createProjectsRouter(api))
     .route("/projects", createBoardRouter(api))

@@ -15,6 +15,7 @@ export interface VictoriaMetricsStore {
     startMs: number,
     endMs: number,
     stepSeconds: number,
+    strict?: boolean,
   ): Promise<VmSeriesResult[]>;
   buildScopedSelector(
     metric: TelemetryMetricName,
@@ -46,6 +47,7 @@ export function serializeVictoriaMetricsJsonLines(
   for (const pt of points) {
     if (!Number.isFinite(pt.value) || !Number.isFinite(pt.timestampMs)) continue;
     const metricObj: Record<string, string> = {
+      ...pt.labels.extra,
       __name__: pt.metric,
       org_id: pt.labels.org_id,
       project_id: pt.labels.project_id,
@@ -160,6 +162,7 @@ export function createVictoriaMetricsStore(options: {
       startMs: number,
       endMs: number,
       stepSeconds: number,
+      strict = false,
     ): Promise<VmSeriesResult[]> {
       if (!baseUrl) return [];
       const params = new URLSearchParams({
@@ -171,6 +174,7 @@ export function createVictoriaMetricsStore(options: {
       const res = await fetchImpl(`${baseUrl}/api/v1/query_range?${params.toString()}`, {
         signal: AbortSignal.timeout(6000),
       });
+      if (!res.ok && strict) throw new Error("Metrics query failed");
       if (!res.ok) return [];
       const payload = (await res.json().catch(() => null)) as {
         status?: string;

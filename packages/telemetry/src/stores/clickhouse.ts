@@ -1,4 +1,4 @@
-import type { ProviderId } from "@stepfield/contracts";
+import type { TraceSpan, ProviderId } from "@stepfield/contracts";
 import type { NormalizedLogEvent, NormalizedRouteEvent } from "../schema";
 
 export interface QueriedLogRow {
@@ -50,7 +50,26 @@ export interface ClickHouseStore {
   ensureSchema(): Promise<boolean>;
   insertLogs(rows: readonly NormalizedLogEvent[]): Promise<number>;
   insertRouteEvents(rows: readonly NormalizedRouteEvent[]): Promise<number>;
+  insertSpans(
+    scope: { orgId: string; projectId: string; retentionDays: number },
+    spans: TraceSpan[],
+  ): Promise<void>;
+  querySpans(input: {
+    orgId: string;
+    projectId: string;
+    serviceId: string;
+    traceId?: string;
+    since: Date;
+    route?: string;
+    minDuration?: number;
+  }): Promise<TraceSpan[]>;
   queryLogs(args: {
+    minStatus?: number;
+    minDuration?: number;
+    field?: string;
+    value?: string;
+    histogram?: Array<{ time: number; count: number }>;
+    bucketSeconds?: number;
     orgId: string;
     projectId?: string | null;
     serviceId?: string | null;
@@ -138,6 +157,7 @@ export function createClickHouseStore(options: {
   async function queryJson<T>(
     sql: string,
     params: Record<string, string>,
+    strict = false,
   ): Promise<T[]> {
     if (!baseUrl) return [];
     const res = await exec(`${sql} FORMAT JSONEachRow`, {
@@ -145,6 +165,7 @@ export function createClickHouseStore(options: {
       params,
       timeoutMs: 6000,
     });
+    if (!res.ok && strict) throw new Error("Telemetry query failed");
     if (!res.ok) return [];
     const text = (await res.text()).trim();
     if (!text) return [];
@@ -228,11 +249,21 @@ export function createClickHouseStore(options: {
         SETTINGS index_granularity = 8192
       `;
 
-      const [r1, r2] = await Promise.all([
+      const tracesSql = `CREATE TABLE IF NOT EXISTS ${db}.sf_traces (
+        org_id LowCardinality(String), project_id String, service_id String,
+        trace_id String, span_id String, parent_id String, name String, route String,
+        duration_ms Float64, error UInt8, commit_sha String,
+        ts DateTime64(3, 'UTC'), expires_at DateTime('UTC')
+      ) ENGINE = ReplacingMergeTree
+      PARTITION BY toYYYYMMDD(ts)
+      ORDER BY (org_id, project_id, trace_id, span_id)
+      TTL expires_at DELETE`;
+      const [r1, r2, r3] = await Promise.all([
+        exec(tracesSql, { database: db }),
         exec(createLogsSql, { database: db }),
         exec(createRoutesSql, { database: db }),
       ]);
-      return r1.ok && r2.ok;
+      return r1.ok && r2.ok && r3.ok;
     },
 
     async insertLogs(rows: readonly NormalizedLogEvent[]): Promise<number> {
@@ -302,6 +333,60 @@ export function createClickHouseStore(options: {
       return rows.length;
     },
 
+    async insertSpans(scope, spans) {
+      if (!spans.length) return;
+      const body = spans
+        .map((s) =>
+          JSON.stringify({
+            org_id: scope.orgId,
+            project_id: scope.projectId,
+            service_id: s.serviceId,
+            trace_id: s.traceId,
+            span_id: s.spanId,
+            parent_id: s.parentId,
+            name: s.name,
+            route: s.route,
+            duration_ms: s.durationMs,
+            error: s.error,
+            commit_sha: s.commit,
+            ts: toClickHouseDateTime64(new Date(s.startMs)),
+            expires_at: toClickHouseDateTime(new Date(s.startMs + scope.retentionDays * 86400000)),
+          }),
+        )
+        .join("\n");
+      const res = await exec(`INSERT INTO ${db}.sf_traces FORMAT JSONEachRow`, {
+        database: db,
+        body,
+      });
+      if (!res.ok) throw new Error("Trace insert failed");
+    },
+
+    async querySpans({ orgId, projectId, serviceId, traceId, since, route, minDuration }) {
+      // Selecting a trace expands it across services within the current project only.
+      const filter = traceId
+        ? "trace_id={traceId:String}"
+        : `service_id={serviceId:String} AND duration_ms >= {min:Float64} ${route ? "AND route={route:String}" : ""}`;
+      return queryJson<TraceSpan>(
+        `SELECT trace_id AS traceId, span_id AS spanId, parent_id AS parentId,
+          service_id AS serviceId, name, route, duration_ms AS durationMs, error, commit_sha AS commit,
+          toFloat64(toUnixTimestamp64Milli(ts)) AS startMs
+        FROM ${db}.sf_traces FINAL
+        WHERE org_id={orgId:String} AND project_id={projectId:String} AND expires_at>now()
+          AND ts>=parseDateTime64BestEffort({since:String},3,'UTC') AND ${filter}
+        ORDER BY ts ${traceId ? "ASC LIMIT 1000" : "DESC LIMIT 100"}`,
+        {
+          orgId,
+          projectId,
+          serviceId,
+          traceId: traceId ?? "",
+          since: since.toISOString(),
+          route: route ?? "",
+          min: String(minDuration ?? 0),
+        },
+        true,
+      );
+    },
+
     async queryLogs(args): Promise<QueriedLogRow[]> {
       if (!baseUrl) return [];
       const limit = Math.max(1, Math.min(500, args.limit ?? 150));
@@ -332,6 +417,21 @@ export function createClickHouseStore(options: {
         where.push("route_pattern = {routePattern:String}");
         params.routePattern = args.routePattern;
       }
+      if (args.field) {
+        where.push(
+          "JSONExtractRaw(message, {field:String}) != '' AND (JSONExtractString(message, {field:String}) = {fieldValue:String} OR JSONExtractRaw(message, {field:String}) = {fieldValue:String})",
+        );
+        params.field = args.field;
+        params.fieldValue = args.value ?? "";
+      }
+      if (args.minStatus !== undefined) {
+        where.push("status_code >= {minCode:UInt16}");
+        params.minCode = String(args.minStatus);
+      }
+      if (args.minDuration !== undefined) {
+        where.push("duration_ms >= {minMs:Float64}");
+        params.minMs = String(args.minDuration);
+      }
       if (args.search?.trim()) {
         where.push(
           "(positionCaseInsensitive(message, {search:String}) > 0 OR positionCaseInsensitive(service_name, {search:String}) > 0 OR positionCaseInsensitive(route_pattern, {search:String}) > 0)",
@@ -339,6 +439,17 @@ export function createClickHouseStore(options: {
         params.search = args.search.trim();
       }
 
+      if (args.histogram) {
+        const buckets = await queryJson<{ time: number; count: number }>(
+          `
+          SELECT toFloat64(intDiv(toUnixTimestamp(ts), {step:UInt32}) * {step:UInt32}) * 1000 AS time,
+            toFloat64(count()) AS count FROM ${db}.sf_logs FINAL
+          WHERE ${where.join(" AND ")} GROUP BY time ORDER BY time LIMIT 240`,
+          { ...params, step: String(args.bucketSeconds ?? 3600) },
+          true,
+        );
+        args.histogram.push(...buckets);
+      }
       const sql = `
         SELECT
           id,
@@ -372,7 +483,7 @@ export function createClickHouseStore(options: {
         status_code: number;
         duration_ms: number | null;
         message: string;
-      }>(sql, params);
+      }>(sql, params, Boolean(args.histogram));
 
       return rows.map((r) => ({
         id: r.id,
@@ -393,10 +504,7 @@ export function createClickHouseStore(options: {
     async queryRouteStats(args): Promise<QueriedRouteStat[]> {
       if (!baseUrl) return [];
       const limit = Math.max(1, Math.min(50, args.limit ?? 25));
-      const baseWhere = [
-        "org_id = {orgId:String}",
-        "expires_at > now()",
-      ];
+      const baseWhere = ["org_id = {orgId:String}", "expires_at > now()"];
       const params: Record<string, string> = {
         orgId: args.orgId,
         since: args.since.toISOString(),
@@ -491,8 +599,8 @@ export function createClickHouseStore(options: {
             : null;
         const isRegressed = Boolean(
           (p95 !== null && p95 >= 500 && deltaPct !== null && deltaPct >= 150) ||
-            (p95 !== null && p95 >= 1500) ||
-            (r.request_count >= 5 && r.count_5xx / r.request_count >= 0.05),
+          (p95 !== null && p95 >= 1500) ||
+          (r.request_count >= 5 && r.count_5xx / r.request_count >= 0.05),
         );
 
         return {

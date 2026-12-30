@@ -483,61 +483,186 @@ export function createVercelConnector(
       if (!deploymentId) return [];
 
       const out: ConnectorLogEntry[] = [];
+      const seenIds = new Set<string>();
 
-      // 1. Live runtime logs (contains requestPath, requestMethod, responseStatusCode, duration)
+      const pushVercelNdjsonLine = (line: string, idx: number, prefix: string) => {
+        try {
+          const row = JSON.parse(line) as {
+            id?: string;
+            rowId?: string;
+            timestampInMs?: number | string;
+            timestamp?: string | number;
+            level?: string;
+            message?: string;
+            requestMethod?: string;
+            requestPath?: string;
+            responseStatusCode?: number | string;
+            durationMs?: number;
+            proxy?: {
+              method?: string;
+              path?: string;
+              statusCode?: number | string;
+            };
+          };
+          const id = String(row.rowId ?? row.id ?? `${prefix}-${deploymentId}-${idx}`);
+          if (seenIds.has(id)) return;
+          seenIds.add(id);
+
+          const lvl = (row.level ?? "").toLowerCase();
+          const method = row.requestMethod ?? row.proxy?.method;
+          const path = row.requestPath ?? row.proxy?.path;
+          const statusRaw = Number(row.responseStatusCode ?? row.proxy?.statusCode ?? NaN);
+          const hasHttp =
+            Boolean(method && path) && Number.isInteger(statusRaw) && statusRaw >= 100 && statusRaw <= 599;
+
+          const msg = hasHttp
+            ? JSON.stringify({
+                method,
+                path,
+                status: statusRaw,
+                durationMs: row.durationMs ?? null,
+                message: row.message ?? "",
+              })
+            : (row.message ?? line);
+
+          const tsNum =
+            typeof row.timestampInMs === "number"
+              ? row.timestampInMs
+              : typeof row.timestampInMs === "string"
+                ? Number(row.timestampInMs)
+                : NaN;
+          const tsIso = Number.isFinite(tsNum) && tsNum > 0
+            ? new Date(tsNum).toISOString()
+            : typeof row.timestamp === "string" || typeof row.timestamp === "number"
+              ? new Date(row.timestamp).toISOString()
+              : new Date().toISOString();
+
+          out.push({
+            id,
+            timestamp: tsIso,
+            level:
+              lvl === "error" || lvl === "fatal"
+                ? "error"
+                : lvl === "warning" || lvl === "warn"
+                  ? "warn"
+                  : "info",
+            serviceName: projectId ?? "vercel",
+            deploymentId,
+            message: msg,
+          });
+        } catch {
+          // Skip malformed NDJSON chunk
+        }
+      };
+
+      // 1. Live streaming runtime logs (reads incrementally so partial chunks are kept on timeout)
       if (projectId) {
+        const ac = new AbortController();
+        const totalTimer = setTimeout(() => ac.abort(), 3_000);
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
         try {
           const rtRes = await fetchImpl(
             `${VERCEL_API}${appendTeamId(`/v1/projects/${encodeURIComponent(projectId)}/deployments/${encodeURIComponent(deploymentId)}/runtime-logs`, creds.teamId)}`,
-            { headers, signal: AbortSignal.timeout(4_500) },
+            { headers, signal: ac.signal },
           );
           if (rtRes.ok) {
-            const raw = await rtRes.text();
-            const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0).slice(-limit);
-            for (const [idx, line] of lines.entries()) {
+            const collected: string[] = [];
+            if (rtRes.body && typeof rtRes.body.getReader === "function") {
+              const reader = rtRes.body.getReader();
+              const decoder = new TextDecoder();
+              let buffer = "";
               try {
-                const row = JSON.parse(line) as {
-                  id?: string;
-                  timestampInMs?: number;
-                  level?: string;
-                  message?: string;
-                  requestMethod?: string;
-                  requestPath?: string;
-                  responseStatusCode?: number;
-                  durationMs?: number;
-                };
-                const lvl = (row.level ?? "").toLowerCase();
-                const msg =
-                  row.requestPath && row.requestMethod && row.responseStatusCode
-                    ? JSON.stringify({
-                        method: row.requestMethod,
-                        path: row.requestPath,
-                        status: row.responseStatusCode,
-                        durationMs: row.durationMs ?? null,
-                        message: row.message ?? "",
-                      })
-                    : (row.message ?? line);
-                out.push({
-                  id: row.id ?? `vercel-rt-${deploymentId}-${idx}`,
-                  timestamp: new Date(row.timestampInMs ?? Date.now()).toISOString(),
-                  level: lvl === "error" ? "error" : lvl === "warning" || lvl === "warn" ? "warn" : "info",
-                  serviceName: projectId,
-                  deploymentId,
-                  message: msg,
-                });
+                while (collected.length < limit) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  buffer += decoder.decode(value, { stream: true });
+                  const parts = buffer.split(/\r?\n/);
+                  buffer = parts.pop() ?? "";
+                  for (const part of parts) {
+                    const trimmed = part.trim();
+                    if (trimmed) collected.push(trimmed);
+                  }
+                  if (collected.length >= limit) break;
+                  if (idleTimer) clearTimeout(idleTimer);
+                  idleTimer = setTimeout(() => ac.abort(), 600);
+                }
               } catch {
-                // Skip malformed NDJSON chunk
+                // Abort/idle timeout expected for open-ended NDJSON streams — keep collected lines!
+              } finally {
+                buffer += decoder.decode();
+                if (buffer.trim().startsWith("{") && buffer.trim().endsWith("}")) {
+                  collected.push(buffer.trim());
+                }
+                await reader.cancel().catch(() => undefined);
+              }
+            } else {
+              const raw = await rtRes.text();
+              for (const line of raw.split(/\r?\n/)) {
+                const trimmed = line.trim();
+                if (trimmed) collected.push(trimmed);
+              }
+            }
+            for (const [idx, line] of collected.slice(-limit).entries()) {
+              pushVercelNdjsonLine(line, idx, "vercel-rt");
+            }
+          }
+        } catch {
+          // Runtime log stream may time out or require scoped access
+        } finally {
+          clearTimeout(totalTimer);
+          if (idleTimer) clearTimeout(idleTimer);
+        }
+      }
+
+      // 2. Bounded historical runtime logs via Observability Events API when available
+      if (projectId && (options?.since || out.length === 0)) {
+        try {
+          const histRes = await fetchImpl(
+            `${VERCEL_API}${appendTeamId("/v1/observability/events", creds.teamId)}`,
+            {
+              method: "POST",
+              headers: { ...headers, "Content-Type": "application/json" },
+              signal: AbortSignal.timeout(3_500),
+              body: JSON.stringify({
+                event: "vercel.log",
+                projectIds: [projectId],
+                since: (options?.since ?? new Date(Date.now() - 3_600_000)).toISOString(),
+                until: new Date().toISOString(),
+                limit,
+              }),
+            },
+          );
+          if (histRes.ok) {
+            const text = (await histRes.text()).trim();
+            if (text.startsWith("{") || text.startsWith("[")) {
+              try {
+                const json = JSON.parse(text) as {
+                  data?: Array<Record<string, unknown>>;
+                  events?: Array<Record<string, unknown>>;
+                };
+                const rows = Array.isArray(json)
+                  ? json
+                  : (json.data ?? json.events ?? []);
+                for (const [idx, row] of rows.slice(-limit).entries()) {
+                  pushVercelNdjsonLine(JSON.stringify(row), idx, "vercel-obs");
+                }
+              } catch {
+                // Might be NDJSON — parse line by line below
+                for (const [idx, line] of text.split(/\r?\n/).slice(-limit).entries()) {
+                  const trimmed = line.trim();
+                  if (trimmed) pushVercelNdjsonLine(trimmed, idx, "vercel-obs");
+                }
               }
             }
           }
         } catch {
-          // Runtime log stream may time out or require scoped access; fall back to build/deployment events.
+          // Gracefully skip on plans lacking Observability Plus historical events
         }
       }
 
-      if (out.length > 0) return out.slice(-limit);
+      if (out.length > 0 || options?.runtimeOnly) return out.slice(-limit);
 
-      // 2. Build & deployment events fallback
+      // 3. Build & deployment events fallback (skipped when runtimeOnly is true)
       const res = await fetchImpl(
         `${VERCEL_API}${appendTeamId(`/v3/deployments/${encodeURIComponent(deploymentId)}/events`, creds.teamId)}`,
         { headers },

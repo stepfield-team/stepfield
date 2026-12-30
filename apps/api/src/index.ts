@@ -16,6 +16,8 @@ import { createResendEmailSender } from "./email";
 import { loadEnv } from "./env";
 import { StepfieldEventBus } from "./events";
 import { createStepfieldInngest } from "./jobs/inngest";
+import { evaluateAlerts } from "./jobs/alerts";
+import { backfillProviderMetrics } from "./jobs/backfill";
 import { pollDueOrganizationsTelemetry } from "./jobs/analytics-sync";
 import { createDodoBillingService } from "./lib/dodo-payments";
 import { handleProtectedMcpRequest } from "./mcp/server";
@@ -50,7 +52,26 @@ const telemetry = createTelemetryEngine({
   clickhousePassword: env.CLICKHOUSE_PASSWORD,
   clickhouseDatabase: env.CLICKHOUSE_DATABASE,
 });
-const events = new StepfieldEventBus();
+const worker = env.STEPFIELD_PROCESS_ROLE === "worker";
+const channel = "stepfield:worker:events";
+const events = new StepfieldEventBus(
+  worker
+    ? (event) => {
+        void redis.publish(channel, JSON.stringify(event)).catch(() => undefined);
+      }
+    : undefined,
+);
+const subscriber = env.STEPFIELD_PROCESS_ROLE === "api" ? redis.duplicate() : null;
+if (subscriber) {
+  subscriber.on("message", (_, raw) => {
+    try {
+      events.publish(JSON.parse(raw));
+    } catch {
+      /* Ignore malformed bus traffic. */
+    }
+  });
+  await subscriber.subscribe(channel);
+}
 
 const kekRing = env.STEPFIELD_KEK_BASE64
   ? parseKekRing({
@@ -136,6 +157,12 @@ const dodoBilling = createDodoBillingService({
   teamAnnual: env.DODO_PRODUCT_TEAM_ANNUAL,
 });
 
+const inngestIsDev = env.INNGEST_DEV === "1";
+const inngestEnabled = Boolean(
+  (env.INNGEST_EVENT_KEY && env.INNGEST_SIGNING_KEY) ||
+    (!isProduction && inngestIsDev && env.INNGEST_BASE_URL),
+);
+
 const services: ApiServices = {
   db: dbBundle.db,
   redis,
@@ -151,7 +178,9 @@ const services: ApiServices = {
   authOrigin,
   apiOrigin,
   consoleOrigin,
-  inngestEnabled: Boolean(env.INNGEST_EVENT_KEY || env.INNGEST_SIGNING_KEY),
+  backgroundPollingExternal: env.STEPFIELD_PROCESS_ROLE === "api",
+  backfillDays: env.STEPFIELD_BACKFILL_DAYS ?? (worker || inngestEnabled ? 30 : 0),
+  inngestEnabled,
   oauthEnv: {
     githubAppId: env.GITHUB_APP_ID || undefined,
     githubAppSlug: env.GITHUB_APP_SLUG || undefined,
@@ -183,11 +212,13 @@ const services: ApiServices = {
   },
 };
 
-const inngestBundle = createStepfieldInngest(
-  services,
-  env.INNGEST_EVENT_KEY,
-  env.INNGEST_SIGNING_KEY,
-);
+const inngestBundle = createStepfieldInngest(services, {
+  eventKey: env.INNGEST_EVENT_KEY,
+  signingKey: env.INNGEST_SIGNING_KEY,
+  baseUrl: env.INNGEST_BASE_URL,
+  isDev: inngestIsDev ? true : env.INNGEST_DEV === "0" ? false : undefined,
+  serveOrigin: env.INNGEST_SERVE_ORIGIN,
+});
 
 const app = new Hono<{ Variables: ApiEnvVariables }>();
 
@@ -294,10 +325,24 @@ function isAuthFace(hostHeader: string | undefined): boolean {
   return getRequestHost(hostHeader) === authHost;
 }
 
+const inngestServeHost = env.INNGEST_SERVE_ORIGIN
+  ? new URL(env.INNGEST_SERVE_ORIGIN).hostname.toLowerCase()
+  : null;
+
 function isApiFace(hostHeader: string | undefined): boolean {
   if (!isProduction) return true;
   const host = getRequestHost(hostHeader);
   return host === apiHost || host === "localhost" || host === "127.0.0.1";
+}
+
+function isInngestFace(hostHeader: string | undefined): boolean {
+  if (isApiFace(hostHeader)) return true;
+  const host = getRequestHost(hostHeader);
+  return (
+    host === "stepfield-api" ||
+    host === "host.docker.internal" ||
+    (inngestServeHost !== null && host === inngestServeHost)
+  );
 }
 
 app.get("/health", async (c) => {
@@ -384,7 +429,7 @@ app.get("/.well-known/oauth-protected-resource/*", (c) => {
 
 // Inngest durable execution endpoint
 app.on(["GET", "POST", "PUT"], "/api/inngest", (c) => {
-  if (!isApiFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
+  if (!isInngestFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
   return inngestBundle.handler(c);
 });
 
@@ -470,40 +515,57 @@ if (telemetry.clickhouse.isConfigured()) {
 }
 
 // Self-hosted background polling loop when Inngest cron isn't configured (Redis-locked across replicas)
-let backgroundTelemetryTimer: ReturnType<typeof setInterval> | null = null;
-if (!services.inngestEnabled && (telemetry.vm.isConfigured() || telemetry.clickhouse.isConfigured())) {
-  backgroundTelemetryTimer = setInterval(() => {
-    void pollDueOrganizationsTelemetry(services).catch((err) => {
-      logJson("warn", {
-        msg: "background_telemetry_poll_error",
-        error: err instanceof Error ? err.message : String(err),
+const timers: NodeJS.Timeout[] = [];
+const inFlight = new Set<Promise<unknown>>();
+function periodic(name: string, ms: number, task: () => Promise<unknown>) {
+  let busy = false;
+  const run = () => {
+    if (busy) return;
+    busy = true;
+    const job = task()
+      .catch(() => logJson("warn", { msg: name + "_failed" }))
+      .finally(() => {
+        busy = false;
+        inFlight.delete(job);
       });
-    });
-  }, 120_000);
-  backgroundTelemetryTimer.unref();
+    inFlight.add(job);
+  };
+  timers.push(setInterval(run, ms));
+  if (worker) run();
 }
-
-const server = serve(
-  {
-    fetch: app.fetch,
-    hostname: env.HOST,
-    port: env.PORT,
-  },
-  (info) => {
-    logJson("info", {
-      msg: "listening",
-      url: `http://${info.address}:${info.port}`,
-      authHost,
-      apiHost,
-      mcpResource: env.STEPFIELD_MCP_RESOURCE,
-      emailConfigured: Boolean(emailSender),
-      vaultConfigured: Boolean(kekRing),
-      billingConfigured: dodoBilling.isConfigured(),
-      billingEnvironment: env.DODO_PAYMENTS_ENVIRONMENT,
-      inngestConfigured: services.inngestEnabled,
-    });
-  },
-);
+if (worker && services.inngestEnabled)
+  throw new Error("Choose either Inngest scheduling or a dedicated worker.");
+if (!services.inngestEnabled && !services.backgroundPollingExternal) {
+  periodic("alerts", 60000, () => evaluateAlerts(services));
+  if (telemetry.vm.isConfigured() || telemetry.clickhouse.isConfigured())
+    periodic("poll", 120000, () => pollDueOrganizationsTelemetry(services));
+  const days = services.backfillDays;
+  if (days) periodic("backfill", 600000, () => backfillProviderMetrics(services, days));
+}
+if (worker) logJson("info", { msg: "telemetry_worker_started" });
+const server = worker
+  ? null
+  : serve(
+      {
+        fetch: app.fetch,
+        hostname: env.HOST,
+        port: env.PORT,
+      },
+      (info) => {
+        logJson("info", {
+          msg: "listening",
+          url: `http://${info.address}:${info.port}`,
+          authHost,
+          apiHost,
+          mcpResource: env.STEPFIELD_MCP_RESOURCE,
+          emailConfigured: Boolean(emailSender),
+          vaultConfigured: Boolean(kekRing),
+          billingConfigured: dodoBilling.isConfigured(),
+          billingEnvironment: env.DODO_PAYMENTS_ENVIRONMENT,
+          inngestConfigured: services.inngestEnabled,
+        });
+      },
+    );
 
 let shuttingDown = false;
 async function shutdown(signal: string) {
@@ -517,12 +579,9 @@ async function shutdown(signal: string) {
   }, 10_000);
   forceExit.unref();
 
-  if (backgroundTelemetryTimer) {
-    clearInterval(backgroundTelemetryTimer);
-    backgroundTelemetryTimer = null;
-  }
-
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  timers.forEach((timer) => clearInterval(timer));
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  await Promise.allSettled([...inFlight, subscriber?.quit()]);
   await Promise.allSettled([dbBundle.close(), redis.quit()]);
   clearTimeout(forceExit);
   process.exit(0);
