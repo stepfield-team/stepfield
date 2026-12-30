@@ -17,6 +17,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Skeleton,
 } from "@stepfield/ui";
 import { Popover, PopoverAnchor, PopoverContent } from "@stepfield/ui/popover";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -603,9 +604,12 @@ export function CreateProjectDialog({
                   >
                     {reposQuery.isLoading ? (
                       <div className="space-y-1 px-1 py-1">
-                        <div className="h-8 animate-pulse rounded-lg bg-sf-chip" />
-                        <div className="h-8 animate-pulse rounded-lg bg-sf-chip/80" />
-                        <div className="h-8 animate-pulse rounded-lg bg-sf-chip/60" />
+                        {["w-44", "w-36", "w-48", "w-32"].map((w, i) => (
+                          <div key={w} className="flex h-8 items-center gap-2.5 px-2">
+                            <Skeleton className="size-4 shrink-0 rounded-full" delayMs={i * 65} />
+                            <Skeleton className={`h-3.5 rounded-full ${w}`} delayMs={i * 65 + 30} />
+                          </div>
+                        ))}
                       </div>
                     ) : (
                       <>

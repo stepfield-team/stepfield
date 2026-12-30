@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG } from "@stepfield/connectors/catalog";
 import type { BoardConnectedProvider, ProviderId, Service } from "@stepfield/contracts";
-import { Badge, Button } from "@stepfield/ui";
+import { Badge, Button, Skeleton } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -405,8 +405,17 @@ export function AddServiceDialog({
                     {Array.from({ length: 4 }).map((_, idx) => (
                       <div
                         key={idx}
-                        className="h-12 animate-pulse rounded-lg bg-sf-panel"
-                      />
+                        className="flex h-12 items-center justify-between gap-3 rounded-lg bg-sf-panel px-3"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <Skeleton className="size-7 shrink-0 rounded-lg" delayMs={idx * 65} />
+                          <div className="space-y-1.5">
+                            <Skeleton className="h-3.5 w-32 rounded-full" delayMs={idx * 65 + 25} />
+                            <Skeleton className="h-2.5 w-24 rounded-full" delayMs={idx * 65 + 50} />
+                          </div>
+                        </div>
+                        <Skeleton className="h-5 w-16 shrink-0 rounded-full" delayMs={idx * 65 + 75} />
+                      </div>
                     ))}
                   </div>
                 ) : filtered.length === 0 ? (

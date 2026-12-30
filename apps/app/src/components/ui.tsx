@@ -1,3 +1,4 @@
+import { Skeleton } from "@stepfield/ui";
 import type { ReactNode } from "react";
 
 export function PageHeader({
@@ -93,9 +94,9 @@ export function TableSkeleton({ rows = 5 }: { rows?: number }) {
           key={i}
           className="flex items-center gap-4 border-b border-sf-line px-4 py-3.5 last:border-b-0"
         >
-          <div className="h-3.5 w-32 animate-pulse rounded bg-sf-chip" />
-          <div className="h-3.5 w-48 animate-pulse rounded bg-sf-chip" />
-          <div className="ml-auto h-5 w-16 animate-pulse rounded-full bg-sf-chip" />
+          <Skeleton className="h-3.5 w-32 rounded-full" delayMs={i * 70} />
+          <Skeleton className="h-3.5 w-48 rounded-full" delayMs={i * 70 + 35} />
+          <Skeleton className="ml-auto h-5 w-16 rounded-full" delayMs={i * 70 + 65} />
         </div>
       ))}
     </div>

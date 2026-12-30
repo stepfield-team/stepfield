@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG } from "@stepfield/connectors/catalog";
 import { PROVIDER_IDS, type GitHubInstallOption, type ProviderId } from "@stepfield/contracts";
-import { Badge, Button } from "@stepfield/ui";
+import { Badge, Button, Skeleton } from "@stepfield/ui";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Add from "reicon-react/icons/Add";
@@ -212,8 +212,15 @@ function OAuthProviderCallbackPage() {
             <div className="mt-4 divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-inset">
               {selectOptions === null ? (
                 <div className="space-y-2 p-3">
-                  <div className="h-9 animate-pulse rounded-lg bg-sf-chip" />
-                  <div className="h-9 animate-pulse rounded-lg bg-sf-chip" />
+                  {[0, 1].map((i) => (
+                    <div key={i} className="flex h-9 items-center justify-between gap-3 px-1">
+                      <div className="flex items-center gap-2.5">
+                        <Skeleton className="size-6 shrink-0 rounded-full" delayMs={i * 70} />
+                        <Skeleton className="h-3.5 w-36 rounded-full" delayMs={i * 70 + 30} />
+                      </div>
+                      <Skeleton className="h-5 w-16 shrink-0 rounded-full" delayMs={i * 70 + 60} />
+                    </div>
+                  ))}
                 </div>
               ) : (
                 selectOptions.map((opt) => {

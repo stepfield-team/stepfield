@@ -14,6 +14,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Skeleton,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -436,8 +437,17 @@ export function ServiceInspectorDrawer({
           <div className="space-y-3.5">
             {serviceMetricsQuery.isLoading ? (
               <div className="space-y-2.5">
-                <div className="sf-skeleton-soft h-20 rounded-xl border border-sf-line bg-sf-inset/40" />
-                <div className="sf-skeleton-soft h-24 rounded-xl border border-sf-line bg-sf-inset/40" />
+                <div className="flex h-20 flex-col justify-between rounded-xl border border-sf-line bg-sf-inset/40 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <Skeleton className="h-3 w-24 rounded-full" />
+                    <Skeleton className="h-4 w-12 rounded-md" delayMs={40} />
+                  </div>
+                  <Skeleton className="h-5 w-20 rounded-md" delayMs={75} />
+                </div>
+                <div className="flex h-24 flex-col justify-between rounded-xl border border-sf-line bg-sf-inset/40 p-3.5">
+                  <Skeleton className="h-3 w-28 rounded-full" delayMs={90} />
+                  <Skeleton className="h-10 w-full rounded-lg" delayMs={135} />
+                </div>
               </div>
             ) : serviceMetricsQuery.data ? (
               (() => {

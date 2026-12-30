@@ -1,3 +1,4 @@
+import { Skeleton } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import Globe from "reicon-react/icons/Globe";
 
@@ -17,55 +18,61 @@ export function ConsoleBackdropSkeleton() {
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 flex overflow-hidden bg-background"
     >
-      {/* Skeleton sidebar matching AppShell navigation groups */}
+      {/* Skeleton sidebar matching AppShell navigation groups with CodeRabbit-style matrix shimmer */}
       <div className="hidden w-60 shrink-0 flex-col gap-3 p-3.5 lg:flex">
         {/* Workspace switcher */}
-        <div className="flex items-center justify-between rounded-lg border border-sf-line/70 bg-sf-panel/60 px-2.5 py-2">
+        <div className="flex items-center justify-between rounded-xl border border-sf-line/70 bg-sf-panel/60 px-2.5 py-2">
           <div className="flex items-center gap-2">
-            <div className="size-5 rounded-md bg-sf-chip" />
-            <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
+            <Skeleton className="size-5 rounded-full" />
+            <Skeleton className="h-3.5 w-24 rounded-full" delayMs={40} />
           </div>
-          <div className="size-3 rounded bg-sf-hover" />
+          <Skeleton className="size-3.5 rounded-sm" delayMs={80} />
         </div>
 
         {/* Search shortcut bar */}
-        <div className="h-7 w-full rounded-lg bg-sf-hover/70" />
+        <Skeleton className="h-8 w-full rounded-xl" delayMs={60} />
 
-        {/* Workspace group */}
-        <div className="mt-1 space-y-2">
-          <div className="h-2 w-14 rounded-full bg-sf-hover/60" />
-          <div className="h-7 w-full rounded-lg bg-sf-chip/80" />
-          <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
+        {/* Nav rows matching CodeRabbit's crisp icon dot + pill bar rhythm */}
+        <div className="mt-1 space-y-2.5">
+          <div className="space-y-2">
+            <Skeleton className="h-2.5 w-16 rounded-full" delayMs={80} />
+            {["w-32", "w-26"].map((w, i) => (
+              <div key={w} className="flex h-7 items-center gap-2.5 px-1">
+                <Skeleton className="size-4 shrink-0 rounded-full" delayMs={i * 65} />
+                <Skeleton className={`h-3.5 rounded-full ${w}`} delayMs={i * 65 + 30} />
+              </div>
+            ))}
+          </div>
+
+          <div className="pt-2 space-y-2">
+            <Skeleton className="h-2.5 w-18 rounded-full" delayMs={140} />
+            {["w-30", "w-24", "w-28"].map((w, i) => (
+              <div key={w} className="flex h-7 items-center gap-2.5 px-1">
+                <Skeleton className="size-4 shrink-0 rounded-full" delayMs={140 + i * 65} />
+                <Skeleton className={`h-3.5 rounded-full ${w}`} delayMs={170 + i * 65} />
+              </div>
+            ))}
+          </div>
+
+          <div className="pt-2 space-y-2">
+            <Skeleton className="h-2.5 w-14 rounded-full" delayMs={320} />
+            {["w-28", "w-26", "w-22"].map((w, i) => (
+              <div key={w} className="flex h-7 items-center gap-2.5 px-1">
+                <Skeleton className="size-4 shrink-0 rounded-full" delayMs={320 + i * 65} />
+                <Skeleton className={`h-3.5 rounded-full ${w}`} delayMs={350 + i * 65} />
+              </div>
+            ))}
+          </div>
         </div>
 
-        {/* Operations group */}
-        <div className="mt-3 space-y-2.5">
-          <div className="h-2 w-16 rounded-full bg-sf-hover/60" />
-          <div className="h-2.5 w-28 rounded-full bg-sf-hover" />
-          <div className="h-2.5 w-22 rounded-full bg-sf-hover" />
-          <div className="h-2.5 w-20 rounded-full bg-sf-hover" />
-        </div>
-
-        {/* Control group */}
-        <div className="mt-3 space-y-2.5">
-          <div className="h-2 w-14 rounded-full bg-sf-hover/60" />
-          <div className="h-2.5 w-26 rounded-full bg-sf-hover" />
-          <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
-        </div>
-
-        {/* Secondary links + user footer */}
-        <div className="mt-4 space-y-2.5 border-t border-sf-line/50 pt-3">
-          <div className="h-2.5 w-18 rounded-full bg-sf-hover" />
-          <div className="h-2.5 w-24 rounded-full bg-sf-hover" />
-        </div>
-
+        {/* User footer */}
         <div className="mt-auto space-y-2.5 border-t border-sf-line/50 pt-3">
-          <div className="h-7 w-full rounded-lg bg-sf-hover/60" />
-          <div className="flex items-center gap-2">
-            <div className="size-7 rounded-full bg-sf-chip" />
-            <div className="space-y-1">
-              <div className="h-2 w-22 rounded-full bg-sf-hover" />
-              <div className="h-1.5 w-16 rounded-full bg-sf-hover/60" />
+          <Skeleton className="h-7 w-full rounded-xl" delayMs={260} />
+          <div className="flex items-center gap-2.5">
+            <Skeleton className="size-7 rounded-full" delayMs={300} />
+            <div className="space-y-1.5">
+              <Skeleton className="h-2.5 w-22 rounded-full" delayMs={330} />
+              <Skeleton className="h-2 w-16 rounded-full" delayMs={360} />
             </div>
           </div>
         </div>
@@ -77,12 +84,12 @@ export function ConsoleBackdropSkeleton() {
           {/* Top console breadcrumb bar */}
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-sf-line/70 px-5">
             <div className="flex items-center gap-2.5">
-              <div className="h-8 w-36 rounded-xl border border-sf-line/70 bg-sf-control/80" />
-              <div className="h-3 w-20 rounded-full bg-sf-hover" />
+              <Skeleton className="h-8 w-36 rounded-xl" />
+              <Skeleton className="h-3 w-20 rounded-full" delayMs={50} />
             </div>
             <div className="flex items-center gap-2">
-              <div className="h-3 w-12 rounded-full bg-sf-hover/70" />
-              <div className="h-8 w-16 rounded-xl border border-sf-line/70 bg-sf-control/80" />
+              <Skeleton className="h-3 w-12 rounded-full" delayMs={90} />
+              <Skeleton className="h-8 w-16 rounded-xl" delayMs={130} />
             </div>
           </div>
 
@@ -90,13 +97,13 @@ export function ConsoleBackdropSkeleton() {
             {/* Compact header */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line/70 pb-3">
               <div className="space-y-1.5">
-                <div className="h-5 w-40 rounded-md bg-sf-chip" />
-                <div className="h-2.5 w-52 max-w-full rounded-full bg-sf-hover/80" />
+                <Skeleton className="h-5 w-40 rounded-lg" />
+                <Skeleton className="h-2.5 w-52 max-w-full rounded-full" delayMs={50} />
               </div>
               <div className="flex items-center gap-2">
-                <div className="h-8 w-32 rounded-xl bg-sf-hover" />
-                <div className="size-8 rounded-xl bg-sf-hover" />
-                <div className="h-8 w-26 rounded-xl bg-sf-chip" />
+                <Skeleton className="h-8 w-32 rounded-xl" delayMs={60} />
+                <Skeleton className="size-8 rounded-xl" delayMs={100} />
+                <Skeleton className="h-8 w-26 rounded-xl" delayMs={140} />
               </div>
             </div>
 
@@ -107,16 +114,16 @@ export function ConsoleBackdropSkeleton() {
                   key={i}
                   className={`rounded-xl border p-3.5 ${
                     i === 0
-                      ? "border-accent/25 bg-accent/15"
+                      ? "border-accent/25 bg-accent/10"
                       : "border-sf-line/80 bg-sf-panel/70"
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <div className="h-2.5 w-18 rounded-full bg-sf-hover" />
-                    <div className="h-3.5 w-10 rounded-md bg-sf-hover/80" />
+                    <Skeleton className="h-2.5 w-18 rounded-full" delayMs={i * 65} />
+                    <Skeleton className="h-3.5 w-10 rounded-md" delayMs={i * 65 + 30} />
                   </div>
-                  <div className="mt-3 h-6 w-16 rounded-md bg-sf-chip" />
-                  <div className="mt-2 h-2 w-24 rounded-full bg-sf-hover/70" />
+                  <Skeleton className="mt-3 h-6 w-16 rounded-md" delayMs={i * 65 + 55} />
+                  <Skeleton className="mt-2 h-2 w-24 rounded-full" delayMs={i * 65 + 85} />
                 </div>
               ))}
             </div>
@@ -125,13 +132,17 @@ export function ConsoleBackdropSkeleton() {
             <div className="grid gap-3 lg:grid-cols-12">
               <div className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4 lg:col-span-8">
                 <div className="flex items-center justify-between">
-                  <div className="h-3.5 w-36 rounded-md bg-sf-chip" />
-                  <div className="h-6 w-36 rounded-lg bg-sf-hover" />
+                  <Skeleton className="h-3.5 w-36 rounded-full" />
+                  <Skeleton className="h-6 w-36 rounded-lg" delayMs={70} />
                 </div>
                 <div className="mt-4 flex h-40 items-end gap-3 border-b border-sf-line/60 px-2 pb-2">
                   {["h-14", "h-24", "h-18", "h-32", "h-22", "h-28", "h-16", "h-24"].map(
                     (h, idx) => (
-                      <div key={idx} className={`${h} flex-1 rounded-t-md bg-sf-hover/80`} />
+                      <Skeleton
+                        key={idx}
+                        className={`${h} flex-1 rounded-t-md`}
+                        delayMs={idx * 50}
+                      />
                     ),
                   )}
                 </div>
@@ -139,16 +150,16 @@ export function ConsoleBackdropSkeleton() {
 
               <div className="flex flex-col gap-3 lg:col-span-4">
                 <div className="flex-1 rounded-xl border border-sf-line-strong/80 bg-sf-elevated/80 p-4">
-                  <div className="h-3.5 w-24 rounded-md bg-sf-chip" />
+                  <Skeleton className="h-3.5 w-24 rounded-full" />
                   <div className="mt-3 space-y-2.5">
-                    <div className="h-3 w-full rounded-full bg-sf-hover" />
-                    <div className="h-3 w-5/6 rounded-full bg-sf-hover" />
-                    <div className="h-3 w-3/4 rounded-full bg-sf-hover" />
+                    <Skeleton className="h-3 w-full rounded-full" delayMs={60} />
+                    <Skeleton className="h-3 w-5/6 rounded-full" delayMs={120} />
+                    <Skeleton className="h-3 w-3/4 rounded-full" delayMs={180} />
                   </div>
                 </div>
                 <div className="h-24 rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4">
-                  <div className="h-3 w-28 rounded-md bg-sf-chip" />
-                  <div className="mt-3 h-7 w-full rounded-xl bg-sf-inset/60" />
+                  <Skeleton className="h-3 w-28 rounded-full" delayMs={80} />
+                  <Skeleton className="mt-3 h-7 w-full rounded-xl" delayMs={135} />
                 </div>
               </div>
             </div>
@@ -160,11 +171,11 @@ export function ConsoleBackdropSkeleton() {
                   key={idx}
                   className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4"
                 >
-                  <div className="h-3.5 w-28 rounded-md bg-sf-chip" />
+                  <Skeleton className="h-3.5 w-28 rounded-full" delayMs={idx * 70} />
                   <div className="mt-3 space-y-2.5">
-                    <div className="h-3 w-full rounded-full bg-sf-hover" />
-                    <div className="h-3 w-4/5 rounded-full bg-sf-hover/80" />
-                    <div className="h-3 w-3/5 rounded-full bg-sf-hover/60" />
+                    <Skeleton className="h-3 w-full rounded-full" delayMs={idx * 70 + 40} />
+                    <Skeleton className="h-3 w-4/5 rounded-full" delayMs={idx * 70 + 80} />
+                    <Skeleton className="h-3 w-3/5 rounded-full" delayMs={idx * 70 + 120} />
                   </div>
                 </div>
               ))}

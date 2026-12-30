@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
   SegmentedTabs,
+  Skeleton,
   toast,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -362,7 +363,7 @@ export function ConnectionDetailPage({
               </Button>
             </>
           ) : connectionsQuery.isLoading || billingQuery.isLoading ? (
-            <div className="h-8 w-32 animate-pulse rounded-lg bg-sf-chip" aria-hidden="true" />
+            <Skeleton className="h-8 w-32 rounded-xl" />
           ) : atLimit ? (
             <Button asChild variant="secondary" size="sm">
               <WorkspaceLink href={buildWorkspacePath(orgSlug, "billing")}>

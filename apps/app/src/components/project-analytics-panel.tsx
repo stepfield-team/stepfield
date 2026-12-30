@@ -8,6 +8,7 @@ import type {
 import {
   Button,
   SegmentedTabs,
+  Skeleton,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -1210,11 +1211,11 @@ export function ProjectAnalyticsPanel({
                 className="flex h-28 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4"
               >
                 <div className="flex items-center justify-between">
-                  <div className="sf-skeleton-soft h-3.5 w-24 rounded-md" />
-                  <div className="sf-skeleton-soft h-4 w-12 rounded-md" />
+                  <Skeleton className="h-3.5 w-24 rounded-full" delayMs={i * 65} />
+                  <Skeleton className="h-4 w-12 rounded-md" delayMs={i * 65 + 30} />
                 </div>
-                <div className="sf-skeleton-soft h-6 w-20 rounded-md" />
-                <div className="sf-skeleton-soft h-3 w-28 rounded-md" />
+                <Skeleton className="h-6 w-20 rounded-md" delayMs={i * 65 + 55} />
+                <Skeleton className="h-3 w-28 rounded-full" delayMs={i * 65 + 85} />
               </div>
             ))}
           </div>
@@ -1222,24 +1223,66 @@ export function ProjectAnalyticsPanel({
             <div className="flex h-80 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 @3xl:col-span-8">
               <div className="flex items-start justify-between gap-2">
                 <div className="space-y-1.5">
-                  <div className="sf-skeleton-soft h-4 w-36 rounded-md" />
-                  <div className="sf-skeleton-soft h-3 w-52 rounded-md" />
+                  <Skeleton className="h-4 w-36 rounded-full" />
+                  <Skeleton className="h-3 w-52 max-w-full rounded-full" delayMs={50} />
                 </div>
-                <div className="sf-skeleton-soft h-7 w-40 rounded-lg" />
+                <Skeleton className="h-7 w-40 rounded-lg" delayMs={90} />
               </div>
-              <div className="sf-skeleton-soft mt-4 flex-1 rounded-lg" />
+              <div className="mt-4 flex flex-1 items-end gap-2.5 border-b border-sf-line px-2 pb-2">
+                {["h-14", "h-24", "h-18", "h-32", "h-26", "h-36", "h-22", "h-28"].map(
+                  (h, idx) => (
+                    <Skeleton
+                      key={idx}
+                      className={`${h} flex-1 rounded-t-md`}
+                      delayMs={idx * 50}
+                    />
+                  ),
+                )}
+              </div>
             </div>
             <div className="flex flex-col gap-3 @3xl:col-span-4">
-              <div className="sf-skeleton-soft h-44 rounded-xl border border-sf-line bg-sf-panel" />
-              <div className="sf-skeleton-soft h-33 rounded-xl border border-sf-line bg-sf-panel" />
+              <div className="flex h-44 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4">
+                <div className="flex items-center justify-between">
+                  <Skeleton className="h-4 w-24 rounded-full" />
+                  <Skeleton className="h-3 w-12 rounded-full" delayMs={45} />
+                </div>
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Skeleton className="h-3 w-32 rounded-full" delayMs={65} />
+                    <Skeleton className="h-3 w-10 rounded-full" delayMs={95} />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <Skeleton className="h-3 w-28 rounded-full" delayMs={120} />
+                    <Skeleton className="h-3 w-12 rounded-full" delayMs={150} />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <Skeleton className="h-3 w-24 rounded-full" delayMs={175} />
+                    <Skeleton className="h-3 w-14 rounded-full" delayMs={205} />
+                  </div>
+                </div>
+                <Skeleton className="h-2.5 w-full rounded-full" delayMs={220} />
+              </div>
+              <div className="flex h-33 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4">
+                <div className="space-y-1.5">
+                  <Skeleton className="h-3.5 w-28 rounded-full" delayMs={80} />
+                  <Skeleton className="h-3 w-44 max-w-full rounded-full" delayMs={125} />
+                </div>
+                <Skeleton className="h-8 w-full rounded-xl" delayMs={170} />
+              </div>
             </div>
           </div>
           <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-2 @4xl:grid-cols-3">
             {Array.from({ length: 3 }).map((_, i) => (
               <div
                 key={i}
-                className="sf-skeleton-soft h-56 rounded-xl border border-sf-line bg-sf-panel"
-              />
+                className="flex h-56 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4"
+              >
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-28 rounded-full" delayMs={i * 70} />
+                  <Skeleton className="h-3 w-40 rounded-full" delayMs={i * 70 + 35} />
+                </div>
+                <Skeleton className="mt-4 h-30 w-full rounded-lg" delayMs={i * 70 + 70} />
+              </div>
             ))}
           </div>
         </div>

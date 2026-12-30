@@ -13,6 +13,7 @@
     "./label": "./src/label.tsx",
     "./select": "./src/select.tsx",
     "./segmented-tabs": "./src/segmented-tabs.tsx",
+    "./skeleton": "./src/skeleton.tsx",
     "./badge": "./src/badge.tsx",
     "./card": "./src/card.tsx",
     "./dialog": "./src/dialog.tsx",

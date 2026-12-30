@@ -14,6 +14,7 @@ export {
   type SegmentedTabItem,
   type SegmentedTabsProps,
 } from "./segmented-tabs";
+export { Skeleton, type SkeletonProps } from "./skeleton";
 export {
   Card,
   CardContent,

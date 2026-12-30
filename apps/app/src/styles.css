@@ -90,6 +90,12 @@ html[data-theme="light"] {
   --sf-hover: rgba(20, 20, 19, 0.045);
   --sf-chip: rgba(20, 20, 19, 0.06);
 
+  /* Precision micro tech-box shimmer skeleton (light) */
+  --sf-skeleton-base: rgba(20, 20, 19, 0.055);
+  --sf-skeleton-cell-idle: rgba(20, 20, 19, 0.025);
+  --sf-skeleton-cell-mid: rgba(20, 20, 19, 0.09);
+  --sf-skeleton-cell-peak: rgba(20, 20, 19, 0.175);
+
   /* Sleek restrained service-kind badge tints (light) */
   --sf-kind-fullstack: #b84210;
   --sf-kind-frontend: #1c5fa3;
@@ -220,20 +226,6 @@ html[data-reduce-motion="true"] *::after {
 
 .react-flow__node:hover {
   z-index: 12 !important;
-}
-
-@keyframes sf-skeleton-breathe {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 0.78;
-  }
-}
-
-.sf-skeleton-soft {
-  animation: sf-skeleton-breathe 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

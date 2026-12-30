@@ -9,6 +9,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Skeleton,
 } from "@stepfield/ui";
 import {
   Activity,
@@ -380,10 +381,10 @@ export function RepoTreePanel({
                       key={i}
                       className="flex h-12 items-center gap-2.5 rounded-lg bg-sf-inset/60 px-2.5"
                     >
-                      <div className="sf-skeleton-soft size-7 rounded-lg bg-sf-hover" />
+                      <Skeleton className="size-7 shrink-0 rounded-lg" delayMs={i * 70} />
                       <div className="flex-1 space-y-1.5">
-                        <div className="sf-skeleton-soft h-3 w-24 rounded bg-sf-hover" />
-                        <div className="sf-skeleton-soft h-2.5 w-32 rounded bg-sf-hover" />
+                        <Skeleton className="h-3 w-24 rounded-full" delayMs={i * 70 + 30} />
+                        <Skeleton className="h-2.5 w-32 rounded-full" delayMs={i * 70 + 55} />
                       </div>
                     </div>
                   ))}

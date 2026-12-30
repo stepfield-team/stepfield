@@ -1,5 +1,6 @@
 import { GitBranch } from "@stepfield/icons/GitBranch";
 import { McpAgent } from "@stepfield/icons/McpAgent";
+import { Skeleton } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import {
   Popover,
@@ -1360,7 +1361,22 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </div>
 
                   {projectsExpanded ? (
-                    projectList.length === 0 ? (
+                    projectsQuery.isLoading && projectList.length === 0 ? (
+                      <ul role="status" aria-label="Loading projects" className="space-y-0.5 py-0.5">
+                        {["w-28", "w-22", "w-26", "w-20", "w-24"].map((widthClass, i) => (
+                          <li key={widthClass} className="flex h-7.5 items-center gap-2.5 px-2.5">
+                            <Skeleton
+                              className="size-4 shrink-0 rounded-full"
+                              delayMs={i * 70}
+                            />
+                            <Skeleton
+                              className={`h-3.5 rounded-full ${widthClass}`}
+                              delayMs={i * 70 + 30}
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    ) : projectList.length === 0 ? (
                       <button
                         type="button"
                         onClick={() => {

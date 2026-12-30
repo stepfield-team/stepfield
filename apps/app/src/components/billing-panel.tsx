@@ -20,6 +20,7 @@ import {
   DialogTitle,
   Input,
   SegmentedTabs,
+  Skeleton,
   toast,
 } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
@@ -1453,9 +1454,18 @@ export function BillingPanel({
                   <div className="my-1 divide-y divide-sf-line rounded-xl border border-sf-line bg-sf-inset/50 text-xs">
                     {planPreviewQuery.isLoading ? (
                       <div className="space-y-2.5 p-3.5">
-                        <div className="h-3.5 w-3/4 animate-pulse rounded bg-sf-chip" />
-                        <div className="h-3.5 w-1/2 animate-pulse rounded bg-sf-chip" />
-                        <div className="h-4 w-2/3 animate-pulse rounded bg-sf-chip" />
+                        <div className="flex items-center justify-between gap-4">
+                          <Skeleton className="h-3.5 w-24 rounded-full" />
+                          <Skeleton className="h-3.5 w-28 rounded-full" delayMs={40} />
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <Skeleton className="h-3.5 w-28 rounded-full" delayMs={70} />
+                          <Skeleton className="h-3.5 w-16 rounded-full" delayMs={105} />
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <Skeleton className="h-4 w-24 rounded-full" delayMs={140} />
+                          <Skeleton className="h-4 w-20 rounded-full" delayMs={175} />
+                        </div>
                       </div>
                     ) : preview ? (
                       <>
