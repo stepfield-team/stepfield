@@ -1,34 +1,18 @@
-import type { ProjectRepository } from "@stepfield/contracts";
 import {
   Badge,
   Button,
-  Card,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Input,
-  Label,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
   toast,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import {
-  AlertTriangle,
-  ExternalLink,
-  GitBranch,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { ExternalLink, Plus } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -41,6 +25,7 @@ import {
 import { InfraCanvas } from "~/components/infra-board/infra-canvas";
 import { notifyBoardAction } from "~/components/infra-board/notify";
 import { ProjectAnalyticsPanel } from "~/components/project-analytics-panel";
+import { ProjectSettingsPanel } from "~/components/project-settings-panel";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import {
   CardListSkeleton,
@@ -126,6 +111,11 @@ export function ProjectDetailPage({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [addServiceOpen, setAddServiceOpen] = useState(false);
 
+  useEffect(() => {
+    setDeleteOpen(false);
+    setAddServiceOpen(false);
+  }, [projectSlug]);
+
   const openBoardTab = (openAdd = false) => {
     void navigate({ href: buildWorkspacePath(orgSlug, `projects/${projectSlug}`) });
     if (openAdd) setAddServiceOpen(true);
@@ -175,61 +165,6 @@ export function ProjectDetailPage({
     queryKey: ["spend", orgId, resolvedProjectId],
     queryFn: () => api.listSpend(orgId, resolvedProjectId!),
     enabled: Boolean(orgId && resolvedProjectId && tab === "spend"),
-  });
-
-  // Editable settings form synced to loaded project
-  const [editName, setEditName] = useState("");
-  const [editEnv, setEditEnv] = useState("production");
-  const [editRepos, setEditRepos] = useState<ProjectRepository[]>([]);
-  const [newRepoName, setNewRepoName] = useState("");
-  const [newRepoBranch, setNewRepoBranch] = useState("main");
-  const [editDesc, setEditDesc] = useState("");
-
-  useEffect(() => {
-    if (!project) return;
-    setEditName(project.name);
-    setEditEnv(project.environment);
-    const list =
-      project.repositories && project.repositories.length > 0
-        ? project.repositories
-        : project.repoFullName
-          ? [
-              {
-                repoFullName: project.repoFullName,
-                defaultBranch: project.defaultBranch ?? "main",
-              },
-            ]
-          : [];
-    setEditRepos(list);
-    setEditDesc(project.description ?? "");
-  }, [project]);
-
-  const updateProject = useMutation({
-    mutationFn: () =>
-      api.updateProject(
-        project!.id,
-        {
-          name: editName.trim(),
-          environment: editEnv as "production" | "staging" | "preview" | "development",
-          repositories: editRepos,
-          repoFullName: editRepos[0]?.repoFullName ?? null,
-          defaultBranch: editRepos[0]?.defaultBranch ?? null,
-          description: editDesc.trim() || null,
-        },
-        orgId,
-      ),
-    onSuccess: () => {
-      toast.success("Project settings saved");
-      void queryClient.invalidateQueries({ queryKey: ["project", orgId, projectSlug] });
-      void queryClient.invalidateQueries({ queryKey: ["projects", orgId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-detected-apps", orgId] });
-    },
-    onError: (err) => {
-      toast.error("Could not update project", {
-        description: err instanceof Error ? err.message : "Please try again.",
-      });
-    },
   });
 
   const deleteProject = useMutation({
@@ -324,6 +259,7 @@ export function ProjectDetailPage({
     const projectDeps = deploymentsQuery.data?.items ?? [];
     return (
       <InfraCanvas
+        key={`${orgId}:${boardQuery.data.projectId}`}
         fullBleed
         orgId={orgId}
         orgSlug={orgSlug}
@@ -385,16 +321,12 @@ export function ProjectDetailPage({
   const projectIncs = incidentsQuery.data?.items ?? [];
   const projectLogs = logsQuery.data?.items ?? [];
 
-  function onSaveSettings(e: FormEvent) {
-    e.preventDefault();
-    updateProject.mutate();
-  }
-
   return (
     <div className="space-y-5">
       {/* Project Overview & Inline Detected-Stack Tabs */}
       {isAnalyticsView(tab) && orgId ? (
         <ProjectAnalyticsPanel
+          key={project.id}
           view={tab}
           onChangeView={(nextView) => {
             const base = buildWorkspacePath(orgSlug, `projects/${projectSlug}`);
@@ -407,6 +339,7 @@ export function ProjectDetailPage({
           projectName={project.name}
           services={projectSvcs}
           deployments={projectDeps}
+          pollIntervalSeconds={project.settings?.pollIntervalSeconds ?? 30}
           onOpenAddService={() => openBoardTab(true)}
         />
       ) : null}
@@ -626,189 +559,16 @@ export function ProjectDetailPage({
       ) : null}
 
       {/* Tab 5: Project Settings */}
-      {tab === "settings" ? (
-        <div className="space-y-5">
-          <div className="border-b border-sf-line pb-4">
-            <h1 className="text-xl font-medium tracking-[-0.02em] text-foreground">
-              Project Settings
-            </h1>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Repository tracking, environment, and danger zone for {project.name}
-            </p>
-          </div>
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-          <Card padding="default" className="border-sf-line bg-sf-panel">
-            <form onSubmit={onSaveSettings} className="space-y-3.5">
-              <h2 className="text-sm font-medium text-foreground">Project details</h2>
-              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-                <div>
-                  <Label htmlFor="edit-proj-name" className="mb-1.5">
-                    Name
-                  </Label>
-                  <Input
-                    id="edit-proj-name"
-                    required
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="edit-proj-env" className="mb-1.5">
-                    Environment
-                  </Label>
-                  <Select value={editEnv} onValueChange={setEditEnv}>
-                    <SelectTrigger id="edit-proj-env" size="md">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="production">Production</SelectItem>
-                      <SelectItem value="staging">Staging</SelectItem>
-                      <SelectItem value="preview">Preview</SelectItem>
-                      <SelectItem value="development">Development</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="edit-add-repo" className="mb-1">
-                  Tracked GitHub repositories
-                </Label>
-                {editRepos.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {editRepos.map((repo, idx) => (
-                      <div
-                        key={repo.repoFullName}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-sf-line bg-sf-inset px-3 py-2 text-xs"
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <GitBranch
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden
-                          />
-                          <span className="truncate font-mono text-foreground">
-                            {repo.repoFullName}
-                          </span>
-                          <span className="shrink-0 font-mono text-muted-foreground">
-                            · {repo.defaultBranch}
-                          </span>
-                          {idx === 0 && editRepos.length > 1 ? (
-                            <Badge variant="neutral" size="sm">
-                              Primary
-                            </Badge>
-                          ) : null}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditRepos((prev) =>
-                              prev.filter((r) => r.repoFullName !== repo.repoFullName),
-                            )
-                          }
-                          aria-label={`Remove ${repo.repoFullName}`}
-                          className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                        >
-                          <X className="size-3.5" aria-hidden />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    No repositories attached yet. Add one below.
-                  </p>
-                )}
-
-                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_6.5rem_auto]">
-                  <Input
-                    id="edit-add-repo"
-                    value={newRepoName}
-                    onChange={(e) => setNewRepoName(e.target.value)}
-                    placeholder="owner/repo"
-                    className="font-mono text-xs"
-                  />
-                  <Input
-                    aria-label="Branch"
-                    value={newRepoBranch}
-                    onChange={(e) => setNewRepoBranch(e.target.value)}
-                    placeholder="main"
-                    className="font-mono text-xs"
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="md"
-                    onClick={() => {
-                      const clean = newRepoName.trim();
-                      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean)) {
-                        toast.error("Use owner/repo format");
-                        return;
-                      }
-                      if (
-                        editRepos.some(
-                          (r) => r.repoFullName.toLowerCase() === clean.toLowerCase(),
-                        )
-                      ) {
-                        setNewRepoName("");
-                        return;
-                      }
-                      setEditRepos((prev) => [
-                        ...prev,
-                        {
-                          repoFullName: clean,
-                          defaultBranch: newRepoBranch.trim() || "main",
-                        },
-                      ]);
-                      setNewRepoName("");
-                      setNewRepoBranch("main");
-                    }}
-                  >
-                    <Plus className="size-3.5" aria-hidden />
-                    Add repo
-                  </Button>
-                </div>
-              </div>
-
-              <div>
-                <Label htmlFor="edit-proj-desc" className="mb-1.5">
-                  Description
-                </Label>
-                <Input
-                  id="edit-proj-desc"
-                  value={editDesc}
-                  onChange={(e) => setEditDesc(e.target.value)}
-                />
-              </div>
-
-              <div className="pt-1">
-                <Button type="submit" size="md" disabled={updateProject.isPending}>
-                  {updateProject.isPending ? "Saving…" : "Save changes"}
-                </Button>
-              </div>
-            </form>
-          </Card>
-
-          <Card padding="default" className="h-fit border-status-alert/25 bg-sf-panel">
-            <div className="flex items-center gap-2 text-accent-ink">
-              <AlertTriangle className="size-4" aria-hidden />
-              <h2 className="text-sm font-medium">Delete project</h2>
-            </div>
-            <p className="mt-2 text-xs/relaxed text-muted-foreground">
-              Deleting this project removes the board and frees a plan slot. Everything
-              running in your own cloud accounts stays online untouched.
-            </p>
-            <Button
-              variant="danger"
-              size="sm"
-              className="mt-4"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2 className="size-3.5" aria-hidden />
-              Delete project
-            </Button>
-          </Card>
-          </div>
-        </div>
+      {tab === "settings" && orgId ? (
+        <ProjectSettingsPanel
+          key={project.id}
+          orgId={orgId}
+          project={project}
+          projectSlug={projectSlug}
+          services={projectSvcs}
+          onOpenBoardAdd={() => openBoardTab(true)}
+          onRequestDelete={() => setDeleteOpen(true)}
+        />
       ) : null}
 
       {/* Project-Scoped Spend */}

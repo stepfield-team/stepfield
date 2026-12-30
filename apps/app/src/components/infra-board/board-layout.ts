@@ -3,13 +3,34 @@ import type { BoardEdge, BoardNode } from "@stepfield/contracts";
 export const CARD_WIDTH = 256;
 export const CARD_HEIGHT = 116;
 export const COLUMN_STRIDE = 420;
-export const ROW_STRIDE = 164;
+export const ROW_STRIDE = 200;
+export const VERTICAL_GAP = 56;
 export const ORIGIN_X = 120;
 export const ORIGIN_Y = 100;
 const GRID_SIZE = 20;
 
 export function snapToGrid20(value: number): number {
   return Math.round(value / GRID_SIZE) * GRID_SIZE;
+}
+
+/**
+ * Estimates real rendered card height based on optional repo badge and status alert rows
+ * so auto-layout and overlap repair always leave breathable routing channels between rows.
+ */
+export function estimateCardHeight(node: BoardNode): number {
+  let height = 112;
+  const isCompute =
+    node.kind === "frontend" ||
+    node.kind === "fullstack" ||
+    node.kind === "api" ||
+    node.kind === "worker";
+  if (isCompute && node.repoFullName) {
+    height += 36;
+  }
+  if (node.statusReason && (node.status === "down" || node.status === "degraded")) {
+    height += 32;
+  }
+  return height;
 }
 
 /**
@@ -73,18 +94,27 @@ export interface NodePositionItem {
   y: number;
 }
 
+export interface NodeSize {
+  width: number;
+  height: number;
+}
+
 /**
  * Smart ideal architecture auto-layout:
- * - Groups services into clean Frontend -> Backend -> Data/Cache tiers
- * - Compacts empty tiers so there are zero giant empty columns
- * - Orders rows inside each tier by connected neighbor barycenter to minimize crossings
+ * - Groups services into clean Entry -> Frontend -> Backend/Workers -> Data/Cache -> Telemetry tiers
+ * - Uses realistic/measured card heights + generous 56px vertical gutters so wires never get pinched
+ * - Runs 2-pass barycenter ordering (left->right then right->left) to minimize edge crossings
  * - Vertically centers every column symmetrically around the shared center axis
  */
 export function computeSmartAutoLayout(
   nodes: readonly BoardNode[],
   edges: readonly BoardEdge[],
+  measuredHeights?: ReadonlyMap<string, number>,
 ): NodePositionItem[] {
   if (nodes.length === 0) return [];
+
+  const heightOf = (node: BoardNode): number =>
+    measuredHeights?.get(node.id) ?? estimateCardHeight(node);
 
   const buckets = new Map<number, BoardNode[]>();
   for (const node of nodes) {
@@ -96,7 +126,7 @@ export function computeSmartAutoLayout(
 
   const activeTiers = Array.from(buckets.keys()).sort((a, b) => a - b);
 
-  // Build undirected neighbor lookup for barycenter ordering across adjacent columns
+  // Build undirected neighbor lookup for 2-pass barycenter crossing minimization
   const neighbors = new Map<string, Set<string>>();
   for (const n of nodes) neighbors.set(n.id, new Set());
   for (const e of edges) {
@@ -105,70 +135,129 @@ export function computeSmartAutoLayout(
     neighbors.get(e.target)?.add(e.source);
   }
 
-  const maxRows = Math.max(...activeTiers.map((t) => buckets.get(t)!.length), 1);
-  const totalHeight = (maxRows - 1) * ROW_STRIDE;
-  const centerY = ORIGIN_Y + totalHeight / 2;
+  // Initial deterministic sort per column
+  const columns: BoardNode[][] = activeTiers.map((tier) =>
+    [...buckets.get(tier)!].sort(
+      (a, b) =>
+        subOrderForKind(a.kind) - subOrderForKind(b.kind) ||
+        a.label.localeCompare(b.label),
+    ),
+  );
 
-  const placedY = new Map<string, number>();
-  const result: NodePositionItem[] = [];
+  // Compute reference center Y from tallest column
+  const columnSpan = (items: readonly BoardNode[]): number => {
+    if (items.length === 0) return 0;
+    let sum = 0;
+    for (let i = 0; i < items.length; i++) {
+      sum += heightOf(items[i]!);
+      if (i > 0) sum += VERTICAL_GAP;
+    }
+    return sum;
+  };
 
-  for (let colIdx = 0; colIdx < activeTiers.length; colIdx++) {
-    const tier = activeTiers[colIdx]!;
-    const items = [...buckets.get(tier)!];
+  const maxColHeight = Math.max(...columns.map(columnSpan), CARD_HEIGHT);
+  const centerY = ORIGIN_Y + maxColHeight / 2;
 
-    items.sort((a, b) => {
-      const avgNeighborY = (id: string): number | null => {
+  const placedCenterY = new Map<string, number>();
+
+  const assignColumnCenters = (col: readonly BoardNode[]) => {
+    const span = columnSpan(col);
+    let cursorY = centerY - span / 2;
+    for (const node of col) {
+      const h = heightOf(node);
+      placedCenterY.set(node.id, cursorY + h / 2);
+      cursorY += h + VERTICAL_GAP;
+    }
+  };
+
+  for (const col of columns) assignColumnCenters(col);
+
+  const sortByNeighborBarycenter = (col: BoardNode[], referenceIds: ReadonlySet<string>) => {
+    col.sort((a, b) => {
+      const avgY = (id: string): number | null => {
         const linked = Array.from(neighbors.get(id) ?? [])
-          .map((nid) => placedY.get(nid))
+          .filter((nid) => referenceIds.has(nid))
+          .map((nid) => placedCenterY.get(nid))
           .filter((y): y is number => typeof y === "number");
         if (linked.length === 0) return null;
-        return linked.reduce((sum, v) => sum + v, 0) / linked.length;
+        return linked.reduce((s, v) => s + v, 0) / linked.length;
       };
-
-      const ya = avgNeighborY(a.id);
-      const yb = avgNeighborY(b.id);
-      if (ya !== null && yb !== null && Math.abs(ya - yb) > 1) {
+      const ya = avgY(a.id);
+      const yb = avgY(b.id);
+      if (ya !== null && yb !== null && Math.abs(ya - yb) > 2) {
         return ya - yb;
       }
       const subDiff = subOrderForKind(a.kind) - subOrderForKind(b.kind);
       if (subDiff !== 0) return subDiff;
       return a.label.localeCompare(b.label);
     });
+  };
 
-    const colHeight = (items.length - 1) * ROW_STRIDE;
-    const startY = centerY - colHeight / 2;
+  // Pass 1: sweep left -> right
+  for (let i = 1; i < columns.length; i++) {
+    const leftIds = new Set(columns[i - 1]!.map((n) => n.id));
+    sortByNeighborBarycenter(columns[i]!, leftIds);
+    assignColumnCenters(columns[i]!);
+  }
+  // Pass 2: sweep right -> left
+  for (let i = columns.length - 2; i >= 0; i--) {
+    const rightIds = new Set(columns[i + 1]!.map((n) => n.id));
+    sortByNeighborBarycenter(columns[i]!, rightIds);
+    assignColumnCenters(columns[i]!);
+  }
+
+  const result: NodePositionItem[] = [];
+  for (let colIdx = 0; colIdx < columns.length; colIdx++) {
+    const items = columns[colIdx]!;
+    const span = columnSpan(items);
+    let cursorY = centerY - span / 2;
     const x = snapToGrid20(ORIGIN_X + colIdx * COLUMN_STRIDE);
 
-    items.forEach((node, rowIdx) => {
-      const y = snapToGrid20(startY + rowIdx * ROW_STRIDE);
-      placedY.set(node.id, y);
+    for (const node of items) {
+      const h = heightOf(node);
+      const y = snapToGrid20(cursorY);
       result.push({ id: node.id, x, y });
-    });
+      cursorY += h + VERTICAL_GAP;
+    }
   }
 
   return result;
 }
 
 /**
- * Minimally separates any overlapping cards on the canvas while preserving
- * the user's manual layout for non-colliding cards.
+ * Minimally separates any overlapping or cramped cards on the canvas while preserving
+ * the user's manual layout for well-separated cards.
  */
 export function repairNodeOverlaps(
   items: readonly NodePositionItem[],
+  measuredSizes?: ReadonlyMap<string, NodeSize>,
 ): { positions: NodePositionItem[]; repairedCount: number } {
-  const minDx = CARD_WIDTH + 44;
-  const minDy = CARD_HEIGHT + 36;
-  const boxes = items.map((item) => ({ ...item }));
+  const minGapX = 60;
+  const minGapY = 52;
+  const boxes = items.map((item) => {
+    const sz = measuredSizes?.get(item.id);
+    return {
+      ...item,
+      w: sz?.width ?? CARD_WIDTH,
+      h: sz?.height ?? CARD_HEIGHT,
+    };
+  });
   let repairedCount = 0;
 
-  for (let iter = 0; iter < 18; iter++) {
+  for (let iter = 0; iter < 24; iter++) {
     let movedThisPass = false;
     for (let i = 0; i < boxes.length; i++) {
       for (let j = i + 1; j < boxes.length; j++) {
         const a = boxes[i]!;
         const b = boxes[j]!;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
+        const acx = a.x + a.w / 2;
+        const acy = a.y + a.h / 2;
+        const bcx = b.x + b.w / 2;
+        const bcy = b.y + b.h / 2;
+        const minDx = (a.w + b.w) / 2 + minGapX;
+        const minDy = (a.h + b.h) / 2 + minGapY;
+        const dx = bcx - acx;
+        const dy = bcy - acy;
         const overlapX = minDx - Math.abs(dx);
         const overlapY = minDy - Math.abs(dy);
 
@@ -252,9 +341,9 @@ export function computeClusterSpawnPositions(
   }
 
   const centerY = snapToGrid20((minY + maxY) / 2);
-  const compactColGap = CARD_WIDTH + 96; // snug 352px column stride next to cluster
-  const minClearX = CARD_WIDTH + 40;
-  const minClearY = CARD_HEIGHT + 36;
+  const compactColGap = CARD_WIDTH + 104; // clean 360px column stride next to cluster
+  const minClearX = CARD_WIDTH + 52;
+  const minClearY = ROW_STRIDE - 12;
 
   const overlapsAny = (x: number, y: number): boolean =>
     occupied.some(

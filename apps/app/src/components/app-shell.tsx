@@ -750,6 +750,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     void navigate({ href });
   };
 
+  const switchProject = (nextSlug: string) => {
+    setMobileOpen(false);
+    const base = buildWorkspacePath(resolvedSlug, `projects/${nextSlug}`);
+    if (!isProjectView || activeProjectTab === "board") {
+      void navigate({ href: base });
+      return;
+    }
+    const preservedTab = isOverviewSubTab(activeProjectTab) ? "overview" : activeProjectTab;
+    void navigate({ href: `${base}?tab=${preservedTab}` });
+  };
+
   function renderSidebar(isMobileDrawer: boolean) {
     const isNarrow = !isMobileDrawer && collapsed;
     const isAccountOpen = isMobileDrawer ? mobileAccountOpen : accountOpen;
@@ -920,7 +931,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                               type="button"
                               onClick={() => {
                                 setProjectSwitcherOpen(false);
-                                navigateTo(`projects/${proj.slug}`);
+                                switchProject(proj.slug);
                               }}
                               className={`flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] transition-colors hover:bg-sf-hover ${
                                 isCurrent
@@ -1119,7 +1130,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                                 type="button"
                                 onClick={() => {
                                   setIsSwitcherOpen(false);
-                                  navigateTo(`projects/${proj.slug}`);
+                                  switchProject(proj.slug);
                                 }}
                                 className={`flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] transition-colors hover:bg-sf-hover ${
                                   isCurrent

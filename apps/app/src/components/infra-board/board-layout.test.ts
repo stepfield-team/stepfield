@@ -7,11 +7,15 @@ import {
   CARD_WIDTH,
   computeClusterSpawnPositions,
   computeSmartAutoLayout,
+  estimateCardHeight,
   repairNodeOverlaps,
 } from "./board-layout";
 import {
   buildSmartBoardEdgePath,
+  getCardinalAnchor,
   getClampedFloatingEndpoints,
+  routeBoardEdges,
+  type BoardEdgeInput,
   type MeasuredNodeBox,
 } from "./floating-edge-routing";
 
@@ -19,6 +23,7 @@ function makeNode(
   id: string,
   kind: BoardNode["kind"],
   label = id,
+  extra?: Partial<BoardNode>,
 ): BoardNode {
   return {
     id,
@@ -36,7 +41,64 @@ function makeNode(
     attachedLabel: null,
     config: {},
     accountLabel: null,
+    ...extra,
   };
+}
+
+/**
+ * Verifies an orthogonal waypoint polyline never makes a 180-degree hairpin reversal
+ * and never slices through the interior of ANY node box (including source & target).
+ */
+function assertCleanRouteGeometry(
+  edgeId: string,
+  waypoints: ReadonlyArray<[number, number]>,
+  allBoxes: readonly MeasuredNodeBox[],
+) {
+  assert.ok(waypoints.length >= 2, `${edgeId}: expected at least 2 waypoints`);
+
+  // 1. Check zero 180-degree hairpin reversals between consecutive segments
+  for (let i = 1; i < waypoints.length - 1; i++) {
+    const a = waypoints[i - 1]!;
+    const b = waypoints[i]!;
+    const c = waypoints[i + 1]!;
+    const v1x = b[0] - a[0];
+    const v1y = b[1] - a[1];
+    const v2x = c[0] - b[0];
+    const v2y = c[1] - b[1];
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 0.5 || len2 < 0.5) continue;
+    const cosAngle = (v1x * v2x + v1y * v2y) / (len1 * len2);
+    assert.ok(
+      cosAngle > -0.95,
+      `${edgeId}: detected 180-degree hairpin at waypoint ${i} (${b[0]}, ${b[1]})`,
+    );
+  }
+
+  // 2. Check no segment passes through the interior of ANY card box (including source & target!)
+  const eps = 1.5;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const [x1, y1] = waypoints[i]!;
+    const [x2, y2] = waypoints[i + 1]!;
+    const samples = 12;
+    for (let s = 1; s < samples; s++) {
+      const t = s / samples;
+      const px = x1 + (x2 - x1) * t;
+      const py = y1 + (y2 - y1) * t;
+      for (const box of allBoxes) {
+        const inside =
+          px > box.x + eps &&
+          px < box.x + box.width - eps &&
+          py > box.y + eps &&
+          py < box.y + box.height - eps;
+        assert.equal(
+          inside,
+          false,
+          `${edgeId}: segment ${i} (${x1},${y1})->(${x2},${y2}) pierced interior of node "${box.id}" at (${px.toFixed(1)}, ${py.toFixed(1)})`,
+        );
+      }
+    }
+  }
 }
 
 describe("Infra Board smart auto-layout & overlap repair", () => {
@@ -69,6 +131,22 @@ describe("Infra Board smart auto-layout & overlap repair", () => {
     const dataMidY = (pg.y + redis.y) / 2;
     assert.ok(Math.abs(web.y - dataMidY) <= 20);
     assert.ok(Math.abs(api.y - dataMidY) <= 20);
+  });
+
+  it("leaves generous vertical channels even for tall compute cards with repo badges", () => {
+    const nodes: BoardNode[] = [
+      makeNode("a1", "api", "anilight-api", { repoFullName: "org/api" }),
+      makeNode("a2", "api", "api-proxy", { repoFullName: "org/proxy" }),
+      makeNode("w1", "worker", "sh-pipeline", { repoFullName: "org/pipeline" }),
+      makeNode("q1", "queue", "inngest"),
+    ];
+    const laid = computeSmartAutoLayout(nodes, []);
+    const sorted = [...laid].sort((a, b) => a.y - b.y);
+    for (let i = 1; i < sorted.length; i++) {
+      const prevNode = nodes.find((n) => n.id === sorted[i - 1]!.id)!;
+      const gap = sorted[i]!.y - (sorted[i - 1]!.y + estimateCardHeight(prevNode));
+      assert.ok(gap >= 40, `Expected >=40px vertical channel between stacked cards, got ${gap}px`);
+    }
   });
 
   it("places DNS/Repo entry column left of Frontend when present", () => {
@@ -118,13 +196,13 @@ describe("Infra Board smart auto-layout & overlap repair", () => {
     const worker = byId.get("worker")!;
 
     assert.ok(Math.abs(worker.x - 2160) <= 40, `Expected worker near api X, got ${worker.x}`);
-    assert.ok(worker.y > 1200 && worker.y <= 1450, `Expected worker right below api, got ${worker.y}`);
+    assert.ok(worker.y > 1200 && worker.y <= 1480, `Expected worker right below api, got ${worker.y}`);
     assert.ok(pg.x > 2160 && pg.x <= 2600, `Expected pg snug right of api, got ${pg.x}`);
     assert.ok(Math.abs(pg.y - 1200) <= 40, `Expected pg vertically aligned with cluster, got ${pg.y}`);
   });
 });
 
-describe("Infra Board measured-border endpoints & obstacle-avoiding smart routing", () => {
+describe("Infra Board cardinal anchors, visibility-graph routing & parallel lane nudging", () => {
   const mkBox = (id: string, x: number, y: number, w = 256, h = 104): MeasuredNodeBox => ({
     id,
     x,
@@ -133,37 +211,36 @@ describe("Infra Board measured-border endpoints & obstacle-avoiding smart routin
     height: h,
   });
 
-  it("attaches flush to exact measured card borders with zero vertical gap", () => {
+  it("attaches strictly to exact cardinal handle midpoints with zero vertical gap", () => {
     const redis = mkBox("redis", 360, 260, 256, 104);
     const pg = mkBox("pg", 360, 460, 256, 104);
-    const ep = getClampedFloatingEndpoints(redis, pg);
+    const ep = getClampedFloatingEndpoints(redis, pg, [redis, pg]);
 
     assert.equal(ep.sourcePosition, Position.Bottom);
     assert.equal(ep.targetPosition, Position.Top);
-    assert.equal(ep.sourceY, 260 + 104, "Source dot must sit flush on Redis exact bottom edge (364)");
-    assert.equal(ep.targetY, 460, "Target dot must sit flush on Postgres exact top edge (460)");
-    assert.equal(ep.sourceX, ep.targetX, "Aligned stacked cards share exact X axis");
+    assert.deepEqual([ep.sourceX, ep.sourceY], getCardinalAnchor(redis, Position.Bottom));
+    assert.deepEqual([ep.targetX, ep.targetY], getCardinalAnchor(pg, Position.Top));
+    assert.equal(ep.sourceX, ep.targetX, "Aligned stacked cards share exact center X axis");
   });
 
-  it("snaps aligned row cards cleanly horizontal regardless of direction", () => {
+  it("snaps horizontally separated cards strictly Right -> Left / Left -> Right at center Y", () => {
     const web = mkBox("web", 40, 40, 256, 144);
     const app = mkBox("app", 360, 40, 256, 144);
 
-    const fwd = getClampedFloatingEndpoints(web, app);
+    const fwd = getClampedFloatingEndpoints(web, app, [web, app]);
     assert.equal(fwd.sourcePosition, Position.Right);
     assert.equal(fwd.targetPosition, Position.Left);
-    assert.equal(fwd.sourceX, 40 + 256);
-    assert.equal(fwd.targetX, 360);
-    assert.equal(fwd.sourceY, fwd.targetY);
+    assert.deepEqual([fwd.sourceX, fwd.sourceY], getCardinalAnchor(web, Position.Right));
+    assert.deepEqual([fwd.targetX, fwd.targetY], getCardinalAnchor(app, Position.Left));
 
-    const rev = getClampedFloatingEndpoints(app, web);
+    const rev = getClampedFloatingEndpoints(app, web, [web, app]);
     assert.equal(rev.sourcePosition, Position.Left);
     assert.equal(rev.targetPosition, Position.Right);
-    assert.equal(rev.sourceX, 360);
-    assert.equal(rev.targetX, 40 + 256);
+    assert.deepEqual([rev.sourceX, rev.sourceY], getCardinalAnchor(app, Position.Left));
+    assert.deepEqual([rev.targetX, rev.targetY], getCardinalAnchor(web, Position.Right));
   });
 
-  it("keeps redis -> stepfield-api completely clear of stepfield-app", () => {
+  it("routes diagonal cross-column cards (redis -> api) cleanly up the inter-column gutter", () => {
     const web = mkBox("web", 40, 40, 256, 144);
     const app = mkBox("app", 360, 40, 256, 144);
     const api = mkBox("api", 700, 40, 256, 144);
@@ -172,34 +249,137 @@ describe("Infra Board measured-border endpoints & obstacle-avoiding smart routin
     const pg = mkBox("pg", 360, 460, 256, 104);
     const all = [web, app, api, redis, inngest, pg];
 
-    const ep = getClampedFloatingEndpoints(redis, api);
-    assert.equal(ep.sourceY, 260, "Exits flush on Redis top border");
-    assert.equal(ep.targetY, 40 + 144, "Enters flush on API bottom border");
+    const ep = getClampedFloatingEndpoints(redis, api, all);
+    assert.equal(ep.sourcePosition, Position.Right);
+    assert.equal(ep.targetPosition, Position.Left);
 
     const routed = buildSmartBoardEdgePath(ep, all, redis.id, api.id);
-    assert.ok(routed.path.length > 0);
-    for (const [px, py] of routed.waypoints) {
-      const insideApp =
-        px > app.x && px < app.x + app.width && py > app.y && py < app.y + app.height;
-      assert.equal(insideApp, false, `Point (${px}, ${py}) must never pass through stepfield-app`);
-    }
+    assertCleanRouteGeometry("redis->api", routed.waypoints, all);
   });
 
-  it("detours cleanly around a blocking card when a direct line would cut through it", () => {
+  it("detours cleanly around a blocking middle card without piercing it", () => {
     const web = mkBox("web", 40, 40, 256, 144);
     const app = mkBox("app", 360, 40, 256, 144);
     const api = mkBox("api", 700, 40, 256, 144);
     const all = [web, app, api];
 
-    const ep = getClampedFloatingEndpoints(web, api);
+    const ep = getClampedFloatingEndpoints(web, api, all);
     const routed = buildSmartBoardEdgePath(ep, all, web.id, api.id);
 
-    assert.equal(routed.wasDetoured, true, "Direct line across stepfield-app must trigger obstacle detour");
-    assert.ok(routed.waypoints.length >= 4, "Detour must step cleanly around obstacle");
-    for (const [px, py] of routed.waypoints) {
-      const insideApp =
-        px > app.x && px < app.x + app.width && py > app.y && py < app.y + app.height;
-      assert.equal(insideApp, false, `Detour waypoint (${px}, ${py}) must never enter stepfield-app`);
+    assert.equal(routed.wasDetoured, true, "Direct line across app must route around it");
+    assertCleanRouteGeometry("web->api", routed.waypoints, all);
+  });
+
+  it("routes the 10-node AniLight topology cleanly with zero hairpins, zero card piercing, deduplicated sockets, and nudged lanes", () => {
+    // Reproduces the exact tightly-stacked AniLight topology from production screenshots
+    const boxes: MeasuredNodeBox[] = [
+      mkBox("web", 80, 360, 256, 148),
+      mkBox("api", 500, 40, 256, 148),
+      mkBox("proxy", 500, 210, 256, 148),
+      mkBox("pipeline", 500, 380, 256, 148),
+      mkBox("transmission", 500, 550, 256, 148),
+      mkBox("inngest", 500, 720, 256, 108),
+      mkBox("redis", 920, 210, 256, 108),
+      mkBox("pgbouncer", 920, 380, 256, 108),
+      mkBox("postgres", 920, 550, 256, 108),
+      mkBox("umami", 1340, 380, 256, 108),
+    ];
+
+    const edges: BoardEdgeInput[] = [
+      { id: "web->api", source: "web", target: "api" },
+      { id: "web->proxy", source: "web", target: "proxy" },
+      { id: "web->pipeline", source: "web", target: "pipeline" },
+      { id: "web->transmission", source: "web", target: "transmission" },
+      { id: "api->redis", source: "api", target: "redis" },
+      { id: "api->pgbouncer", source: "api", target: "pgbouncer" },
+      { id: "proxy->redis", source: "proxy", target: "redis" },
+      { id: "proxy->pgbouncer", source: "proxy", target: "pgbouncer" },
+      { id: "pipeline->pgbouncer", source: "pipeline", target: "pgbouncer" },
+      { id: "transmission->pgbouncer", source: "transmission", target: "pgbouncer" },
+      { id: "transmission->postgres", source: "transmission", target: "postgres" },
+      { id: "pgbouncer->postgres", source: "pgbouncer", target: "postgres" },
+      { id: "umami->postgres", source: "umami", target: "postgres" },
+      // Same-column non-adjacent connections that previously created paperclip hairpins on `inngest`
+      { id: "inngest->api", source: "inngest", target: "api" },
+      { id: "inngest->pipeline", source: "inngest", target: "pipeline" },
+      { id: "inngest->pgbouncer", source: "inngest", target: "pgbouncer" },
+    ];
+
+    for (const style of ["orthogonal", "curved"] as const) {
+      const routedMap = routeBoardEdges(boxes, edges, style);
+      assert.equal(routedMap.size, edges.length, `All edges must be routed in ${style} mode`);
+
+      // 1. Verify every single edge attaches strictly to a cardinal handle midpoint
+      const boxById = new Map(boxes.map((b) => [b.id, b]));
+      for (const e of edges) {
+        const r = routedMap.get(e.id)!;
+        const sBox = boxById.get(e.source)!;
+        const tBox = boxById.get(e.target)!;
+        assert.deepEqual(
+          [r.endpoints.sourceX, r.endpoints.sourceY],
+          getCardinalAnchor(sBox, r.endpoints.sourcePosition),
+          `${e.id} (${style}): source must align strictly to cardinal handle midpoint`,
+        );
+        assert.deepEqual(
+          [r.endpoints.targetX, r.endpoints.targetY],
+          getCardinalAnchor(tBox, r.endpoints.targetPosition),
+          `${e.id} (${style}): target must align strictly to cardinal handle midpoint`,
+        );
+
+        // Verify orthogonal / detoured paths have zero hairpins and zero node piercing
+        if (style === "orthogonal" || r.wasDetoured) {
+          assertCleanRouteGeometry(`${e.id} (${style})`, r.waypoints, boxes);
+        }
+      }
+
+      // 2. Verify `inngest -> api` & `inngest -> pipeline` NEVER try to exit `Top` into `transmission`!
+      const inngestApi = routedMap.get("inngest->api")!;
+      assert.notEqual(
+        inngestApi.endpoints.sourcePosition,
+        Position.Top,
+        `inngest->api (${style}) must exit laterally instead of slamming into transmission`,
+      );
+      const inngestPipe = routedMap.get("inngest->pipeline")!;
+      assert.notEqual(
+        inngestPipe.endpoints.sourcePosition,
+        Position.Top,
+        `inngest->pipeline (${style}) must exit laterally instead of slamming into transmission`,
+      );
+
+      // 3. Verify `umami -> postgres` exits cleanly from `umami`'s Left midpoint (not bottom corner!)
+      const umamiPg = routedMap.get("umami->postgres")!;
+      assert.equal(umamiPg.endpoints.sourcePosition, Position.Left);
+      assert.equal(umamiPg.endpoints.targetPosition, Position.Right);
+
+      // 4. Verify `pgbouncer -> postgres` is a crisp straight vertical drop Bottom -> Top
+      const pgbPg = routedMap.get("pgbouncer->postgres")!;
+      assert.equal(pgbPg.endpoints.sourcePosition, Position.Bottom);
+      assert.equal(pgbPg.endpoints.targetPosition, Position.Top);
+      assert.equal(pgbPg.waypoints.length, 2, "Adjacent stacked pgbouncer->postgres is razor straight");
+
+      // 5. Verify cardinal socket deduplication on `web:right` (4 outgoing edges -> exactly 1 socket)
+      const webRightSocketCount = edges
+        .filter((e) => e.source === "web")
+        .filter((e) => routedMap.get(e.id)!.renderSourceSocket).length;
+      assert.equal(webRightSocketCount, 1, "Shared cardinal handle must render exactly 1 micro-socket");
     }
+
+    // 6. Verify parallel lane nudging separates Col 2 -> Col 3 vertical tracks in Orthogonal mode
+    const orthoMap = routeBoardEdges(boxes, edges, "orthogonal");
+    const gutterVertXs = new Set<number>();
+    for (const id of ["api->pgbouncer", "proxy->pgbouncer", "transmission->pgbouncer"]) {
+      const r = orthoMap.get(id)!;
+      for (let i = 1; i < r.waypoints.length - 2; i++) {
+        const a = r.waypoints[i]!;
+        const b = r.waypoints[i + 1]!;
+        if (Math.abs(a[0] - b[0]) < 0.5 && a[0] > 760 && a[0] < 920) {
+          gutterVertXs.add(Math.round(a[0] * 10) / 10);
+        }
+      }
+    }
+    assert.ok(
+      gutterVertXs.size >= 2,
+      `Expected parallel lane nudging to separate Col 2 -> Col 3 vertical tracks, got X=${[...gutterVertXs].join(",")}`,
+    );
   });
 });

@@ -23,6 +23,7 @@ import {
   BackgroundVariant,
   ConnectionLineType,
   ConnectionMode,
+  Position,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
@@ -45,6 +46,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Spline,
   Undo2,
   Wrench,
 } from "lucide-react";
@@ -63,11 +65,17 @@ import {
   CARD_WIDTH,
   computeClusterSpawnPositions,
   computeSmartAutoLayout,
+  estimateCardHeight,
   repairNodeOverlaps,
   type NodePositionItem,
+  type NodeSize,
 } from "./board-layout";
 import { EdgeQuickMenu } from "./edge-quick-menu";
-import type { MeasuredNodeBox } from "./floating-edge-routing";
+import {
+  routeBoardEdges,
+  type EdgeRoutingStyle,
+  type MeasuredNodeBox,
+} from "./floating-edge-routing";
 import { InfraDotConnectorEdge, type InfraDotEdge } from "./infra-dot-edge";
 import { InfraServiceNode, type InfraFlowNode } from "./infra-service-node";
 import { NodeQuickMenu, type InspectorInitialTab } from "./node-quick-menu";
@@ -101,6 +109,31 @@ const SNAP_GRID: [number, number] = [20, 20];
 const PRO_OPTIONS = { hideAttribution: true };
 const BG_DOT_COLOR = "color-mix(in srgb, var(--foreground) 15%, transparent)";
 const DELETE_KEY_CODES = ["Backspace", "Delete"];
+const EDGE_STYLE_STORAGE_KEY = "sf-board-edge-style";
+
+function positionToHandleId(pos: Position): "left" | "right" | "top" | "bottom" {
+  switch (pos) {
+    case Position.Left:
+      return "left";
+    case Position.Right:
+      return "right";
+    case Position.Top:
+      return "top";
+    case Position.Bottom:
+      return "bottom";
+  }
+}
+
+function readStoredEdgeStyle(): EdgeRoutingStyle {
+  if (typeof window === "undefined") return "orthogonal";
+  try {
+    return window.localStorage.getItem(EDGE_STYLE_STORAGE_KEY) === "curved"
+      ? "curved"
+      : "orthogonal";
+  } catch {
+    return "orthogonal";
+  }
+}
 
 type HistorySnapshot = NodePositionItem[];
 
@@ -131,6 +164,8 @@ function InfraCanvasInner({
   const queryClient = useQueryClient();
   const rf = useReactFlow();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [edgeStyle, setEdgeStyle] = useState<EdgeRoutingStyle>("orthogonal");
   const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab | undefined>(undefined);
   const [drawerTabNonce, setDrawerTabNonce] = useState(0);
   const [quickMenu, setQuickMenu] = useState<{
@@ -160,12 +195,33 @@ function InfraCanvasInner({
   const [layoutRevision, setLayoutRevision] = useState(0);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<{
+    targetProjectId: string;
+    positions: Array<{ serviceId: string; x: number; y: number }>;
+  } | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const lastEnrichedScanRef = useRef<string | null>(null);
   const persistedSpawnIdsRef = useRef<Set<string>>(new Set());
   const localPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedNodeIdRef = useRef<string | null>(null);
   selectedNodeIdRef.current = selectedNodeId;
+
+  useEffect(() => {
+    setEdgeStyle(readStoredEdgeStyle());
+  }, []);
+
+  const handleToggleEdgeStyle = useCallback(() => {
+    setEdgeStyle((prev) => {
+      const next: EdgeRoutingStyle = prev === "orthogonal" ? "curved" : "orthogonal";
+      try {
+        window.localStorage.setItem(EDGE_STYLE_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+    setLayoutMenuOpen(false);
+  }, []);
 
   const setInteractingClass = useCallback((active: boolean) => {
     const el = canvasWrapRef.current;
@@ -434,7 +490,7 @@ function InfraCanvasInner({
     : nodes
         .map(
           (n) =>
-            `${n.id}:${Math.round(n.position.x)},${Math.round(n.position.y)},${Math.round(n.measured?.width ?? CARD_WIDTH)},${Math.round(n.measured?.height ?? CARD_HEIGHT)}`,
+            `${n.id}:${Math.round(n.position.x)},${Math.round(n.position.y)},${Math.round(n.measured?.width ?? CARD_WIDTH)},${Math.round(n.measured?.height ?? estimateCardHeight(n.data.node))}`,
         )
         .join("|");
 
@@ -448,39 +504,50 @@ function InfraCanvasInner({
       x: n.position.x,
       y: n.position.y,
       width: n.measured?.width ?? CARD_WIDTH,
-      height: n.measured?.height ?? CARD_HEIGHT,
+      height: n.measured?.height ?? estimateCardHeight(n.data.node),
     }));
     settledObstacleBoxesRef.current = boxes;
     return boxes;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed strictly by settled measured geometry
   }, [measuredBoxesSignature]);
 
-  const computedEdges = useMemo<InfraDotEdge[]>(() => {
-    void layoutRevision;
+  const visibleBoardEdges = useMemo(() => {
     if (hideConnections) return [];
-
-    const visibleEdges = board.edges.filter((e) => {
+    return board.edges.filter((e) => {
       if (e.edgeKind === "connects") return showServiceLinks;
       if (e.edgeKind === "deploys" || e.edgeKind === "dns_route") {
         return showDeployEdges;
       }
       return showDeployEdges || showServiceLinks;
     });
+  }, [board.edges, hideConnections, showDeployEdges, showServiceLinks]);
+
+  // Coordinated graph-level routing pass (visibility graph + parallel corridor lane nudging)
+  const routedEdgesMap = useMemo(
+    () => routeBoardEdges(obstacleBoxes, visibleBoardEdges, edgeStyle),
+    [obstacleBoxes, visibleBoardEdges, edgeStyle],
+  );
+
+  const computedEdges = useMemo<InfraDotEdge[]>(() => {
+    void layoutRevision;
+    if (visibleBoardEdges.length === 0) return [];
 
     const anyNodeSelected = Boolean(selectedNodeId);
 
-    return visibleEdges.map((e, idx) => {
+    return visibleBoardEdges.map((e, idx) => {
       const connectedToSelected =
         selectedNodeId === e.source || selectedNodeId === e.target;
+      const hovered = hoveredEdgeId === e.id;
+      const routed = routedEdgesMap.get(e.id);
 
       return {
         id: e.id,
         source: e.source,
         target: e.target,
-        sourceHandle: "right",
-        targetHandle: "left",
+        sourceHandle: routed ? positionToHandleId(routed.endpoints.sourcePosition) : "right",
+        targetHandle: routed ? positionToHandleId(routed.endpoints.targetPosition) : "left",
         type: "dotConnector",
-        zIndex: connectedToSelected ? 10 : 0,
+        zIndex: hovered ? 25 : connectedToSelected ? 12 : 0,
         data: {
           edgeKind: e.edgeKind,
           label: e.label,
@@ -488,6 +555,9 @@ function InfraCanvasInner({
           animatedFlow: showDeployEdges,
           connectedToSelected,
           anyNodeSelected,
+          hovered,
+          edgeStyle,
+          routed,
           obstacleBoxes,
           // Negative stagger so pulses start visibly gliding the instant a node is selected
           pulseDelaySec: -(idx % 4) * 0.42,
@@ -495,13 +565,14 @@ function InfraCanvasInner({
       };
     });
   }, [
-    board.edges,
-    hideConnections,
+    visibleBoardEdges,
+    routedEdgesMap,
     showDeployEdges,
-    showServiceLinks,
     visibleEdgeLabels,
     layoutRevision,
     selectedNodeId,
+    hoveredEdgeId,
+    edgeStyle,
     obstacleBoxes,
   ]);
 
@@ -517,9 +588,28 @@ function InfraCanvasInner({
   }, [computedEdges, setEdges]);
 
   const saveLayoutMutation = useMutation({
-    mutationFn: (positions: Array<{ serviceId: string; x: number; y: number }>) =>
-      api.saveBoardLayout(projectId, { positions }, orgId),
+    mutationFn: (payload: {
+      targetProjectId: string;
+      positions: Array<{ serviceId: string; x: number; y: number }>;
+    }) => api.saveBoardLayout(payload.targetProjectId, { positions: payload.positions }, orgId),
   });
+
+  // Flush any pending debounced layout save strictly to its originating projectId on unmount
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const pending = pendingSaveRef.current;
+      if (pending) {
+        pendingSaveRef.current = null;
+        void api
+          .saveBoardLayout(pending.targetProjectId, { positions: pending.positions }, orgId)
+          .catch(() => undefined);
+      }
+    };
+  }, [orgId]);
 
   // Persist cluster-adjacent spawn coordinates for newly mapped nodes so they stay near the cluster
   useEffect(() => {
@@ -546,9 +636,9 @@ function InfraCanvasInner({
       }
     }
     if (toPersist.length > 0) {
-      saveLayoutMutation.mutate(toPersist);
+      saveLayoutMutation.mutate({ targetProjectId: projectId, positions: toPersist });
     }
-  }, [board.nodes, smartFallbackPositions, saveLayoutMutation]);
+  }, [board.nodes, smartFallbackPositions, saveLayoutMutation, projectId]);
 
   const createEdgeMutation = useMutation({
     mutationFn: (conn: Connection) =>
@@ -688,14 +778,25 @@ function InfraCanvasInner({
         },
       );
 
+      const positionsPayload = snapshot.map((p) => ({
+        serviceId: p.id,
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+      }));
+      pendingSaveRef.current = {
+        targetProjectId: projectId,
+        positions: positionsPayload,
+      };
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        saveLayoutMutation.mutate(
-          snapshot.map((p) => ({ serviceId: p.id, x: Math.round(p.x), y: Math.round(p.y) })),
-        );
+        saveTimerRef.current = null;
+        const pending = pendingSaveRef.current;
+        if (!pending) return;
+        pendingSaveRef.current = null;
+        saveLayoutMutation.mutate(pending);
       }, 280);
     },
-    [saveLayoutMutation, queryClient, orgId, boardKeySegment],
+    [saveLayoutMutation, queryClient, orgId, boardKeySegment, projectId],
   );
 
   const pushHistory = useCallback(
@@ -752,16 +853,28 @@ function InfraCanvasInner({
 
   const handleAutoLayout = useCallback(() => {
     setLayoutMenuOpen(false);
-    const arranged = computeSmartAutoLayout(board.nodes, board.edges);
+    const liveHeights = new Map<string, number>();
+    for (const n of rf.getNodes()) {
+      if (typeof n.measured?.height === "number" && n.measured.height > 0) {
+        liveHeights.set(n.id, n.measured.height);
+      }
+    }
+    const arranged = computeSmartAutoLayout(board.nodes, board.edges, liveHeights);
     applyPositions(arranged, true);
-  }, [board.nodes, board.edges, applyPositions]);
+  }, [rf, board.nodes, board.edges, applyPositions]);
 
   const handleRepairOverlaps = useCallback(() => {
     setLayoutMenuOpen(false);
-    const current = rf
-      .getNodes()
-      .map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
-    const { positions, repairedCount } = repairNodeOverlaps(current);
+    const liveNodes = rf.getNodes();
+    const current = liveNodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
+    const sizes = new Map<string, NodeSize>();
+    for (const n of liveNodes) {
+      sizes.set(n.id, {
+        width: n.measured?.width ?? CARD_WIDTH,
+        height: n.measured?.height ?? CARD_HEIGHT,
+      });
+    }
+    const { positions, repairedCount } = repairNodeOverlaps(current, sizes);
     if (repairedCount === 0) {
       onNotice({ kind: "ok", text: "No overlapping service cards found." });
       return;
@@ -775,9 +888,15 @@ function InfraCanvasInner({
     setHideConnections(false);
     setShowDeployEdges(true);
     setShowServiceLinks(true);
-    const arranged = computeSmartAutoLayout(board.nodes, board.edges);
+    const liveHeights = new Map<string, number>();
+    for (const n of rf.getNodes()) {
+      if (typeof n.measured?.height === "number" && n.measured.height > 0) {
+        liveHeights.set(n.id, n.measured.height);
+      }
+    }
+    const arranged = computeSmartAutoLayout(board.nodes, board.edges, liveHeights);
     applyPositions(arranged, true);
-  }, [board.nodes, board.edges, applyPositions]);
+  }, [rf, board.nodes, board.edges, applyPositions]);
 
   const applyHistoryAt = useCallback(
     (idx: number) => {
@@ -848,6 +967,14 @@ function InfraCanvasInner({
     setQuickMenu(null);
     setEdgeMenu(null);
     setSelectedNodeId(null);
+  }, []);
+
+  const handleEdgeMouseEnter = useCallback((_ev: ReactMouseEvent, edge: InfraDotEdge) => {
+    setHoveredEdgeId(edge.id);
+  }, []);
+
+  const handleEdgeMouseLeave = useCallback((_ev: ReactMouseEvent, edge: InfraDotEdge) => {
+    setHoveredEdgeId((curr) => (curr === edge.id ? null : curr));
   }, []);
 
   const handleEdgeDoubleClick = useCallback((ev: ReactMouseEvent, edge: InfraDotEdge) => {
@@ -1004,6 +1131,8 @@ function InfraCanvasInner({
           onNodeDoubleClick={handleNodeDoubleClick}
           onNodeContextMenu={handleNodeContextMenu}
           onEdgeClick={handleEdgeClick}
+          onEdgeMouseEnter={handleEdgeMouseEnter}
+          onEdgeMouseLeave={handleEdgeMouseLeave}
           onEdgeDoubleClick={handleEdgeDoubleClick}
           onEdgeContextMenu={handleEdgeContextMenu}
           onPaneClick={handlePaneClick}
@@ -1012,7 +1141,11 @@ function InfraCanvasInner({
           onMoveEnd={handleMoveEnd}
           deleteKeyCode={addDialogOpen ? null : DELETE_KEY_CODES}
           connectionMode={ConnectionMode.Loose}
-          connectionLineType={ConnectionLineType.Bezier}
+          connectionLineType={
+            edgeStyle === "curved"
+              ? ConnectionLineType.Bezier
+              : ConnectionLineType.SmoothStep
+          }
           connectionLineStyle={CONNECTION_LINE_STYLE}
           onlyRenderVisibleElements={nodes.length > 40}
           elevateNodesOnSelect={false}
@@ -1122,6 +1255,22 @@ function InfraCanvasInner({
                     aria-hidden
                   />
                   <span>{hideConnections ? "Show Connections" : "Hide Connections"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleEdgeStyle}
+                  className="flex h-9 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground/90 transition-colors hover:bg-sf-hover hover:text-foreground"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Spline
+                      className="size-4 shrink-0 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <span>Line style</span>
+                  </span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {edgeStyle === "orthogonal" ? "Stepped" : "Curved"}
+                  </span>
                 </button>
                 <button
                   type="button"
