@@ -4,9 +4,12 @@ import type {
   AnalyticsRange,
   AnalyticsSummary,
   AuditEvent,
+  BillingCycle,
   BillingSummary,
+  ChangePlanInput,
   ConnectionSummary,
   ConnectionUpsertResult,
+  CreateCheckoutInput,
   CreateConnectionInput,
   CreateProjectInput,
   CreateServiceEdgeInput,
@@ -17,6 +20,7 @@ import type {
   LogEntry,
   OAuthAttempt,
   OverviewSummary,
+  PlanTier,
   Project,
   ProjectBoardResponse,
   ProjectDetectedAppsResponse,
@@ -27,6 +31,7 @@ import type {
   TopologyResponse,
   UpdateAgentPolicyInput,
   UpdateProjectInput,
+  VerifyCheckoutInput,
 } from "@stepfield/contracts";
 import type { ProviderCatalogEntry } from "@stepfield/connectors/catalog";
 import type { GitHubRepoSummary } from "@stepfield/connectors/github";
@@ -125,6 +130,50 @@ function withProject(path: string, projectId?: string | null, extra?: Record<str
 export const api = {
   getBilling: (orgId?: string) =>
     apiRequest<BillingSummary>("/api/v1/billing", {}, orgId),
+  createBillingCheckout: (input: CreateCheckoutInput, orgId?: string) =>
+    apiRequest<{ checkoutUrl: string; sessionId: string }>(
+      "/api/v1/billing/checkout",
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  verifyBillingCheckout: (input: VerifyCheckoutInput, orgId?: string) =>
+    apiRequest<{
+      reconciled: boolean;
+      upgraded: boolean;
+      previousPlan: PlanTier;
+      currentPlan: PlanTier;
+      summary: BillingSummary;
+    }>(
+      "/api/v1/billing/verify",
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  changeBillingPlan: (input: ChangePlanInput, orgId?: string) =>
+    apiRequest<{
+      mode: "changed" | "checkout";
+      checkoutUrl?: string;
+      upgraded: boolean;
+      previousPlan?: PlanTier;
+      summary?: BillingSummary;
+    }>(
+      "/api/v1/billing/change-plan",
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  createBillingPortal: (orgId?: string) =>
+    apiRequest<{ url: string }>("/api/v1/billing/portal", { method: "POST" }, orgId),
+  cancelBillingSubscription: (orgId?: string) =>
+    apiRequest<{ summary: BillingSummary }>(
+      "/api/v1/billing/cancel",
+      { method: "POST" },
+      orgId,
+    ),
+  resumeBillingSubscription: (orgId?: string) =>
+    apiRequest<{ summary: BillingSummary }>(
+      "/api/v1/billing/resume",
+      { method: "POST" },
+      orgId,
+    ),
 
   getOverview: (orgId?: string, projectId?: string | null) =>
     apiRequest<OverviewSummary>(withProject("/api/v1/overview", projectId), {}, orgId),

@@ -415,8 +415,9 @@ export function PricingView() {
 
           <Reveal delay={0.08}>
             <p className="mt-8 text-center text-sm text-muted-foreground">
-              All prices in USD. No card required to start on Starter; upgrade or change
-              plans anytime. Billing questions? Write to{" "}
+              All prices in USD. Payments, global cards, UPI, and VAT/GST invoices are
+              handled by Dodo Payments (our Merchant of Record). No card required for
+              Starter; upgrade or change plans anytime. Billing questions? Write to{" "}
               <a
                 href="mailto:billing@stepfield.dev"
                 className="text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"

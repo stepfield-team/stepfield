@@ -4,7 +4,9 @@ import type { KekRing } from "@stepfield/crypto";
 import type { StepfieldDb } from "@stepfield/db/client";
 import type { StepfieldTelemetryEngine } from "@stepfield/telemetry";
 import type { Redis } from "ioredis";
+import type { StepfieldMailer } from "./email";
 import type { StepfieldEventBus } from "./events";
+import type { DodoBillingService } from "./lib/dodo-payments";
 
 export interface ApiServices {
   db: StepfieldDb;
@@ -14,6 +16,8 @@ export interface ApiServices {
   kekRing: KekRing | null;
   kekVersion: number;
   events: StepfieldEventBus;
+  dodoBilling: DodoBillingService;
+  emailSender?: StepfieldMailer;
   rateLimitMax: number;
   mcpResource: string;
   authOrigin: string;

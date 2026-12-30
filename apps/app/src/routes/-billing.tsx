@@ -10,7 +10,11 @@ export function BillingPage() {
   const { data: orgs } = authClient.useListOrganizations();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
   const orgName = orgs?.find((o) => o.id === orgId)?.name ?? "your workspace";
-  const [subTab, setSubTab] = useState<BillingSubTab>("overview");
+  const [subTab, setSubTab] = useState<BillingSubTab>(() => {
+    if (typeof window === "undefined") return "overview";
+    const sp = new URLSearchParams(window.location.search);
+    return sp.get("tab") === "plan" ? "plan" : "overview";
+  });
 
   const billing = useQuery({
     queryKey: ["billing", orgId],

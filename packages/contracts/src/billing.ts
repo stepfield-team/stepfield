@@ -4,6 +4,14 @@ export const PLAN_TIERS = ["starter", "pro", "team"] as const;
 export const PlanTierSchema = z.enum(PLAN_TIERS);
 export type PlanTier = z.infer<typeof PlanTierSchema>;
 
+export const PAID_PLAN_TIERS = ["pro", "team"] as const;
+export const PaidPlanTierSchema = z.enum(PAID_PLAN_TIERS);
+export type PaidPlanTier = z.infer<typeof PaidPlanTierSchema>;
+
+export const BILLING_CYCLES = ["monthly", "annual"] as const;
+export const BillingCycleSchema = z.enum(BILLING_CYCLES);
+export type BillingCycle = z.infer<typeof BillingCycleSchema>;
+
 export const SubscriptionStatusSchema = z.enum([
   "active",
   "trialing",
@@ -11,6 +19,48 @@ export const SubscriptionStatusSchema = z.enum([
   "canceled",
 ]);
 export type SubscriptionStatus = z.infer<typeof SubscriptionStatusSchema>;
+
+export const BillingInvoiceStatusSchema = z.enum([
+  "succeeded",
+  "failed",
+  "refunded",
+  "processing",
+  "pending",
+]);
+export type BillingInvoiceStatus = z.infer<typeof BillingInvoiceStatusSchema>;
+
+export const BillingInvoiceSchema = z.object({
+  id: z.string(),
+  amountCents: z.number().int(),
+  currency: z.string(),
+  status: BillingInvoiceStatusSchema,
+  plan: PlanTierSchema.nullable(),
+  billingCycle: BillingCycleSchema.nullable(),
+  invoiceUrl: z.string().nullable(),
+  paidAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type BillingInvoice = z.infer<typeof BillingInvoiceSchema>;
+
+export const CreateCheckoutInputSchema = z.object({
+  plan: PaidPlanTierSchema,
+  billingCycle: BillingCycleSchema,
+  returnPath: z.string().max(200).optional(),
+});
+export type CreateCheckoutInput = z.infer<typeof CreateCheckoutInputSchema>;
+
+export const ChangePlanInputSchema = z.object({
+  plan: PaidPlanTierSchema,
+  billingCycle: BillingCycleSchema,
+});
+export type ChangePlanInput = z.infer<typeof ChangePlanInputSchema>;
+
+export const VerifyCheckoutInputSchema = z.object({
+  subscriptionId: z.string().min(1).max(200).optional(),
+  paymentId: z.string().min(1).max(200).optional(),
+  sessionId: z.string().min(1).max(200).optional(),
+});
+export type VerifyCheckoutInput = z.infer<typeof VerifyCheckoutInputSchema>;
 
 export interface PlanEntitlements {
   id: PlanTier;
@@ -136,6 +186,20 @@ export const BillingSummarySchema = z.object({
   plan: PlanTierSchema,
   planName: z.string(),
   status: SubscriptionStatusSchema,
+  billingProvider: z.literal("dodo"),
+  billingCycle: BillingCycleSchema.nullable(),
+  cancelAtPeriodEnd: z.boolean(),
+  hasCustomerPortal: z.boolean(),
+  hasActiveSubscription: z.boolean(),
+  checkoutEnabled: z.boolean(),
+  environment: z.enum(["test_mode", "live_mode"]),
+  canManageBilling: z.boolean(),
+  availableProducts: z.object({
+    proMonthly: z.boolean(),
+    proAnnual: z.boolean(),
+    teamMonthly: z.boolean(),
+    teamAnnual: z.boolean(),
+  }),
   monthlyPriceUsd: z.number().int(),
   yearlyPriceUsd: z.number().int(),
   currentPeriodEnd: z.string().nullable(),
@@ -160,5 +224,6 @@ export const BillingSummarySchema = z.object({
     services: QuotaMeterSchema,
     members: QuotaMeterSchema,
   }),
+  invoices: z.array(BillingInvoiceSchema),
 });
 export type BillingSummary = z.infer<typeof BillingSummarySchema>;

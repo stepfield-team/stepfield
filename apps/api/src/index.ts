@@ -17,6 +17,7 @@ import { loadEnv } from "./env";
 import { StepfieldEventBus } from "./events";
 import { createStepfieldInngest } from "./jobs/inngest";
 import { pollDueOrganizationsTelemetry } from "./jobs/analytics-sync";
+import { createDodoBillingService } from "./lib/dodo-payments";
 import { handleProtectedMcpRequest } from "./mcp/server";
 import { createApiV1Router } from "./routes/index";
 
@@ -125,6 +126,16 @@ const auth = createAuth({
   },
 });
 
+const dodoBilling = createDodoBillingService({
+  apiKey: env.DODO_PAYMENTS_API_KEY,
+  webhookKey: env.DODO_PAYMENTS_WEBHOOK_KEY,
+  environment: env.DODO_PAYMENTS_ENVIRONMENT,
+  proMonthly: env.DODO_PRODUCT_PRO_MONTHLY,
+  proAnnual: env.DODO_PRODUCT_PRO_ANNUAL,
+  teamMonthly: env.DODO_PRODUCT_TEAM_MONTHLY,
+  teamAnnual: env.DODO_PRODUCT_TEAM_ANNUAL,
+});
+
 const services: ApiServices = {
   db: dbBundle.db,
   redis,
@@ -133,6 +144,8 @@ const services: ApiServices = {
   kekRing,
   kekVersion: env.STEPFIELD_KEK_VERSION,
   events,
+  dodoBilling,
+  emailSender,
   rateLimitMax: env.RATE_LIMIT_API_MAX,
   mcpResource: env.STEPFIELD_MCP_RESOURCE,
   authOrigin,
@@ -311,6 +324,8 @@ app.get("/health", async (c) => {
           : "unconfigured",
       emailConfigured: Boolean(emailSender),
       vaultConfigured: Boolean(kekRing),
+      billingConfigured: dodoBilling.isConfigured(),
+      billingEnvironment: env.DODO_PAYMENTS_ENVIRONMENT,
       inngestConfigured: services.inngestEnabled,
       time: new Date().toISOString(),
     });
@@ -483,6 +498,8 @@ const server = serve(
       mcpResource: env.STEPFIELD_MCP_RESOURCE,
       emailConfigured: Boolean(emailSender),
       vaultConfigured: Boolean(kekRing),
+      billingConfigured: dodoBilling.isConfigured(),
+      billingEnvironment: env.DODO_PAYMENTS_ENVIRONMENT,
       inngestConfigured: services.inngestEnabled,
     });
   },

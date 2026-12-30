@@ -104,3 +104,18 @@ test("migration 0012 uses idempotent CREATE INDEX IF NOT EXISTS for telemetry qu
   assert.match(sql, /deployments_org_service_started_idx/i);
   assert.match(sql, /incidents_org_source_status_idx/i);
 });
+
+test("migration 0013 uses idempotent DDL for Dodo Payments billing tables and columns", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0013_dodo_payments_billing.sql"),
+    "utf8",
+  );
+  const addCols = sql.match(/ADD COLUMN\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(addCols.length, 0, "all ADD COLUMN statements in 0013 must use IF NOT EXISTS");
+  const createTables = sql.match(/CREATE TABLE\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createTables.length, 0, "all CREATE TABLE statements in 0013 must use IF NOT EXISTS");
+  const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0013 must use IF NOT EXISTS");
+  assert.match(sql, /billing_invoices/i);
+  assert.match(sql, /billing_webhook_events/i);
+});

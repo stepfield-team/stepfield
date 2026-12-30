@@ -8,6 +8,7 @@
     "./cn": "./src/cn.ts",
     "./logo": "./src/logo.tsx",
     "./button": "./src/button.tsx",
+    "./confetti": "./src/confetti.tsx",
     "./input": "./src/input.tsx",
     "./label": "./src/label.tsx",
     "./select": "./src/select.tsx",
@@ -28,10 +29,12 @@
     "react": ">=18"
   },
   "devDependencies": {
+    "@types/canvas-confetti": "^1.9.0",
     "@types/react": "^19.2.0",
     "typescript": "^7.1.2"
   },
   "dependencies": {
+    "canvas-confetti": "^1.9.4",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "lucide-react": "1.95.0",

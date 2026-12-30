@@ -48,8 +48,18 @@ const envSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
 
+  // Transactional Email (Resend)
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().min(3).default("Stepfield <auth@stepfield.dev>"),
+
+  // Billing (Dodo Payments — Merchant of Record)
+  DODO_PAYMENTS_API_KEY: z.string().optional(),
+  DODO_PAYMENTS_WEBHOOK_KEY: z.string().optional(),
+  DODO_PAYMENTS_ENVIRONMENT: z.enum(["test_mode", "live_mode"]).default("test_mode"),
+  DODO_PRODUCT_PRO_MONTHLY: z.string().optional(),
+  DODO_PRODUCT_PRO_ANNUAL: z.string().optional(),
+  DODO_PRODUCT_TEAM_MONTHLY: z.string().optional(),
+  DODO_PRODUCT_TEAM_ANNUAL: z.string().optional(),
 
   // Provider Integration OAuth / GitHub App credentials (strictly separate from Social Sign-In)
   GITHUB_APP_ID: z.string().optional(),

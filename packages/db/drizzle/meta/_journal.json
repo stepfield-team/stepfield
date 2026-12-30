@@ -92,6 +92,13 @@
       "when": 1798400000000,
       "tag": "0012_telemetry_query_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798450000000,
+      "tag": "0013_dodo_payments_billing",
+      "breakpoints": true
     }
   ]
 }

@@ -577,6 +577,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       scheduleInvalidate(["project-board", "services"]),
     );
     source.addEventListener("analytics.synced", () => scheduleInvalidate(["analytics"]));
+    source.addEventListener("billing.updated", () =>
+      scheduleInvalidate(["billing", "overview", "analytics"]),
+    );
     source.onerror = () => setLiveStatus("offline");
 
     return () => {

@@ -1,8 +1,28 @@
-import { PLAN_ENTITLEMENTS, PLAN_TIERS, type PlanTier } from "@stepfield/contracts/billing";
-import { Badge, Button, SegmentedTabs } from "@stepfield/ui";
+import {
+  PLAN_ENTITLEMENTS,
+  PLAN_RANK,
+  PLAN_TIERS,
+  type BillingCycle,
+  type BillingInvoice,
+  type PaidPlanTier,
+  type PlanTier,
+} from "@stepfield/contracts/billing";
+import {
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  SegmentedTabs,
+  toast,
+} from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
-import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Buildings from "reicon-react/icons/Buildings";
 import Check from "reicon-react/icons/Check";
 import CreditCard from "reicon-react/icons/CreditCard";
@@ -13,12 +33,15 @@ import Pulse from "reicon-react/icons/Pulse";
 import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import Users from "reicon-react/icons/Users";
 import { BillingSkeleton } from "~/components/section-skeletons";
-import { EmptyState } from "~/components/ui";
+import { EmptyState, StatusPill } from "~/components/ui";
+import {
+  UpgradeCelebrationDialog,
+  type UpgradeDialogPhase,
+} from "~/components/upgrade-celebration-dialog";
 import { api } from "~/lib/api";
 
 export type BillingSubTab = "overview" | "plan";
 type PlanSectionTab = "usage" | "invoices";
-type BillingCycle = "monthly" | "annual";
 
 function formatDate(raw: string | null | undefined): string {
   if (!raw) return "—";
@@ -29,6 +52,17 @@ function formatDate(raw: string | null | undefined): string {
     month: "short",
     year: "numeric",
   });
+}
+
+function formatCurrency(amountCents: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: currency.toUpperCase() || "USD",
+    }).format(amountCents / 100);
+  } catch {
+    return `${currency.toUpperCase()} ${(amountCents / 100).toFixed(2)}`;
+  }
 }
 
 function formatMembersLimit(val: number | null): string {
@@ -75,6 +109,7 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
       "Combined & project AI insights",
       "30-day logs & 90-day audit trail",
       "All 17 read-only providers",
+      "5m telemetry polling cadence",
     ],
   },
   team: {
@@ -83,36 +118,110 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
       "Per-workspace OAuth 2.1 MCP policies",
       "Unlimited orgs, projects & members",
       "365-day logs & audit retention",
+      "2m telemetry polling cadence",
     ],
   },
 };
 
-function InvoicesTable() {
+function InvoicesTable({ invoices }: { invoices: readonly BillingInvoice[] }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-sf-line bg-sf-panel">
       <table className="w-full min-w-130 text-left text-xs">
         <thead className="border-b border-sf-line bg-sf-inset/60 text-muted-foreground">
           <tr>
             <th className="px-4 py-2.5 font-medium">Date</th>
-            <th className="px-4 py-2.5 font-medium">Type</th>
+            <th className="px-4 py-2.5 font-medium">Plan</th>
             <th className="px-4 py-2.5 font-medium">Amount</th>
             <th className="px-4 py-2.5 font-medium">Status</th>
-            <th className="px-4 py-2.5 text-right font-medium">Invoice</th>
+            <th className="px-4 py-2.5 text-right font-medium">Receipt</th>
           </tr>
         </thead>
-        <tbody>
-          <tr>
-            <td
-              colSpan={5}
-              className="px-4 py-8 text-center text-xs text-muted-foreground"
-            >
-              No invoices yet
-            </td>
-          </tr>
+        <tbody className="divide-y divide-sf-line">
+          {invoices.length === 0 ? (
+            <tr>
+              <td
+                colSpan={5}
+                className="px-4 py-8 text-center text-xs text-muted-foreground"
+              >
+                No invoices yet
+              </td>
+            </tr>
+          ) : (
+            invoices.map((inv) => {
+              const planLabel = inv.plan ? PLAN_ENTITLEMENTS[inv.plan].name : "Subscription";
+              const cycleLabel =
+                inv.billingCycle === "annual"
+                  ? "Annual"
+                  : inv.billingCycle === "monthly"
+                    ? "Monthly"
+                    : null;
+              const pillStatus =
+                inv.status === "succeeded"
+                  ? "healthy"
+                  : inv.status === "failed"
+                    ? "error"
+                    : inv.status === "refunded"
+                      ? "canceled"
+                      : "building";
+              return (
+                <tr key={inv.id} className="hover:bg-sf-hover">
+                  <td className="px-4 py-3 font-mono tabular-nums text-foreground">
+                    {formatDate(inv.paidAt ?? inv.createdAt)}
+                  </td>
+                  <td className="px-4 py-3 text-foreground">
+                    <span className="font-medium">{planLabel}</span>
+                    {cycleLabel ? (
+                      <span className="ml-1.5 text-muted-foreground">· {cycleLabel}</span>
+                    ) : null}
+                  </td>
+                  <td className="px-4 py-3 font-mono tabular-nums text-foreground">
+                    {formatCurrency(inv.amountCents, inv.currency)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <StatusPill status={pillStatus} />
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {inv.invoiceUrl ? (
+                      <a
+                        href={inv.invoiceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
+                      >
+                        Receipt
+                        <ExternalLink className="size-3" aria-hidden />
+                      </a>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })
+          )}
         </tbody>
       </table>
     </div>
   );
+}
+
+function cleanCheckoutQueryParams() {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  for (const key of [
+    "checkout",
+    "targetPlan",
+    "cycle",
+    "subscription_id",
+    "payment_id",
+    "session_id",
+    "status",
+    "email",
+  ]) {
+    url.searchParams.delete(key);
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  window.history.replaceState({}, "", next);
 }
 
 export function BillingPanel({
@@ -128,14 +237,242 @@ export function BillingPanel({
   onSubTabChange: (next: BillingSubTab) => void;
   onViewMembers?: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [planSectionTab, setPlanSectionTab] = useState<PlanSectionTab>("usage");
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("annual");
   const plansSectionRef = useRef<HTMLDivElement>(null);
+
+  const [pendingChangeTarget, setPendingChangeTarget] = useState<{
+    plan: PaidPlanTier;
+    cycle: BillingCycle;
+  } | null>(null);
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+
+  const [celebrationState, setCelebrationState] = useState<{
+    open: boolean;
+    phase: UpgradeDialogPhase;
+    plan: PaidPlanTier;
+    cycle: BillingCycle | null;
+    params: { subscriptionId?: string; paymentId?: string; sessionId?: string };
+  }>({
+    open: false,
+    phase: "verifying",
+    plan: "pro",
+    cycle: null,
+    params: {},
+  });
+  const verifiedReturnRef = useRef(false);
 
   const billing = useQuery({
     queryKey: ["billing", orgId],
     queryFn: () => api.getBilling(orgId),
     enabled: Boolean(orgId),
+  });
+
+  const invalidateBillingScope = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["billing", orgId] });
+    void queryClient.invalidateQueries({ queryKey: ["overview", orgId] });
+    void queryClient.invalidateQueries({ queryKey: ["analytics", orgId] });
+  }, [queryClient, orgId]);
+
+  const runVerifyCheckout = useCallback(
+    async (
+      verifyParams: { subscriptionId?: string; paymentId?: string; sessionId?: string },
+      fallbackPlan: PaidPlanTier,
+      fallbackCycle: BillingCycle | null,
+      maxAttempts = 3,
+    ) => {
+      if (!orgId) return;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const res = await api.verifyBillingCheckout(verifyParams, orgId);
+          queryClient.setQueryData(["billing", orgId], res.summary);
+          invalidateBillingScope();
+
+          if (res.summary.plan !== "starter") {
+            setCelebrationState({
+              open: true,
+              phase: "upgraded",
+              plan: res.summary.plan,
+              cycle: res.summary.billingCycle ?? fallbackCycle,
+              params: verifyParams,
+            });
+            cleanCheckoutQueryParams();
+            return;
+          }
+        } catch (err) {
+          if (attempt === maxAttempts - 1) {
+            toast.error("Could not verify checkout", {
+              description: err instanceof Error ? err.message : "Please refresh shortly.",
+            });
+          }
+        }
+        if (attempt < maxAttempts - 1) {
+          await new Promise((r) => window.setTimeout(r, 1500));
+        }
+      }
+
+      setCelebrationState({
+        open: true,
+        phase: "pending",
+        plan: fallbackPlan,
+        cycle: fallbackCycle,
+        params: verifyParams,
+      });
+    },
+    [orgId, queryClient, invalidateBillingScope],
+  );
+
+  // Detect return from Dodo Payments hosted checkout once per mount
+  useEffect(() => {
+    if (typeof window === "undefined" || !orgId || verifiedReturnRef.current) return;
+    const sp = new URLSearchParams(window.location.search);
+    const checkout = sp.get("checkout");
+    if (!checkout) return;
+
+    verifiedReturnRef.current = true;
+
+    if (checkout === "cancelled") {
+      toast.info("Checkout canceled", {
+        description: "No charges were made. Your plan remains unchanged.",
+      });
+      cleanCheckoutQueryParams();
+      return;
+    }
+
+    if (checkout === "success") {
+      const rawTarget = sp.get("targetPlan");
+      const targetPlan: PaidPlanTier = rawTarget === "team" ? "team" : "pro";
+      const rawCycle = sp.get("cycle");
+      const cycle: BillingCycle | null =
+        rawCycle === "monthly" || rawCycle === "annual" ? rawCycle : null;
+      const subscriptionId = sp.get("subscription_id")?.trim() || undefined;
+      const paymentId = sp.get("payment_id")?.trim() || undefined;
+      const sessionId = sp.get("session_id")?.trim() || undefined;
+
+      if (!subscriptionId && !paymentId && !sessionId) {
+        cleanCheckoutQueryParams();
+        return;
+      }
+
+      setCelebrationState({
+        open: true,
+        phase: "verifying",
+        plan: targetPlan,
+        cycle,
+        params: { subscriptionId, paymentId, sessionId },
+      });
+
+      void runVerifyCheckout({ subscriptionId, paymentId, sessionId }, targetPlan, cycle);
+    }
+  }, [orgId, runVerifyCheckout]);
+
+  const checkoutMutation = useMutation({
+    mutationFn: (vars: { plan: PaidPlanTier; billingCycle: BillingCycle }) =>
+      api.createBillingCheckout(
+        {
+          plan: vars.plan,
+          billingCycle: vars.billingCycle,
+          returnPath:
+            typeof window !== "undefined" ? window.location.pathname : undefined,
+        },
+        orgId,
+      ),
+    onSuccess: (res) => {
+      if (typeof window !== "undefined") {
+        window.location.assign(res.checkoutUrl);
+      }
+    },
+    onError: (err) => {
+      toast.error("Could not start checkout", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
+    },
+  });
+
+  const changePlanMutation = useMutation({
+    mutationFn: (vars: { plan: PaidPlanTier; billingCycle: BillingCycle }) =>
+      api.changeBillingPlan(vars, orgId),
+    onSuccess: (res, vars) => {
+      setPendingChangeTarget(null);
+      if (res.mode === "checkout" && res.checkoutUrl) {
+        if (typeof window !== "undefined") {
+          window.location.assign(res.checkoutUrl);
+        }
+        return;
+      }
+      if (res.summary) {
+        queryClient.setQueryData(["billing", orgId], res.summary);
+      }
+      invalidateBillingScope();
+      if (res.upgraded) {
+        setCelebrationState({
+          open: true,
+          phase: "upgraded",
+          plan: vars.plan,
+          cycle: vars.billingCycle,
+          params: {},
+        });
+      } else {
+        toast.success("Subscription updated", {
+          description: `Switched to ${PLAN_ENTITLEMENTS[vars.plan].name} (${vars.billingCycle}).`,
+        });
+      }
+    },
+    onError: (err) => {
+      toast.error("Could not change plan", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
+    },
+  });
+
+  const portalMutation = useMutation({
+    mutationFn: () => api.createBillingPortal(orgId),
+    onSuccess: (res) => {
+      if (typeof window !== "undefined") {
+        window.open(res.url, "_blank", "noopener,noreferrer");
+      }
+    },
+    onError: (err) => {
+      toast.error("Could not open customer portal", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () => api.cancelBillingSubscription(orgId),
+    onSuccess: (res) => {
+      setCancelConfirmOpen(false);
+      queryClient.setQueryData(["billing", orgId], res.summary);
+      invalidateBillingScope();
+      toast.success("Cancellation scheduled", {
+        description: res.summary.currentPeriodEnd
+          ? `Paid limits remain active until ${formatDate(res.summary.currentPeriodEnd)}.`
+          : "Your subscription will not renew.",
+      });
+    },
+    onError: (err) => {
+      toast.error("Could not cancel subscription", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
+    },
+  });
+
+  const resumeMutation = useMutation({
+    mutationFn: () => api.resumeBillingSubscription(orgId),
+    onSuccess: (res) => {
+      queryClient.setQueryData(["billing", orgId], res.summary);
+      invalidateBillingScope();
+      toast.success("Subscription resumed", {
+        description: "Your plan will continue renewing automatically.",
+      });
+    },
+    onError: (err) => {
+      toast.error("Could not resume subscription", {
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
+    },
   });
 
   function scrollToPlans() {
@@ -147,6 +484,24 @@ export function BillingPanel({
       return;
     }
     plansSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function isProductReady(plan: PaidPlanTier, cycle: BillingCycle): boolean {
+    if (!billing.data?.checkoutEnabled) return false;
+    const avail = billing.data.availableProducts;
+    if (plan === "pro" && cycle === "monthly") return avail.proMonthly;
+    if (plan === "pro" && cycle === "annual") return avail.proAnnual;
+    if (plan === "team" && cycle === "monthly") return avail.teamMonthly;
+    return avail.teamAnnual;
+  }
+
+  function handleSelectPaidPlan(plan: PaidPlanTier, cycle: BillingCycle) {
+    if (!billing.data) return;
+    if (billing.data.hasActiveSubscription) {
+      setPendingChangeTarget({ plan, cycle });
+      return;
+    }
+    checkoutMutation.mutate({ plan, billingCycle: cycle });
   }
 
   if (billing.isLoading) {
@@ -203,6 +558,13 @@ export function BillingPanel({
     },
   ];
 
+  const isBusy =
+    checkoutMutation.isPending ||
+    changePlanMutation.isPending ||
+    portalMutation.isPending ||
+    cancelMutation.isPending ||
+    resumeMutation.isPending;
+
   return (
     <div className="space-y-5">
       {/* Sub-tabs: Overview | Plan */}
@@ -223,19 +585,33 @@ export function BillingPanel({
           <div className="grid gap-3.5 md:grid-cols-2">
             <div className="flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-5">
               <div>
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <CreditCard size={14} aria-hidden />
-                  <span>Plan</span>
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-2">
+                    <CreditCard size={14} aria-hidden />
+                    <span>Plan</span>
+                  </span>
+                  {data.environment === "test_mode" && data.checkoutEnabled ? (
+                    <Badge variant="neutral" size="sm">
+                      Test mode
+                    </Badge>
+                  ) : null}
                 </div>
                 <p className="mt-2.5 text-xl font-medium tracking-[-0.02em] text-foreground">
                   {data.planName} plan
+                  {data.billingCycle ? (
+                    <span className="ml-2 text-xs font-normal capitalize text-muted-foreground">
+                      · {data.billingCycle}
+                    </span>
+                  ) : null}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {data.currentPeriodEnd
-                    ? `Next bill on ${formatDate(data.currentPeriodEnd)}`
-                    : data.plan === "starter"
-                      ? "Free tier · no renewal date"
-                      : `Status: ${data.status}`}
+                  {data.cancelAtPeriodEnd && data.currentPeriodEnd
+                    ? `Cancels on ${formatDate(data.currentPeriodEnd)}`
+                    : data.currentPeriodEnd
+                      ? `Next bill on ${formatDate(data.currentPeriodEnd)}`
+                      : data.plan === "starter"
+                        ? "Free tier · no renewal date"
+                        : `Status: ${data.status}`}
                 </p>
 
                 <div className="mt-4 space-y-3">
@@ -272,19 +648,29 @@ export function BillingPanel({
                 <Button variant="secondary" size="sm" onClick={() => onSubTabChange("plan")}>
                   View plan
                 </Button>
-                <button
-                  type="button"
-                  onClick={scrollToPlans}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
-                >
-                  <Crown
-                    size={13}
-                    weight="Filled"
-                    className="text-[#d98a1c]"
-                    aria-hidden
-                  />
-                  <span>{data.planName === "Team" ? "View plans" : "Upgrade plan"}</span>
-                </button>
+                {data.cancelAtPeriodEnd && data.canManageBilling ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={() => resumeMutation.mutate()}
+                  >
+                    {resumeMutation.isPending ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                    ) : null}
+                    Resume plan
+                  </Button>
+                ) : (
+                  <Button variant="primary" size="sm" onClick={scrollToPlans}>
+                    <Crown
+                      size={13}
+                      weight="Filled"
+                      className="text-[#d98a1c]"
+                      aria-hidden
+                    />
+                    <span>{data.planName === "Team" ? "Manage plan" : "Upgrade plan"}</span>
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -346,24 +732,53 @@ export function BillingPanel({
             </div>
           </div>
 
-          {/* Payment method strip */}
+          {/* Payment method & Merchant of Record strip */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sf-line bg-sf-panel px-5 py-4">
             <div className="flex items-center gap-3">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-sf-line bg-sf-inset text-muted-foreground">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-sf-line bg-sf-inset text-muted-foreground">
                 <CreditCard size={15} aria-hidden />
               </span>
               <div>
                 <p className="text-[13px] font-medium text-foreground">
-                  No payment method on file
+                  {data.hasCustomerPortal
+                    ? "Managed by Dodo Payments"
+                    : "Dodo Payments checkout"}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Self-serve Stripe checkout will connect directly to Pro and Team plans.
+                  {!data.canManageBilling
+                    ? "Ask a workspace owner or admin to update billing or payment methods."
+                    : data.hasCustomerPortal
+                      ? "Update payment methods, download GST/VAT invoices, or review billing details."
+                      : data.checkoutEnabled
+                        ? "Supports global cards, UPI, RuPay, and automatic VAT/GST invoices."
+                        : "Add DODO_PAYMENTS_API_KEY and Dodo product IDs on the API to enable checkout."}
                 </p>
               </div>
             </div>
-            <Button variant="secondary" size="sm" disabled>
-              Coming soon
-            </Button>
+
+            {data.hasCustomerPortal && data.canManageBilling ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isBusy}
+                onClick={() => portalMutation.mutate()}
+              >
+                {portalMutation.isPending ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                ) : (
+                  <ExternalLink className="size-3.5" aria-hidden />
+                )}
+                Customer portal
+              </Button>
+            ) : data.canManageBilling && data.checkoutEnabled ? (
+              <Button variant="secondary" size="sm" onClick={scrollToPlans}>
+                Choose a plan
+              </Button>
+            ) : (
+              <Button variant="secondary" size="sm" disabled>
+                {data.canManageBilling ? "Setup required" : "Read-only"}
+              </Button>
+            )}
           </div>
 
           {/* Latest invoices */}
@@ -371,21 +786,26 @@ export function BillingPanel({
             <h3 className="mb-2.5 text-[14px] font-medium text-foreground">
               Latest invoices
             </h3>
-            <InvoicesTable />
+            <InvoicesTable invoices={data.invoices} />
           </div>
         </div>
       ) : (
-        /* Plan sub-tab: Plan summary card + Usage/Invoices toggle + Reference-styled Plans cards */
+        /* Plan sub-tab */
         <div className="space-y-6">
           <div className="rounded-xl border border-sf-line bg-sf-panel p-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3.5">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-sf-line bg-sf-elevated text-foreground">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-sf-line bg-sf-elevated text-foreground">
                   <StepfieldMark size={18} />
                 </span>
                 <div>
                   <h3 className="text-[16px] font-medium text-foreground">
                     {data.planName} plan
+                    {data.billingCycle ? (
+                      <span className="ml-2 text-xs font-normal capitalize text-muted-foreground">
+                        · {data.billingCycle}
+                      </span>
+                    ) : null}
                   </h3>
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     {PLAN_ENTITLEMENTS[data.plan].tagline}
@@ -393,19 +813,54 @@ export function BillingPanel({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={scrollToPlans}
-                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
-              >
-                <Crown
-                  size={13}
-                  weight="Filled"
-                  className="text-[#d98a1c]"
-                  aria-hidden
-                />
-                <span>{data.planName === "Team" ? "Compare plans" : "Upgrade plan"}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {data.hasCustomerPortal && data.canManageBilling ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isBusy}
+                    onClick={() => portalMutation.mutate()}
+                  >
+                    <ExternalLink className="size-3.5" aria-hidden />
+                    Customer portal
+                  </Button>
+                ) : null}
+
+                {data.hasActiveSubscription && data.canManageBilling ? (
+                  data.cancelAtPeriodEnd ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={isBusy}
+                      onClick={() => resumeMutation.mutate()}
+                    >
+                      {resumeMutation.isPending ? (
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                      ) : null}
+                      Resume subscription
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={isBusy}
+                      onClick={() => setCancelConfirmOpen(true)}
+                    >
+                      Cancel subscription
+                    </Button>
+                  )
+                ) : (
+                  <Button variant="primary" size="sm" onClick={scrollToPlans}>
+                    <Crown
+                      size={13}
+                      weight="Filled"
+                      className="text-[#d98a1c]"
+                      aria-hidden
+                    />
+                    <span>{data.planName === "Team" ? "Compare plans" : "Upgrade plan"}</span>
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div className="my-4 h-px bg-sf-line" />
@@ -413,14 +868,18 @@ export function BillingPanel({
             <div className="grid gap-4 text-xs sm:grid-cols-3">
               <div>
                 <p className="text-muted-foreground">Current status</p>
-                <p className="mt-1 font-medium capitalize text-foreground">{data.status}</p>
+                <p className="mt-1 font-medium capitalize text-foreground">
+                  {data.cancelAtPeriodEnd ? "Canceling at period end" : data.status}
+                </p>
               </div>
               <div>
                 <p className="text-muted-foreground">Billing cycle</p>
                 <p className="mt-1 font-medium text-foreground">
-                  {data.currentPeriodEnd
-                    ? `Renews ${formatDate(data.currentPeriodEnd)}`
-                    : "Free forever"}
+                  {data.cancelAtPeriodEnd && data.currentPeriodEnd
+                    ? `Ends ${formatDate(data.currentPeriodEnd)}`
+                    : data.currentPeriodEnd
+                      ? `Renews ${formatDate(data.currentPeriodEnd)}`
+                      : "Free forever"}
                 </p>
               </div>
               <div>
@@ -438,27 +897,16 @@ export function BillingPanel({
               <h3 className="text-[15px] font-medium text-foreground">
                 {planSectionTab === "usage" ? "Usage in this plan" : "Invoices"}
               </h3>
-              <div className="inline-flex items-center rounded-xl border border-sf-line bg-sf-inset p-0.5">
-                {(
-                  [
-                    { id: "usage" as const, label: "Usage" },
-                    { id: "invoices" as const, label: "Invoices" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setPlanSectionTab(opt.id)}
-                    className={`h-7 cursor-pointer rounded-[10px] px-3 text-xs font-medium transition-colors ${
-                      planSectionTab === opt.id
-                        ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                ariaLabel="Plan details view"
+                size="xs"
+                value={planSectionTab}
+                onValueChange={setPlanSectionTab}
+                items={[
+                  { id: "usage", label: "Usage" },
+                  { id: "invoices", label: "Invoices", count: data.invoices.length || undefined },
+                ]}
+              />
             </div>
 
             {planSectionTab === "usage" ? (
@@ -520,16 +968,16 @@ export function BillingPanel({
                 </table>
               </div>
             ) : (
-              <InvoicesTable />
+              <InvoicesTable invoices={data.invoices} />
             )}
           </div>
 
-          {/* Plans section — unified 3-column comparison matching reference */}
+          {/* Plans section */}
           <div ref={plansSectionRef} className="scroll-mt-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[15px] font-medium text-foreground">Plans</h3>
               <p className="text-xs text-muted-foreground">
-                Self-serve Stripe checkout will connect directly to these tiers.
+                Checkout, UPI, global cards &amp; VAT/GST handled by Dodo Payments.
               </p>
             </div>
 
@@ -537,16 +985,40 @@ export function BillingPanel({
               <div className="grid divide-y divide-sf-line md:grid-cols-3 md:divide-x md:divide-y-0">
                 {PLAN_TIERS.map((tierId: PlanTier) => {
                   const tier = PLAN_ENTITLEMENTS[tierId];
-                  const isCurrent = data.plan === tier.id;
+                  const isPaid = tier.id !== "starter";
+                  const isCurrentExact =
+                    data.plan === tier.id &&
+                    (!isPaid || !data.billingCycle || data.billingCycle === billingCycle);
                   const isRecommended = tier.id === "pro";
-                  const isPaid = tier.monthlyPriceUsd > 0;
                   const displayPrice =
                     billingCycle === "annual" ? tier.yearlyPriceUsd : tier.monthlyPriceUsd;
                   const features = PLAN_FEATURES[tier.id];
+                  const productAvailable =
+                    tier.id === "starter" ? false : isProductReady(tier.id, billingCycle);
+                  const isUpgrade = PLAN_RANK[tier.id] > PLAN_RANK[data.plan];
+                  const isSamePlanCycleSwitch =
+                    isPaid && data.plan === tier.id && Boolean(data.billingCycle) && data.billingCycle !== billingCycle;
+
+                  const isPendingThisTier =
+                    (checkoutMutation.isPending &&
+                      checkoutMutation.variables?.plan === tier.id) ||
+                    (changePlanMutation.isPending &&
+                      changePlanMutation.variables?.plan === tier.id);
+
+                  const ctaLabel = isCurrentExact
+                    ? "Current plan"
+                    : !isPaid
+                      ? data.hasActiveSubscription
+                        ? "Cancel via portal"
+                        : "Current plan"
+                      : isSamePlanCycleSwitch
+                        ? `Switch to ${billingCycle === "annual" ? "Annual" : "Monthly"}`
+                        : isUpgrade
+                          ? `Upgrade to ${tier.name}`
+                          : `Switch to ${tier.name}`;
 
                   return (
                     <div key={tier.id} className="flex flex-col p-5">
-                      {/* Header */}
                       <div className="flex items-center gap-2">
                         <h4 className="text-[16px] font-medium tracking-[-0.015em] text-foreground">
                           {tier.name}
@@ -562,34 +1034,19 @@ export function BillingPanel({
                         {tier.tagline}
                       </p>
 
-                      {/* Cycle toggle or Free forever label */}
+                      {/* Cycle toggle */}
                       <div className="mt-4 flex h-7 items-center">
                         {isPaid ? (
-                          <div className="inline-flex items-center rounded-lg border border-sf-line bg-sf-inset p-0.5">
-                            {(
-                              [
-                                { id: "monthly" as const, label: "Monthly" },
-                                { id: "annual" as const, label: "Annual (Save 20%)" },
-                              ] as const
-                            ).map((opt) => {
-                              const active = billingCycle === opt.id;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  aria-pressed={active}
-                                  onClick={() => setBillingCycle(opt.id)}
-                                  className={`h-6 cursor-pointer rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors ${
-                                    active
-                                      ? "bg-sf-elevated text-foreground ring-1 ring-sf-line-strong"
-                                      : "text-muted-foreground hover:text-foreground"
-                                  }`}
-                                >
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
-                          </div>
+                          <SegmentedTabs
+                            ariaLabel="Billing cycle"
+                            size="xs"
+                            value={billingCycle}
+                            onValueChange={setBillingCycle}
+                            items={[
+                              { id: "monthly", label: "Monthly" },
+                              { id: "annual", label: "Annual (-20%)" },
+                            ]}
+                          />
                         ) : (
                           <span className="text-xs text-muted-foreground">Free forever</span>
                         )}
@@ -654,29 +1111,49 @@ export function BillingPanel({
 
                       {/* Action button */}
                       <div className="mt-4">
-                        {isCurrent ? (
-                          <button
-                            type="button"
-                            disabled
-                            className="flex h-9 w-full cursor-not-allowed items-center justify-center rounded-lg border border-sf-line bg-sf-elevated text-xs font-medium text-muted-foreground"
+                        {isCurrentExact || tier.id === "starter" ? (
+                          <Button
+                            variant="secondary"
+                            size="md"
+                            className="w-full"
+                            disabled={isCurrentExact || !data.canManageBilling || !data.hasActiveSubscription}
+                            onClick={() => {
+                              if (tier.id === "starter" && data.hasActiveSubscription) {
+                                setCancelConfirmOpen(true);
+                              }
+                            }}
                           >
-                            Current plan
-                          </button>
+                            {ctaLabel}
+                          </Button>
                         ) : (
-                          <button
-                            type="button"
-                            disabled
-                            title="Self-serve checkout coming soon"
-                            className="flex h-9 w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-lg bg-foreground text-xs font-medium text-background opacity-85"
+                          <Button
+                            variant={isUpgrade ? "primary" : "secondary"}
+                            size="md"
+                            className="w-full"
+                            disabled={
+                              !data.canManageBilling || !productAvailable || isBusy
+                            }
+                            title={
+                              !data.canManageBilling
+                                ? "Only workspace owners and admins can change plans"
+                                : !productAvailable
+                                  ? "Configure Dodo product ID on the API to enable checkout"
+                                  : undefined
+                            }
+                            onClick={() => handleSelectPaidPlan(tier.id as PaidPlanTier, billingCycle)}
                           >
-                            <Crown
-                              size={13}
-                              weight="Filled"
-                              className="text-[#d98a1c]"
-                              aria-hidden
-                            />
-                            <span>Upgrade to {tier.name}</span>
-                          </button>
+                            {isPendingThisTier ? (
+                              <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                            ) : isUpgrade ? (
+                              <Crown
+                                size={13}
+                                weight="Filled"
+                                className="text-[#d98a1c]"
+                                aria-hidden
+                              />
+                            ) : null}
+                            <span>{ctaLabel}</span>
+                          </Button>
                         )}
                       </div>
 
@@ -705,7 +1182,6 @@ export function BillingPanel({
                 })}
               </div>
 
-              {/* Included on every plan strip */}
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-sf-line bg-sf-inset/50 px-5 py-3 text-xs">
                 <span className="font-medium text-foreground">On every plan</span>
                 {[
@@ -724,6 +1200,116 @@ export function BillingPanel({
           </div>
         </div>
       )}
+
+      {/* Plan Change Confirmation Dialog (for existing active subscriptions) */}
+      <Dialog
+        open={Boolean(pendingChangeTarget)}
+        onOpenChange={(open) => {
+          if (!open) setPendingChangeTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          {pendingChangeTarget ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  Switch to {PLAN_ENTITLEMENTS[pendingChangeTarget.plan].name}
+                </DialogTitle>
+                <DialogDescription>
+                  Updates {orgName} to{" "}
+                  {PLAN_ENTITLEMENTS[pendingChangeTarget.plan].name} (
+                  {pendingChangeTarget.cycle} at $
+                  {pendingChangeTarget.cycle === "annual"
+                    ? PLAN_ENTITLEMENTS[pendingChangeTarget.plan].yearlyPriceUsd
+                    : PLAN_ENTITLEMENTS[pendingChangeTarget.plan].monthlyPriceUsd}
+                  /mo). Dodo Payments applies proration automatically.
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={changePlanMutation.isPending}
+                  onClick={() => setPendingChangeTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={changePlanMutation.isPending}
+                  onClick={() =>
+                    changePlanMutation.mutate({
+                      plan: pendingChangeTarget.plan,
+                      billingCycle: pendingChangeTarget.cycle,
+                    })
+                  }
+                >
+                  {changePlanMutation.isPending ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                  ) : null}
+                  Confirm change
+                </Button>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* Cancel Subscription Confirmation Dialog */}
+      <Dialog open={cancelConfirmOpen} onOpenChange={setCancelConfirmOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Cancel subscription?</DialogTitle>
+            <DialogDescription>
+              {data.currentPeriodEnd
+                ? `${orgName} will keep all ${data.planName} limits until ${formatDate(data.currentPeriodEnd)}, then return to the Starter plan.`
+                : `${orgName} will stop renewing and return to the Starter plan at the end of the current cycle.`}{" "}
+              Your projects and read-only connections stay intact.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={cancelMutation.isPending}
+              onClick={() => setCancelConfirmOpen(false)}
+            >
+              Keep plan
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={cancelMutation.isPending}
+              onClick={() => cancelMutation.mutate()}
+            >
+              {cancelMutation.isPending ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              ) : null}
+              Schedule cancellation
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MagicUI Confetti Upgrade Celebration Dialog */}
+      <UpgradeCelebrationDialog
+        open={celebrationState.open}
+        onOpenChange={(open) => setCelebrationState((prev) => ({ ...prev, open }))}
+        phase={celebrationState.phase}
+        plan={celebrationState.plan}
+        billingCycle={celebrationState.cycle}
+        orgName={orgName}
+        isRetrying={false}
+        onRetryVerify={() =>
+          void runVerifyCheckout(
+            celebrationState.params,
+            celebrationState.plan,
+            celebrationState.cycle,
+            1,
+          )
+        }
+      />
     </div>
   );
 }

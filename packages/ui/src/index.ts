@@ -2,6 +2,14 @@ export { cn } from "./cn";
 export { Badge, badgeVariants, type BadgeProps } from "./badge";
 export { Button, ButtonGroup, buttonVariants, type ButtonProps } from "./button";
 export {
+  Confetti,
+  ConfettiButton,
+  STEPFIELD_CONFETTI_COLORS,
+  fireUpgradeCelebration,
+  type ConfettiButtonProps,
+  type ConfettiRef,
+} from "./confetti";
+export {
   SegmentedTabs,
   type SegmentedTabItem,
   type SegmentedTabsProps,

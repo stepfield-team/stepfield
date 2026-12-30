@@ -267,6 +267,7 @@ export const StreamEventSchema = z.object({
     "audit.recorded",
     "topology.updated",
     "analytics.synced",
+    "billing.updated",
   ]),
   organizationId: z.string(),
   timestamp: z.string(),
