@@ -1,4 +1,4 @@
-import type { AnalyticsRange } from "@stepfield/contracts";
+import type { AnalyticsGranularity } from "@stepfield/contracts";
 import {
   Button,
   Card,
@@ -39,6 +39,13 @@ import {
 } from "~/components/charts/bento-charts";
 import { formatMs } from "~/components/charts/telemetry-charts";
 import { CreateProjectDialog } from "~/components/create-project-dialog";
+import {
+  DateRangePicker,
+  defaultGranularityForSelection,
+  formatDateRangeLabel,
+  formatDateRangePhrase,
+  type DateRangeSelection,
+} from "~/components/date-range-picker";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { OverviewSkeleton } from "~/components/section-skeletons";
 import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
@@ -82,12 +89,33 @@ export function OverviewPage() {
   const wsHref = (section: string) =>
     activeSlug ? buildWorkspacePath(activeSlug, section) : `/${section}`;
 
-  const [range, setRange] = useState<AnalyticsRange>("7d");
+  const [dateSelection, setDateSelection] = useState<DateRangeSelection>({ range: "14d" });
+  const [granularity, setGranularity] = useState<AnalyticsGranularity>("day");
   const [createOpen, setCreateOpen] = useState(false);
 
+  const handleDateSelectionChange = (next: DateRangeSelection) => {
+    setDateSelection(next);
+    setGranularity(defaultGranularityForSelection(next));
+  };
+
+  const windowQueryKey = [
+    "analytics",
+    orgId,
+    "all",
+    dateSelection.range,
+    dateSelection.from ?? "",
+    dateSelection.to ?? "",
+    granularity,
+  ] as const;
+
   const analyticsQuery = useQuery({
-    queryKey: ["analytics", orgId, "all", range],
-    queryFn: () => api.getAnalyticsSummary(range, null, orgId),
+    queryKey: windowQueryKey,
+    queryFn: () =>
+      api.getAnalyticsSummary(dateSelection.range, null, orgId, {
+        from: dateSelection.from,
+        to: dateSelection.to,
+        granularity,
+      }),
     enabled: Boolean(session?.user && orgId),
   });
 
@@ -104,9 +132,14 @@ export function OverviewPage() {
   });
 
   const refreshMutation = useMutation({
-    mutationFn: () => api.refreshAnalytics(range, null, orgId),
+    mutationFn: () =>
+      api.refreshAnalytics(dateSelection.range, null, orgId, {
+        from: dateSelection.from,
+        to: dateSelection.to,
+        granularity,
+      }),
     onSuccess: (res) => {
-      queryClient.setQueryData(["analytics", orgId, "all", range], res.summary);
+      queryClient.setQueryData(windowQueryKey, res.summary);
       void queryClient.invalidateQueries({ queryKey: ["overview", orgId] });
       const firstErr = res.sync.providerErrors?.[0];
       if (firstErr) {
@@ -115,7 +148,7 @@ export function OverviewPage() {
         });
       } else {
         toast.success("Workspace synced", {
-          description: `Updated metrics for the last ${range}.`,
+          description: `Updated metrics for ${formatDateRangePhrase(dateSelection)}.`,
         });
       }
     },
@@ -148,6 +181,9 @@ export function OverviewPage() {
     };
   }, [recentDeps]);
 
+  const rangeShortLabel =
+    dateSelection.range === "custom" ? formatDateRangeLabel(dateSelection) : dateSelection.range;
+
   const workspaceTrend = useMemo(() => {
     if (!summary) return null;
     if (summary.httpApi.series.some((p) => p.requests > 0)) {
@@ -155,9 +191,9 @@ export function OverviewPage() {
       const base = buildBaseline(raw);
       return {
         title: "Request volume",
-        subtitle: `Combined HTTP traffic across all projects (${range})`,
+        subtitle: `Combined HTTP traffic across all projects (${rangeShortLabel})`,
         headlineValue: formatCompactNumber(summary.httpApi.totalRequests),
-        headlineUnit: `requests in ${range}`,
+        headlineUnit: `requests in ${rangeShortLabel}`,
         deltaText:
           summary.httpApi.errorRatePct !== null
             ? `${summary.httpApi.errorRatePct}% error rate`
@@ -182,11 +218,13 @@ export function OverviewPage() {
       const base = buildBaseline(raw);
       return {
         title: "Fleet CPU utilization",
-        subtitle: `Average container CPU across all projects (${range})`,
+        subtitle: `Average container CPU across all projects (${rangeShortLabel})`,
         headlineValue:
           summary.compute.avgCpuPct !== null ? `${summary.compute.avgCpuPct}%` : "—",
         headlineUnit:
-          summary.compute.peakCpuPct !== null ? `peak ${summary.compute.peakCpuPct}%` : `in ${range}`,
+          summary.compute.peakCpuPct !== null
+            ? `peak ${summary.compute.peakCpuPct}%`
+            : `in ${rangeShortLabel}`,
         deltaText:
           summary.compute.peakCpuPct !== null && summary.compute.peakCpuPct >= 80
             ? "High peak"
@@ -210,9 +248,9 @@ export function OverviewPage() {
     const base = buildBaseline(raw);
     return {
       title: "Release activity",
-      subtitle: `Deployments across all mapped projects (${range})`,
+      subtitle: `Deployments across all mapped projects (${rangeShortLabel})`,
       headlineValue: String(summary.kpis.totalDeployments),
-      headlineUnit: `deployments in ${range}`,
+      headlineUnit: `deployments in ${rangeShortLabel}`,
       deltaText:
         summary.kpis.deploySuccessRate !== null
           ? `${summary.kpis.deploySuccessRate}% ready`
@@ -230,7 +268,7 @@ export function OverviewPage() {
       ),
       valueFormatter: (v: number) => `${Math.round(v)} deploys`,
     };
-  }, [summary, range]);
+  }, [summary, rangeShortLabel]);
 
   const breakdownRows = useMemo<BreakdownRow[]>(() => {
     if (!summary) return [];
@@ -320,17 +358,20 @@ export function OverviewPage() {
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap shrink-0 items-center gap-2">
+          <DateRangePicker
+            value={dateSelection}
+            onChange={handleDateSelectionChange}
+          />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 variant="secondary"
                 size="icon-sm"
-                pill
                 aria-label="Refresh workspace telemetry"
                 disabled={refreshMutation.isPending}
                 onClick={() => refreshMutation.mutate()}
-                className="border-sf-line bg-sf-control hover:border-sf-line-strong hover:bg-sf-hover"
+                className="border-sf-line-strong bg-sf-control hover:bg-sf-hover"
               >
                 <RefreshCw
                   className={`size-3.5 ${refreshMutation.isPending ? "animate-spin" : ""}`}
@@ -340,7 +381,7 @@ export function OverviewPage() {
             </TooltipTrigger>
             <TooltipContent side="bottom">Refresh telemetry</TooltipContent>
           </Tooltip>
-          <Button variant="primary" size="sm" pill onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
             <FolderPlus className="size-3.5" aria-hidden />
             New project
           </Button>
@@ -394,7 +435,7 @@ export function OverviewPage() {
               deltaTone={
                 (summary.httpApi.errorRatePct ?? 0) >= 2 ? "negative" : "positive"
               }
-              note={`last ${range}`}
+              note={formatDateRangePhrase(dateSelection)}
               icon={
                 summary.httpApi.totalRequests > 0 ? (
                   <Globe className="size-4" aria-hidden />
@@ -474,8 +515,8 @@ export function OverviewPage() {
                   deltaTone={workspaceTrend.deltaTone}
                   series={workspaceTrend.series}
                   valueFormatter={workspaceTrend.valueFormatter}
-                  range={range}
-                  onRangeChange={setRange}
+                  granularity={granularity}
+                  onGranularityChange={setGranularity}
                 />
               </div>
 
@@ -503,7 +544,7 @@ export function OverviewPage() {
               title={summary.httpApi.endpoints.length > 0 ? "Top routes" : "Projects share"}
               subtitle={
                 summary.httpApi.endpoints.length > 0
-                  ? `Requests by endpoint (${range})`
+                  ? `Requests by endpoint (${rangeShortLabel})`
                   : "Activity across workspace projects"
               }
               actionLabel={summary.httpApi.endpoints.length > 0 ? "Logs" : "All"}
@@ -516,7 +557,7 @@ export function OverviewPage() {
             <ActivityHeatmapCard
               title="Activity"
               heatmap={summary.activityHeatmap}
-              rangeLabel={range === "24h" ? "Last 24h" : range === "7d" ? "This week" : "Last 30d"}
+              rangeLabel={formatDateRangeLabel(dateSelection)}
             />
             <HatchedLatencyBarCard
               title="Latency"

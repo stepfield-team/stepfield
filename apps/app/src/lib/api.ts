@@ -1,5 +1,6 @@
 import type {
   AgentPolicy,
+  AnalyticsGranularity,
   AnalyticsRange,
   AnalyticsSummary,
   AuditEvent,
@@ -303,15 +304,21 @@ export const api = {
 
   // Unified Analytics (All Projects Combined & Project-Wise)
   getAnalyticsSummary: (
-    range: AnalyticsRange = "7d",
+    range: AnalyticsRange = "14d",
     projectId?: string | null,
     orgId?: string,
-  ) =>
-    apiRequest<AnalyticsSummary>(
-      withProject("/api/v1/analytics/summary", projectId, { range }),
+    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity },
+  ) => {
+    const extra: Record<string, string | number> = { range };
+    if (windowOpts?.from) extra.from = windowOpts.from;
+    if (windowOpts?.to) extra.to = windowOpts.to;
+    if (windowOpts?.granularity) extra.granularity = windowOpts.granularity;
+    return apiRequest<AnalyticsSummary>(
+      withProject("/api/v1/analytics/summary", projectId, extra),
       {},
       orgId,
-    ),
+    );
+  },
   getServiceMetrics: (
     serviceId: string,
     range: AnalyticsRange = "24h",
@@ -323,11 +330,16 @@ export const api = {
       orgId,
     ),
   refreshAnalytics: (
-    range: AnalyticsRange = "7d",
+    range: AnalyticsRange = "14d",
     projectId?: string | null,
     orgId?: string,
-  ) =>
-    apiRequest<{
+    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity },
+  ) => {
+    const extra: Record<string, string | number> = { range };
+    if (windowOpts?.from) extra.from = windowOpts.from;
+    if (windowOpts?.to) extra.to = windowOpts.to;
+    if (windowOpts?.granularity) extra.granularity = windowOpts.granularity;
+    return apiRequest<{
       sync: {
         ok: boolean;
         metricsWritten?: number;
@@ -340,11 +352,12 @@ export const api = {
       };
       summary: AnalyticsSummary;
     }>(
-      withProject("/api/v1/analytics/refresh", projectId, { range }),
+      withProject("/api/v1/analytics/refresh", projectId, extra),
       { method: "POST" },
       orgId,
       45_000,
-    ),
+    );
+  },
 
   // Read-Only Project Infra Board (Map & Observe Live Production Infrastructure)
   getProjectBoard: (projectIdOrSlug: string, orgId?: string) =>

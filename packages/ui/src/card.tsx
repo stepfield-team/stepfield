@@ -8,7 +8,7 @@ export const cardVariants = cva("border text-foreground", {
       default: "rounded-xl border-border bg-card",
       modal:
         "rounded-2xl border-[var(--sf-line-strong,rgba(255,255,255,0.1))] bg-[var(--sf-popover,#141413)] shadow-[0_28px_72px_-20px_rgba(0,0,0,0.45)]",
-      subtle: "rounded-xl border-white/8 bg-muted/40",
+      subtle: "rounded-xl border-[var(--sf-line,rgba(255,255,255,0.08))] bg-[var(--sf-inset,var(--muted))]",
     },
     padding: {
       none: "p-0",

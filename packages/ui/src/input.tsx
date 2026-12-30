@@ -7,9 +7,9 @@ export const inputVariants = cva(
   {
     variants: {
       size: {
-        sm: "h-8 rounded-lg px-2.5 text-xs",
-        md: "h-9 rounded-lg px-3 text-[13px]",
-        lg: "h-10 rounded-lg px-3.5 text-sm",
+        sm: "h-8 rounded-xl px-2.5 text-xs",
+        md: "h-9 rounded-xl px-3 text-[13px]",
+        lg: "h-10 rounded-xl px-3.5 text-sm",
       },
       pill: {
         true: "rounded-full px-4",
@@ -63,9 +63,9 @@ export const inputGroupVariants = cva(
   {
     variants: {
       size: {
-        sm: "h-8 rounded-lg px-2.5 text-xs",
-        md: "h-9 rounded-lg px-3 text-[13px]",
-        lg: "h-10 rounded-lg px-3.5 text-sm",
+        sm: "h-8 rounded-xl px-2.5 text-xs",
+        md: "h-9 rounded-xl px-3 text-[13px]",
+        lg: "h-10 rounded-xl px-3.5 text-sm",
       },
     },
     defaultVariants: {

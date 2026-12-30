@@ -1,6 +1,8 @@
 import {
+  AnalyticsGranularitySchema,
   AnalyticsRangeSchema,
   type ActiveSpike,
+  type AnalyticsGranularity,
   type AnalyticsModuleId,
   type AnalyticsRange,
   type AnalyticsSummary,
@@ -21,7 +23,7 @@ import {
   spendSnapshots,
   syntheticProbes,
 } from "@stepfield/db/schema";
-import { and, desc, eq, gte, inArray, isNotNull, ne, or } from "@stepfield/db/operators";
+import { and, desc, eq, gte, inArray, isNotNull, lte, ne, or } from "@stepfield/db/operators";
 import type { TelemetryMetricName, VmSeriesResult } from "@stepfield/telemetry";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
@@ -46,53 +48,149 @@ const SPEND_PROVIDERS: readonly ProviderId[] = [
   "supabase",
 ];
 
-function requestedDays(range: AnalyticsRange): number {
-  return range === "24h" ? 1 : range === "7d" ? 7 : 30;
+export interface AnalyticsWindowOptions {
+  from?: string | null;
+  to?: string | null;
+  granularity?: AnalyticsGranularity | null;
 }
 
-function buildBuckets(
-  range: AnalyticsRange,
-  maxDays: number,
-): Array<{ key: string; label: string; start: Date }> {
-  const now = new Date();
-  const buckets: Array<{ key: string; label: string; start: Date }> = [];
+function requestedDays(range: AnalyticsRange): number {
+  switch (range) {
+    case "24h":
+      return 1;
+    case "7d":
+      return 7;
+    case "14d":
+      return 14;
+    case "30d":
+      return 30;
+    case "90d":
+      return 90;
+    default:
+      return 14;
+  }
+}
 
-  if (range === "24h") {
-    const endHour = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()),
-    );
-    for (let i = 23; i >= 0; i--) {
-      const dt = new Date(endHour.getTime() - i * 3_600_000);
-      buckets.push({
-        key: dt.toISOString().slice(0, 13),
-        label: `${String(dt.getUTCHours()).padStart(2, "0")}:00`,
-        start: dt,
-      });
-    }
-    return buckets;
+function parseIsoBoundary(raw: string | null | undefined, endOfDay: boolean): Date | null {
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const dt = new Date(`${trimmed}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+  const dt = new Date(trimmed);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+function bucketKeyForDate(dt: Date, stepSec: number): string {
+  if (stepSec === 86400) {
+    return dt.toISOString().slice(0, 10);
+  }
+  const stepMs = stepSec * 1000;
+  return String(Math.floor(dt.getTime() / stepMs) * stepMs);
+}
+
+function resolveAnalyticsWindow(
+  range: AnalyticsRange,
+  opts: AnalyticsWindowOptions | undefined,
+  maxMetricDays: number,
+  maxLogDays: number,
+): {
+  now: Date;
+  nowMs: number;
+  since: Date;
+  until: Date;
+  logSince: Date;
+  effectiveMetricDays: number;
+  granularity: AnalyticsGranularity;
+  stepSec: number;
+  buckets: Array<{ key: string; label: string; start: Date }>;
+} {
+  const now = new Date();
+  const nowMs = now.getTime();
+  const maxRetentionMs = Math.max(1, maxMetricDays) * 86_400_000;
+  const maxWindowMs = 90 * 86_400_000;
+
+  let sinceMs: number;
+  let untilMs: number = nowMs;
+
+  const customFrom = range === "custom" ? parseIsoBoundary(opts?.from, false) : null;
+  const customTo = range === "custom" ? parseIsoBoundary(opts?.to, true) : null;
+
+  if (range === "custom" && customFrom && customTo && customFrom.getTime() < customTo.getTime()) {
+    untilMs = Math.min(nowMs, customTo.getTime());
+    const floorMs = Math.max(nowMs - maxRetentionMs, untilMs - maxWindowMs);
+    sinceMs = Math.max(floorMs, Math.min(customFrom.getTime(), untilMs - 3_600_000));
+  } else {
+    const days = Math.min(requestedDays(range), maxMetricDays);
+    sinceMs = nowMs - days * 86_400_000;
   }
 
-  const days = Math.min(maxDays, range === "7d" ? 7 : 30);
-  const endDay = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-  );
-  for (let i = days - 1; i >= 0; i--) {
-    const dt = new Date(endDay.getTime() - i * 86_400_000);
+  const spanMs = Math.max(3_600_000, untilMs - sinceMs);
+  const spanDays = spanMs / 86_400_000;
+  const effectiveMetricDays = Math.max(1, Number(spanDays.toFixed(2)));
+  const logFloorMs = nowMs - Math.max(1, maxLogDays) * 86_400_000;
+  const logSinceMs = Math.min(untilMs, Math.max(sinceMs, logFloorMs));
+
+  const granularity: AnalyticsGranularity =
+    opts?.granularity ?? (spanDays <= 1.5 ? "hour" : spanDays >= 45 ? "week" : "day");
+
+  const stepSec =
+    granularity === "hour"
+      ? spanDays <= 3
+        ? 3600
+        : spanDays <= 7
+          ? 10800
+          : spanDays <= 14
+            ? 21600
+            : 43200
+      : granularity === "week"
+        ? 604800
+        : 86400;
+
+  const stepMs = stepSec * 1000;
+  const startSlot = Math.floor(sinceMs / stepMs) * stepMs;
+  const endSlot = Math.floor(untilMs / stepMs) * stepMs;
+
+  const buckets: Array<{ key: string; label: string; start: Date }> = [];
+  const totalSlots = Math.max(1, Math.min(120, Math.floor((endSlot - startSlot) / stepMs) + 1));
+  const firstSlot = endSlot - (totalSlots - 1) * stepMs;
+
+  for (let i = 0; i < totalSlots; i++) {
+    const slotMs = firstSlot + i * stepMs;
+    const dt = new Date(slotMs);
+    const label =
+      stepSec < 86400
+        ? spanDays <= 1.5
+          ? `${String(dt.getUTCHours()).padStart(2, "0")}:00`
+          : `${dt.toLocaleDateString("en-US", {
+              month: "short",
+              day: "numeric",
+              timeZone: "UTC",
+            })} ${String(dt.getUTCHours()).padStart(2, "0")}:00`
+        : dt.toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            timeZone: "UTC",
+          });
     buckets.push({
-      key: dt.toISOString().slice(0, 10),
-      label: dt.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        timeZone: "UTC",
-      }),
+      key: bucketKeyForDate(dt, stepSec),
+      label,
       start: dt,
     });
   }
-  return buckets;
-}
 
-function bucketKeyForDate(dt: Date, range: AnalyticsRange): string {
-  return range === "24h" ? dt.toISOString().slice(0, 13) : dt.toISOString().slice(0, 10);
+  return {
+    now,
+    nowMs,
+    since: new Date(sinceMs),
+    until: new Date(untilMs),
+    logSince: new Date(logSinceMs),
+    effectiveMetricDays,
+    granularity,
+    stepSec,
+    buckets,
+  };
 }
 
 function numOrNull(val: unknown): number | null {
@@ -223,21 +321,31 @@ export async function computeAnalyticsSummary(
   organizationId: string,
   range: AnalyticsRange,
   projectId: string | null,
+  windowOpts?: AnalyticsWindowOptions,
 ): Promise<AnalyticsSummary> {
   const [planCtx, engineHealth] = await Promise.all([
     getOrgPlanContext(api.db, organizationId),
     api.telemetry.checkHealth(),
   ]);
   const entitlements = planCtx.entitlements;
-  const effectiveMetricDays = Math.min(requestedDays(range), entitlements.metricRetentionDays);
-  const effectiveLogDays = Math.min(requestedDays(range), entitlements.logRetentionDays);
-
-  const now = new Date();
-  const nowMs = now.getTime();
-  const since = new Date(nowMs - effectiveMetricDays * 86_400_000);
-  const logSince = new Date(nowMs - effectiveLogDays * 86_400_000);
-  const buckets = buildBuckets(range, entitlements.metricRetentionDays);
-  const stepSec = range === "24h" ? 3600 : 86400;
+  const win = resolveAnalyticsWindow(
+    range,
+    windowOpts,
+    entitlements.metricRetentionDays,
+    entitlements.logRetentionDays,
+  );
+  const {
+    now,
+    nowMs,
+    since,
+    until,
+    logSince,
+    effectiveMetricDays,
+    granularity,
+    stepSec,
+    buckets,
+  } = win;
+  const untilMs = until.getTime();
   const heatmapSince = new Date(nowMs - 28 * 86_400_000);
 
   const psRows = await api.db
@@ -283,12 +391,14 @@ export async function computeAnalyticsSummary(
         projectScopeFilter(deployments.projectId, deployments.serviceId),
         ne(deployments.origin, "legacy_unscoped"),
         gte(deployments.startedAt, since),
+        lte(deployments.startedAt, until),
       )
     : and(
         eq(deployments.organizationId, organizationId),
         ne(deployments.origin, "legacy_unscoped"),
         isNotNull(deployments.projectId),
         gte(deployments.startedAt, since),
+        lte(deployments.startedAt, until),
       );
 
   const [
@@ -399,7 +509,7 @@ export async function computeAnalyticsSummary(
     if (!engineHealth.metricsOnline) return [];
     if (projectId && scopedServiceIds.length === 0) return [];
     const sel = api.telemetry.vm.buildScopedSelector(metric, organizationId, vmServiceScope);
-    return api.telemetry.vm.queryRange(sel, startMs, nowMs, step).catch(() => []);
+    return api.telemetry.vm.queryRange(sel, startMs, untilMs, step).catch(() => []);
   };
 
   const sparkStartMs = nowMs - Math.min(effectiveMetricDays, 1) * 6 * 3_600_000;
@@ -525,7 +635,7 @@ export async function computeAnalyticsSummary(
             orgId: organizationId,
             serviceIds: vmServiceScope,
             since: logSince,
-            until: now,
+            until,
             baselineSince: new Date(logSince.getTime() - 24 * 3_600_000),
             limit: 30,
           })
@@ -537,7 +647,7 @@ export async function computeAnalyticsSummary(
             orgId: organizationId,
             serviceIds: vmServiceScope,
             since: logSince,
-            until: now,
+            until,
             bucketSeconds: stepSec,
           })
           .catch(() => [])
@@ -647,7 +757,7 @@ export async function computeAnalyticsSummary(
         durationSumMs += dep.durationMs;
         durationSamples++;
       }
-      const key = bucketKeyForDate(dep.startedAt, range);
+      const key = bucketKeyForDate(dep.startedAt, stepSec);
       const pt = depBuckets.get(key);
       if (pt) {
         if (dep.status === "ready") pt.ready++;
@@ -698,7 +808,7 @@ export async function computeAnalyticsSummary(
   const spikeBuckets = new Set<string>();
   for (const sp of activeSpikes) {
     spikeCountBySvc.set(sp.serviceId, (spikeCountBySvc.get(sp.serviceId) ?? 0) + 1);
-    spikeBuckets.add(bucketKeyForDate(new Date(sp.detectedAt), range));
+    spikeBuckets.add(bucketKeyForDate(new Date(sp.detectedAt), stepSec));
   }
 
   // Per-container / service fleet telemetry rows (covers compute, database, cache, workers)
@@ -798,7 +908,7 @@ export async function computeAnalyticsSummary(
   for (const s of [...vmCpu, ...vmDbCpu]) {
     for (const [tsMs, val] of s.values) {
       cpuValues.push(val);
-      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.cpuSum += val;
         pt.cpuCount++;
@@ -809,7 +919,7 @@ export async function computeAnalyticsSummary(
     for (const [tsMs, val] of s.values) {
       const mb = val / (1024 * 1024);
       memMbValues.push(mb);
-      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.memMbSum += mb;
         pt.memMbCount++;
@@ -819,7 +929,7 @@ export async function computeAnalyticsSummary(
   for (const s of [...vmMemPct, ...vmDbMemPct]) {
     for (const [tsMs, val] of s.values) {
       memPctValues.push(val);
-      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.memPctSum += val;
         pt.memPctCount++;
@@ -829,7 +939,7 @@ export async function computeAnalyticsSummary(
   for (const s of vmDiskPct) {
     for (const [tsMs, val] of s.values) {
       diskPctValues.push(val);
-      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.diskSum += val;
         pt.diskCount++;
@@ -838,7 +948,7 @@ export async function computeAnalyticsSummary(
   }
   for (const s of vmNetTx) {
     for (const [tsMs, val] of s.values) {
-      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = computeBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.netTxSum += val / 1024;
         pt.netTxCount++;
@@ -882,7 +992,7 @@ export async function computeAnalyticsSummary(
   if (chHttpBuckets.length > 0) {
     httpSources.add("clickhouse_apm");
     for (const b of chHttpBuckets) {
-      const key = bucketKeyForDate(new Date(b.bucketMs), range);
+      const key = bucketKeyForDate(new Date(b.bucketMs), stepSec);
       const pt = httpBuckets.get(key);
       httpTotalReq += b.requests;
       http2xx += b.count2xx;
@@ -916,35 +1026,35 @@ export async function computeAnalyticsSummary(
       if (s.metric.provider) httpSources.add(s.metric.provider);
       for (const [tsMs, val] of s.values) {
         httpTotalReq += Math.round(val);
-        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) pt.requests += Math.round(val);
       }
     }
     for (const s of vmHttp2xx) {
       for (const [tsMs, val] of s.values) {
         http2xx += Math.round(val);
-        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) pt.count2xx += Math.round(val);
       }
     }
     for (const s of vmHttp4xx) {
       for (const [tsMs, val] of s.values) {
         http4xx += Math.round(val);
-        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) pt.count4xx += Math.round(val);
       }
     }
     for (const s of vmHttp5xx) {
       for (const [tsMs, val] of s.values) {
         http5xx += Math.round(val);
-        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) pt.count5xx += Math.round(val);
       }
     }
     for (const s of vmHttpP50) {
       for (const [tsMs, val] of s.values) {
         httpP50Values.push(val);
-        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) {
           pt.p50Sum += val;
           pt.p50Count++;
@@ -954,7 +1064,7 @@ export async function computeAnalyticsSummary(
     for (const s of vmHttpP95) {
       for (const [tsMs, val] of s.values) {
         httpP95Values.push(val);
-        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) {
           pt.p95Max = Math.max(pt.p95Max, val);
           pt.p95Has = true;
@@ -964,7 +1074,7 @@ export async function computeAnalyticsSummary(
     for (const s of vmHttpP99) {
       for (const [tsMs, val] of s.values) {
         httpP99Values.push(val);
-        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = httpBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) {
           pt.p99Max = Math.max(pt.p99Max, val);
           pt.p99Has = true;
@@ -1009,7 +1119,7 @@ export async function computeAnalyticsSummary(
   });
 
   // Synthetic probes & 28-day reliability heatmap
-  const probesInRange = probeRows.filter((p) => p.checkedAt >= since);
+  const probesInRange = probeRows.filter((p) => p.checkedAt >= since && p.checkedAt <= until);
   const probeLatestBySvc = new Map<string, typeof probeRows[number]>();
   const probeCountsBySvc = new Map<string, { ok: number; total: number }>();
   const ttfbSamples: number[] = [];
@@ -1118,13 +1228,13 @@ export async function computeAnalyticsSummary(
   );
   for (const s of vmDbComputeSec) {
     for (const [tsMs, val] of s.values) {
-      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.computeSeconds += val;
     }
   }
   for (const s of vmDbStorage) {
     for (const [tsMs, val] of s.values) {
-      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.storageMbMax = Math.max(pt.storageMbMax, Math.round(val / (1024 * 1024)));
         pt.storageHas = true;
@@ -1133,13 +1243,13 @@ export async function computeAnalyticsSummary(
   }
   for (const s of vmDbTransfer) {
     for (const [tsMs, val] of s.values) {
-      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.transferMb += val / (1024 * 1024);
     }
   }
   for (const s of vmDbConn) {
     for (const [tsMs, val] of s.values) {
-      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = dbBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.connMax = Math.max(pt.connMax, Math.round(val));
         pt.connHas = true;
@@ -1253,25 +1363,25 @@ export async function computeAnalyticsSummary(
   );
   for (const s of vmCacheOps) {
     for (const [tsMs, val] of s.values) {
-      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.throughput += Math.round(val);
     }
   }
   for (const s of vmCacheHits) {
     for (const [tsMs, val] of s.values) {
-      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.hits += Math.round(val);
     }
   }
   for (const s of vmCacheMisses) {
     for (const [tsMs, val] of s.values) {
-      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.misses += Math.round(val);
     }
   }
   for (const s of vmCacheHit) {
     for (const [tsMs, val] of s.values) {
-      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.hitPctSum += val;
         pt.hitPctCount++;
@@ -1280,7 +1390,7 @@ export async function computeAnalyticsSummary(
   }
   for (const s of vmCacheP50) {
     for (const [tsMs, val] of s.values) {
-      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.p50Sum += val;
         pt.p50Count++;
@@ -1289,7 +1399,7 @@ export async function computeAnalyticsSummary(
   }
   for (const s of vmCacheP99) {
     for (const [tsMs, val] of s.values) {
-      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.p99Max = Math.max(pt.p99Max, val);
         pt.p99Has = true;
@@ -1335,7 +1445,7 @@ export async function computeAnalyticsSummary(
     hasTrafficData = true;
     for (const [tsMs, val] of s.values) {
       totalPageviews += Math.round(val);
-      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.pageviews += Math.round(val);
     }
   }
@@ -1343,13 +1453,13 @@ export async function computeAnalyticsSummary(
     hasTrafficData = true;
     for (const [tsMs, val] of s.values) {
       totalVisitors += Math.round(val);
-      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.visitors += Math.round(val);
     }
   }
   for (const s of vmTrafficSes) {
     for (const [tsMs, val] of s.values) {
-      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = trafficBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.sessions += Math.round(val);
     }
   }
@@ -1366,7 +1476,7 @@ export async function computeAnalyticsSummary(
     hasErrorData = true;
     for (const [tsMs, val] of s.values) {
       totalErrors += Math.round(val);
-      const pt = errorBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = errorBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.errors += Math.round(val);
     }
   }
@@ -1378,7 +1488,7 @@ export async function computeAnalyticsSummary(
     for (const [tsMs, val] of s.values) {
       uptimeSum += val;
       uptimeSamples++;
-      const pt = errorBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = errorBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) {
         pt.uptimeSum += val;
         pt.uptimeCount++;
@@ -1396,7 +1506,7 @@ export async function computeAnalyticsSummary(
     hasEmailData = true;
     for (const [tsMs, val] of s.values) {
       totalDelivered += Math.round(val);
-      const pt = emailBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = emailBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.delivered += Math.round(val);
     }
   }
@@ -1404,7 +1514,7 @@ export async function computeAnalyticsSummary(
     hasEmailData = true;
     for (const [tsMs, val] of s.values) {
       totalBounced += Math.round(val);
-      const pt = emailBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = emailBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.bounced += Math.round(val);
     }
   }
@@ -1422,7 +1532,7 @@ export async function computeAnalyticsSummary(
     hasJobsData = true;
     for (const [tsMs, val] of s.values) {
       jobsCompletedTotal += Math.round(val);
-      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.completed += Math.round(val);
     }
   }
@@ -1430,14 +1540,14 @@ export async function computeAnalyticsSummary(
     hasJobsData = true;
     for (const [tsMs, val] of s.values) {
       jobsFailedTotal += Math.round(val);
-      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.failed += Math.round(val);
     }
   }
   for (const s of vmJobsRetry) {
     for (const [tsMs, val] of s.values) {
       jobsRetriedTotal += Math.round(val);
-      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), range));
+      const pt = jobBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.retried += Math.round(val);
     }
   }
@@ -1469,7 +1579,7 @@ export async function computeAnalyticsSummary(
     if (dur !== null) cur.durations.push(dur);
 
     if (jobsCompletedTotal + jobsFailedTotal + jobsRetriedTotal === 0) {
-      const jb = jobBuckets.get(bucketKeyForDate(dep.startedAt, range));
+      const jb = jobBuckets.get(bucketKeyForDate(dep.startedAt, stepSec));
       if (jb) {
         if (dep.status === "ready") jb.completed++;
         else if (dep.status === "error") jb.failed++;
@@ -1888,6 +1998,9 @@ export async function computeAnalyticsSummary(
     organizationId,
     projectId,
     range,
+    granularity,
+    windowStart: since.toISOString(),
+    windowEnd: until.toISOString(),
     generatedAt: now.toISOString(),
     stackProfile,
     dora,
@@ -2090,6 +2203,7 @@ export async function computeServiceMetricsDetail(
   organizationId: string,
   serviceId: string,
   range: AnalyticsRange,
+  windowOpts?: AnalyticsWindowOptions,
 ): Promise<ServiceMetricsDetail | null> {
   const [[svc], planCtx, engineHealth] = await Promise.all([
     api.db
@@ -2103,19 +2217,19 @@ export async function computeServiceMetricsDetail(
   if (!svc) return null;
 
   const entitlements = planCtx.entitlements;
-  const effectiveDays = Math.min(requestedDays(range), entitlements.metricRetentionDays);
-  const effectiveLogDays = Math.min(requestedDays(range), entitlements.logRetentionDays);
-  const now = new Date();
-  const nowMs = now.getTime();
-  const since = new Date(nowMs - effectiveDays * 86_400_000);
-  const logSince = new Date(nowMs - effectiveLogDays * 86_400_000);
-  const stepSec = range === "24h" ? 3600 : 86400;
-  const buckets = buildBuckets(range, entitlements.metricRetentionDays);
+  const win = resolveAnalyticsWindow(
+    range,
+    windowOpts,
+    entitlements.metricRetentionDays,
+    entitlements.logRetentionDays,
+  );
+  const { now, since, until, logSince, granularity, stepSec, buckets } = win;
+  const untilMs = until.getTime();
 
   const qSvcVm = async (metric: TelemetryMetricName): Promise<VmSeriesResult[]> => {
     if (!engineHealth.metricsOnline) return [];
     const sel = api.telemetry.vm.buildScopedSelector(metric, organizationId, [serviceId]);
-    return api.telemetry.vm.queryRange(sel, since.getTime(), nowMs, stepSec).catch(() => []);
+    return api.telemetry.vm.queryRange(sel, since.getTime(), untilMs, stepSec).catch(() => []);
   };
 
   const [
@@ -2153,7 +2267,7 @@ export async function computeServiceMetricsDetail(
             orgId: organizationId,
             serviceIds: [serviceId],
             since: logSince,
-            until: now,
+            until,
             baselineSince: new Date(logSince.getTime() - 24 * 3_600_000),
             limit: 12,
           })
@@ -2165,7 +2279,7 @@ export async function computeServiceMetricsDetail(
             orgId: organizationId,
             serviceIds: [serviceId],
             since: logSince,
-            until: now,
+            until,
             bucketSeconds: stepSec,
           })
           .catch(() => [])
@@ -2208,7 +2322,7 @@ export async function computeServiceMetricsDetail(
   ) => {
     for (const s of list) {
       for (const [tsMs, val] of s.values) {
-        const pt = seriesMap.get(bucketKeyForDate(new Date(tsMs), range));
+        const pt = seriesMap.get(bucketKeyForDate(new Date(tsMs), stepSec));
         if (pt) assign(pt, val);
       }
     }
@@ -2234,7 +2348,7 @@ export async function computeServiceMetricsDetail(
   });
 
   for (const hb of chHttp) {
-    const pt = seriesMap.get(bucketKeyForDate(new Date(hb.bucketMs), range));
+    const pt = seriesMap.get(bucketKeyForDate(new Date(hb.bucketMs), stepSec));
     if (pt) {
       pt.requests += hb.requests;
       pt.errors5xx += hb.count5xx;
@@ -2264,6 +2378,9 @@ export async function computeServiceMetricsDetail(
     provider: svc.provider as ProviderId,
     kind: svc.kind,
     range,
+    granularity,
+    windowStart: since.toISOString(),
+    windowEnd: until.toISOString(),
     generatedAt: now.toISOString(),
     telemetryEngine: {
       metricsOnline: engineHealth.metricsOnline,
@@ -2327,30 +2444,53 @@ export async function computeServiceMetricsDetail(
 export function createAnalyticsRouter(api: ApiServices) {
   const router = new Hono<{ Variables: ApiEnvVariables }>();
 
+  const parseWindowParams = (c: { req: { query: (k: string) => string | undefined } }) => {
+    const parsedGranularity = AnalyticsGranularitySchema.safeParse(c.req.query("granularity"));
+    return {
+      from: c.req.query("from")?.trim() || null,
+      to: c.req.query("to")?.trim() || null,
+      granularity: parsedGranularity.success ? parsedGranularity.data : null,
+    } satisfies AnalyticsWindowOptions;
+  };
+
   router.get("/summary", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");
-    const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "7d");
-    const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "7d";
+    const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "14d");
+    const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "14d";
     const projectId = c.req.query("projectId")?.trim() || null;
+    const windowOpts = parseWindowParams(c);
 
     // Non-blocking plan-cadence background telemetry sync
     void syncOrganizationAnalytics(api, actor.organizationId, { force: false });
 
-    const summary = await computeAnalyticsSummary(api, actor.organizationId, range, projectId);
+    const summary = await computeAnalyticsSummary(
+      api,
+      actor.organizationId,
+      range,
+      projectId,
+      windowOpts,
+    );
     return c.json(summary);
   });
 
   router.post("/refresh", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");
-    const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "7d");
-    const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "7d";
+    const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "14d");
+    const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "14d";
     const projectId = c.req.query("projectId")?.trim() || null;
+    const windowOpts = parseWindowParams(c);
 
     const syncResult = await syncOrganizationAnalytics(api, actor.organizationId, {
       force: true,
       projectId,
     });
-    const summary = await computeAnalyticsSummary(api, actor.organizationId, range, projectId);
+    const summary = await computeAnalyticsSummary(
+      api,
+      actor.organizationId,
+      range,
+      projectId,
+      windowOpts,
+    );
     return c.json({ sync: syncResult, summary });
   });
 
@@ -2360,8 +2500,15 @@ export function createAnalyticsRouter(api: ApiServices) {
     const serviceId = c.req.param("serviceId");
     const parsedRange = AnalyticsRangeSchema.safeParse(c.req.query("range") ?? "24h");
     const range: AnalyticsRange = parsedRange.success ? parsedRange.data : "24h";
+    const windowOpts = parseWindowParams(c);
 
-    const detail = await computeServiceMetricsDetail(api, actor.organizationId, serviceId, range);
+    const detail = await computeServiceMetricsDetail(
+      api,
+      actor.organizationId,
+      serviceId,
+      range,
+      windowOpts,
+    );
     if (!detail) {
       return c.json(
         { error: { code: "not_found", message: "Service not found.", requestId } },

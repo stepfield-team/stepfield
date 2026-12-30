@@ -1557,7 +1557,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     onClick={() => openSettings("billing")}
-                    className="inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
+                    className="inline-flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
                   >
                     <Crown size={13} weight="Filled" className="text-[#d98a1c]" aria-hidden />
                     <span>{planName === "Team" ? "Manage" : "Upgrade"}</span>
@@ -1818,12 +1818,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                   type="button"
                   onClick={() => setMobileOpen(true)}
                   aria-label="Open navigation"
-                  className="flex size-8 cursor-pointer items-center justify-center rounded-lg border border-sf-line bg-sf-chip text-foreground lg:hidden"
+                  className="flex size-8 cursor-pointer items-center justify-center rounded-xl border border-sf-line-strong bg-sf-control text-foreground transition-colors hover:bg-sf-hover lg:hidden"
                 >
                   <Menu size={17} aria-hidden />
                 </button>
 
-                <div className="w-38 sm:w-44">
+                <div className="w-40 sm:w-46">
                   <Select
                     value={activeOrgId}
                     onValueChange={(nextId) => void switchOrg(nextId)}
@@ -1831,8 +1831,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <SelectTrigger
                       id="sf-org-switch"
                       aria-label="Active organization"
-                      size="xs"
-                      className="border-sf-line bg-transparent hover:border-sf-line-strong hover:bg-sf-hover"
+                      size="sm"
+                      className="border-sf-line-strong bg-sf-control hover:bg-sf-hover"
                     >
                       <span className="inline-flex min-w-0 items-center gap-1.5">
                         <Buildings size={14} className="shrink-0 text-muted-foreground" aria-hidden />
@@ -1899,43 +1899,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                       : "Connecting"}
                 </span>
 
-                <div
-                  role="group"
-                  aria-label="Theme toggle"
-                  className="hidden items-center rounded-full border border-sf-line bg-sf-control p-0.5 sm:inline-flex"
-                >
-                  <button
-                    type="button"
-                    aria-label="Light theme"
-                    aria-pressed={themeMode === "light"}
-                    onClick={() => setThemeMode("light")}
-                    className={`flex size-6 cursor-pointer items-center justify-center rounded-full transition-colors ${
-                      themeMode === "light"
-                        ? "bg-foreground text-background"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <Sun size={13} aria-hidden />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Dark theme"
-                    aria-pressed={themeMode !== "light"}
-                    onClick={() => setThemeMode("dark")}
-                    className={`flex size-6 cursor-pointer items-center justify-center rounded-full transition-colors ${
-                      themeMode !== "light"
-                        ? "bg-foreground text-background"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <Moon size={13} aria-hidden />
-                  </button>
-                </div>
-
                 <button
                   type="button"
                   onClick={() => setCmdOpen(true)}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-sf-line bg-sf-control px-2.5 text-xs text-muted-foreground transition-colors hover:border-sf-line-strong hover:text-foreground"
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-sf-line-strong bg-sf-control px-2.5 text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
                 >
                   <Search size={13} aria-hidden />
                   <kbd className="font-mono text-xs text-muted-foreground/80">⌘K</kbd>

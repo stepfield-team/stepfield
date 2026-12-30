@@ -72,6 +72,7 @@ export function normalizeRoutePattern(rawPath: string): string | null {
 
   const segments = path.split("/").map((seg, idx) => {
     if (idx === 0 || !seg) return seg;
+    if (/^<REDACTED>$|^\[REDACTED\]$/i.test(seg)) return ":slug";
     if (UUID_RE.test(seg)) return ":uuid";
     if (NUMERIC_ID_RE.test(seg)) return ":id";
     if (HEX_ID_RE.test(seg)) return ":id";

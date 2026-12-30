@@ -147,7 +147,7 @@ export function SettingsPage() {
 
       {tab === "organization" ? (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Card padding="default" className="space-y-3 border-white/8 bg-[#161614]">
+          <Card padding="default" className="space-y-3 border-sf-line bg-sf-panel">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-medium text-foreground">Active organization</h2>
               {activeOrg ? (
@@ -169,7 +169,7 @@ export function SettingsPage() {
             </div>
           </Card>
 
-          <Card padding="default" className="border-white/8 bg-[#161614]">
+          <Card padding="default" className="border-sf-line bg-sf-panel">
             <form onSubmit={createOrg} className="space-y-3">
               <h2 className="text-sm font-medium text-foreground">Create organization</h2>
               <div>
@@ -196,7 +196,7 @@ export function SettingsPage() {
       ) : null}
 
       {tab === "members" ? (
-        <Card padding="default" className="max-w-lg border-white/8 bg-[#161614]">
+        <Card padding="default" className="max-w-lg border-sf-line bg-sf-panel">
           <form onSubmit={sendInvite} className="space-y-3">
             <h2 className="text-sm font-medium text-foreground">Invite teammate</h2>
             <div>
@@ -225,10 +225,10 @@ export function SettingsPage() {
 
       {tab === "profile" ? (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Card padding="default" className="space-y-3 border-white/8 bg-[#161614]">
+          <Card padding="default" className="space-y-3 border-sf-line bg-sf-panel">
             <h2 className="text-sm font-medium text-foreground">Your profile</h2>
             <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between border-b border-white/6 pb-2">
+              <div className="flex items-center justify-between border-b border-sf-line pb-2">
                 <span className="text-muted-foreground">Name</span>
                 <span className="font-medium text-foreground">
                   {session?.user?.name || "—"}
@@ -243,7 +243,7 @@ export function SettingsPage() {
             </div>
           </Card>
 
-          <Card padding="default" className="space-y-3 border-white/8 bg-[#161614]">
+          <Card padding="default" className="space-y-3 border-sf-line bg-sf-panel">
             <div className="flex items-center gap-2">
               <ShieldCheck size={17} className="text-accent" aria-hidden />
               <h2 className="text-sm font-medium text-foreground">Account security</h2>
@@ -260,7 +260,7 @@ export function SettingsPage() {
       ) : null}
 
       {tab === "keys" ? (
-        <Card padding="default" className="max-w-lg border-white/8 bg-[#161614]">
+        <Card padding="default" className="max-w-lg border-sf-line bg-sf-panel">
           <form onSubmit={createApiKey} className="space-y-3">
             <h2 className="text-sm font-medium text-foreground">Organization API key</h2>
             <div>

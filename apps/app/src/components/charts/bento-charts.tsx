@@ -1,7 +1,7 @@
 import type {
   ActivityHeatmap,
   ActiveSpike,
-  AnalyticsRange,
+  AnalyticsGranularity,
   ContainerTelemetryRow,
   DailyLatencyBar,
   ProviderTelemetryNotice,
@@ -58,10 +58,10 @@ const BENTO_AXIS_TICK = {
   fontSize: 12,
 };
 
-const RANGE_TAB_ITEMS: ReadonlyArray<{ id: AnalyticsRange; label: string }> = [
-  { id: "24h", label: "24h" },
-  { id: "7d", label: "7d" },
-  { id: "30d", label: "30d" },
+const GRANULARITY_TAB_ITEMS: ReadonlyArray<{ id: AnalyticsGranularity; label: string }> = [
+  { id: "hour", label: "Hourly" },
+  { id: "day", label: "Daily" },
+  { id: "week", label: "Weekly" },
 ];
 
 export type DeltaTone = "positive" | "negative" | "neutral";
@@ -269,8 +269,8 @@ export function PrimaryTrendCard({
   deltaTone = "neutral",
   series,
   valueFormatter,
-  range,
-  onRangeChange,
+  granularity,
+  onGranularityChange,
   emptyMessage,
 }: {
   title: string;
@@ -281,8 +281,8 @@ export function PrimaryTrendCard({
   deltaTone?: DeltaTone;
   series: readonly TrendChartPoint[];
   valueFormatter?: (v: number) => string;
-  range: AnalyticsRange;
-  onRangeChange: (next: AnalyticsRange) => void;
+  granularity: AnalyticsGranularity;
+  onGranularityChange: (next: AnalyticsGranularity) => void;
   emptyMessage?: string;
 }) {
   const uid = useId().replace(/:/g, "");
@@ -332,11 +332,11 @@ export function PrimaryTrendCard({
           </div>
 
           <SegmentedTabs
-            ariaLabel="Time range"
+            ariaLabel="Chart period"
             size="xs"
-            items={RANGE_TAB_ITEMS}
-            value={range}
-            onValueChange={onRangeChange}
+            items={GRANULARITY_TAB_ITEMS}
+            value={granularity}
+            onValueChange={onGranularityChange}
           />
         </div>
       </div>

@@ -1,5 +1,5 @@
 import type {
-  AnalyticsRange,
+  AnalyticsGranularity,
   CacheAnalytics,
   DatabaseAnalytics,
   HttpApiAnalytics,
@@ -47,10 +47,10 @@ const AXIS_TICK = {
   fontSize: 12,
 };
 
-const RANGE_TABS: ReadonlyArray<{ id: AnalyticsRange; label: string }> = [
-  { id: "24h", label: "24h" },
-  { id: "7d", label: "7d" },
-  { id: "30d", label: "30d" },
+const GRANULARITY_TABS: ReadonlyArray<{ id: AnalyticsGranularity; label: string }> = [
+  { id: "hour", label: "Hourly" },
+  { id: "day", label: "Daily" },
+  { id: "week", label: "Weekly" },
 ];
 
 function formatBytes(bytes: number | null | undefined): string {
@@ -112,12 +112,14 @@ function GaugeRow({
 
 export function ApiTrafficStatusCard({
   httpApi,
-  range,
-  onRangeChange,
+  granularity,
+  onGranularityChange,
+  windowLabel,
 }: {
   httpApi: HttpApiAnalytics;
-  range: AnalyticsRange;
-  onRangeChange: (next: AnalyticsRange) => void;
+  granularity: AnalyticsGranularity;
+  onGranularityChange: (next: AnalyticsGranularity) => void;
+  windowLabel: string;
 }) {
   const hasTraffic = httpApi.series.some(
     (pt) => pt.count2xx > 0 || pt.count4xx > 0 || pt.count5xx > 0 || pt.requests > 0,
@@ -150,11 +152,11 @@ export function ApiTrafficStatusCard({
         </div>
 
         <SegmentedTabs
-          ariaLabel="API time range"
+          ariaLabel="API chart period"
           size="xs"
-          items={RANGE_TABS}
-          value={range}
-          onValueChange={onRangeChange}
+          items={GRANULARITY_TABS}
+          value={granularity}
+          onValueChange={onGranularityChange}
         />
       </div>
 
@@ -163,7 +165,7 @@ export function ApiTrafficStatusCard({
           <span className="text-[22px]/none font-semibold tracking-[-0.03em] tabular-nums text-foreground">
             {formatCompactNumber(httpApi.totalRequests)}
           </span>
-          <span className="text-muted-foreground">requests in {range}</span>
+          <span className="text-muted-foreground">requests in {windowLabel}</span>
         </div>
 
         <div className="flex items-center gap-3 font-mono tabular-nums text-muted-foreground">
@@ -554,12 +556,14 @@ export function DatabaseInstancesTable({
 
 export function CacheHitMissCard({
   cache,
-  range,
-  onRangeChange,
+  granularity,
+  onGranularityChange,
+  windowLabel,
 }: {
   cache: CacheAnalytics;
-  range: AnalyticsRange;
-  onRangeChange: (next: AnalyticsRange) => void;
+  granularity: AnalyticsGranularity;
+  onGranularityChange: (next: AnalyticsGranularity) => void;
+  windowLabel: string;
 }) {
   const uid = useId().replace(/:/g, "");
   const hasSeries = cache.series.some((p) => p.hits > 0 || p.misses > 0 || p.throughput > 0);
@@ -590,11 +594,11 @@ export function CacheHitMissCard({
         </div>
 
         <SegmentedTabs
-          ariaLabel="Cache time range"
+          ariaLabel="Cache chart period"
           size="xs"
-          items={RANGE_TABS}
-          value={range}
-          onValueChange={onRangeChange}
+          items={GRANULARITY_TABS}
+          value={granularity}
+          onValueChange={onGranularityChange}
         />
       </div>
 
@@ -603,7 +607,7 @@ export function CacheHitMissCard({
           <span className="text-[22px]/none font-semibold tracking-[-0.03em] tabular-nums text-foreground">
             {formatCompactNumber(totalOps || totalHits + totalMisses)}
           </span>
-          <span className="text-muted-foreground">commands in {range}</span>
+          <span className="text-muted-foreground">commands in {windowLabel}</span>
         </div>
         <div className="flex items-center gap-3 font-mono tabular-nums text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
@@ -733,12 +737,14 @@ export function CacheResourcesCard({ cache }: { cache: CacheAnalytics }) {
 
 export function JobsOutcomeCard({
   jobs,
-  range,
-  onRangeChange,
+  granularity,
+  onGranularityChange,
+  windowLabel,
 }: {
   jobs: JobsAnalytics;
-  range: AnalyticsRange;
-  onRangeChange: (next: AnalyticsRange) => void;
+  granularity: AnalyticsGranularity;
+  onGranularityChange: (next: AnalyticsGranularity) => void;
+  windowLabel: string;
 }) {
   const hasRuns = jobs.series.some((p) => p.completed > 0 || p.failed > 0 || p.retried > 0);
 
@@ -755,11 +761,11 @@ export function JobsOutcomeCard({
         </div>
 
         <SegmentedTabs
-          ariaLabel="Jobs time range"
+          ariaLabel="Jobs chart period"
           size="xs"
-          items={RANGE_TABS}
-          value={range}
-          onValueChange={onRangeChange}
+          items={GRANULARITY_TABS}
+          value={granularity}
+          onValueChange={onGranularityChange}
         />
       </div>
 
@@ -768,7 +774,7 @@ export function JobsOutcomeCard({
           <span className="text-[22px]/none font-semibold tracking-[-0.03em] tabular-nums text-foreground">
             {formatCompactNumber(jobs.totalRuns)}
           </span>
-          <span className="text-muted-foreground">runs in {range}</span>
+          <span className="text-muted-foreground">runs in {windowLabel}</span>
         </div>
         <div className="flex items-center gap-3 font-mono tabular-nums text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">

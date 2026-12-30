@@ -1,5 +1,5 @@
 import type {
-  AnalyticsRange,
+  AnalyticsGranularity,
   AnalyticsSummary,
   ContainerTelemetryRow,
   Deployment,
@@ -60,6 +60,13 @@ import {
   EndpointPerformanceTable,
   formatMs,
 } from "~/components/charts/telemetry-charts";
+import {
+  DateRangePicker,
+  defaultGranularityForSelection,
+  formatDateRangeLabel,
+  formatDateRangePhrase,
+  type DateRangeSelection,
+} from "~/components/date-range-picker";
 import { formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
 import { CONSOLE_CONFIG } from "~/lib/config";
@@ -106,8 +113,13 @@ function viewHeading(view: ProjectAnalyticsView, projectName: string): string {
   }
 }
 
-function rangePhrase(range: AnalyticsRange): string {
-  return range === "24h" ? "last 24 hours" : range === "7d" ? "last 7 days" : "last 30 days";
+function rangePhrase(sel: DateRangeSelection): string {
+  return formatDateRangePhrase(sel);
+}
+
+function rangeShort(sel: DateRangeSelection): string {
+  if (sel.range === "custom") return formatDateRangeLabel(sel);
+  return sel.range;
 }
 
 function formatBytesCompact(bytes: number | null | undefined): string {
@@ -169,7 +181,7 @@ function buildFallbackContainers(
 function computePrimaryTrend(
   view: ProjectAnalyticsView,
   summary: AnalyticsSummary,
-  range: AnalyticsRange,
+  dateSelection: DateRangeSelection,
 ): {
   title: string;
   subtitle: string;
@@ -181,6 +193,7 @@ function computePrimaryTrend(
   valueFormatter: (v: number) => string;
   emptyMessage: string;
 } {
+  const shortWin = rangeShort(dateSelection);
   // Database view -> Connections or Compute seconds
   if (view === "database") {
     const hasConn = summary.database.series.some((p) => (p.activeConnections ?? 0) > 0);
@@ -193,10 +206,10 @@ function computePrimaryTrend(
     return {
       title: hasConn ? "Database connections" : "Database compute",
       subtitle: hasConn
-        ? `Peak active connections over ${rangePhrase(range)}`
-        : `Compute seconds consumed over ${rangePhrase(range)}`,
+        ? `Peak active connections over ${rangePhrase(dateSelection)}`
+        : `Compute seconds consumed over ${rangePhrase(dateSelection)}`,
       headlineValue: hasConn ? String(Math.round(peak)) : formatCompactNumber(totalCompute),
-      headlineUnit: hasConn ? "peak connections" : `compute sec in ${range}`,
+      headlineUnit: hasConn ? "peak connections" : `compute sec in ${shortWin}`,
       series: summary.database.series.map((p, i) => ({
         label: p.label,
         current: raw[i] ?? 0,
@@ -215,9 +228,9 @@ function computePrimaryTrend(
     const totalOps = raw.reduce((s, v) => s + v, 0);
     return {
       title: "Cache throughput",
-      subtitle: `Commands processed over ${rangePhrase(range)}`,
+      subtitle: `Commands processed over ${rangePhrase(dateSelection)}`,
       headlineValue: formatCompactNumber(totalOps),
-      headlineUnit: `commands in ${range}`,
+      headlineUnit: `commands in ${shortWin}`,
       series: summary.cache.series.map((p, i) => ({
         label: p.label,
         current: raw[i] ?? 0,
@@ -235,9 +248,9 @@ function computePrimaryTrend(
     const baseline = buildBaselineOverlay(raw);
     return {
       title: "Job executions",
-      subtitle: `Completed and failed runs over ${rangePhrase(range)}`,
+      subtitle: `Completed and failed runs over ${rangePhrase(dateSelection)}`,
       headlineValue: formatCompactNumber(summary.jobs.totalRuns),
-      headlineUnit: `runs in ${range}`,
+      headlineUnit: `runs in ${shortWin}`,
       deltaText:
         summary.jobs.failureRatePct !== null ? `${summary.jobs.failureRatePct}% failed` : undefined,
       deltaTone:
@@ -261,9 +274,9 @@ function computePrimaryTrend(
       const baseline = buildBaselineOverlay(raw);
       return {
         title: "Frontend traffic",
-        subtitle: `Pageviews across connected analytics over ${rangePhrase(range)}`,
+        subtitle: `Pageviews across connected analytics over ${rangePhrase(dateSelection)}`,
         headlineValue: formatCompactNumber(summary.kpis.pageviews ?? 0),
-        headlineUnit: `pageviews in ${range}`,
+        headlineUnit: `pageviews in ${shortWin}`,
         series: summary.series.traffic.map((p, i) => ({
           label: p.label,
           current: raw[i] ?? 0,
@@ -278,9 +291,9 @@ function computePrimaryTrend(
       const baseline = buildBaselineOverlay(raw);
       return {
         title: "Edge requests",
-        subtitle: `HTTP traffic served over ${rangePhrase(range)}`,
+        subtitle: `HTTP traffic served over ${rangePhrase(dateSelection)}`,
         headlineValue: formatCompactNumber(summary.httpApi.totalRequests),
-        headlineUnit: `requests in ${range}`,
+        headlineUnit: `requests in ${shortWin}`,
         series: summary.httpApi.series.map((p, i) => ({
           label: p.label,
           current: raw[i] ?? 0,
@@ -299,9 +312,9 @@ function computePrimaryTrend(
     const errPct = summary.httpApi.errorRatePct;
     return {
       title: view === "api" ? "API request volume" : "Request volume",
-      subtitle: `Traffic across mapped endpoints over ${rangePhrase(range)}`,
+      subtitle: `Traffic across mapped endpoints over ${rangePhrase(dateSelection)}`,
       headlineValue: formatCompactNumber(summary.httpApi.totalRequests),
-      headlineUnit: `requests in ${range}`,
+      headlineUnit: `requests in ${shortWin}`,
       deltaText: errPct !== null ? `${errPct}% error rate` : undefined,
       deltaTone: errPct !== null && errPct >= 2 ? "negative" : "positive",
       series: summary.httpApi.series.map((p, i) => ({
@@ -319,10 +332,10 @@ function computePrimaryTrend(
     const baseline = buildBaselineOverlay(raw);
     return {
       title: "CPU utilization",
-      subtitle: `Average container CPU over ${rangePhrase(range)}`,
+      subtitle: `Average container CPU over ${rangePhrase(dateSelection)}`,
       headlineValue: summary.compute.avgCpuPct !== null ? `${summary.compute.avgCpuPct}%` : "—",
       headlineUnit:
-        summary.compute.peakCpuPct !== null ? `peak ${summary.compute.peakCpuPct}%` : `in ${range}`,
+        summary.compute.peakCpuPct !== null ? `peak ${summary.compute.peakCpuPct}%` : `in ${shortWin}`,
       deltaText:
         summary.compute.peakCpuPct !== null && summary.compute.peakCpuPct >= 80
           ? "High peak"
@@ -347,9 +360,9 @@ function computePrimaryTrend(
   const baseline = buildBaselineOverlay(raw);
   return {
     title: "Release activity",
-    subtitle: `Deployments tracked across services over ${rangePhrase(range)}`,
+    subtitle: `Deployments tracked across services over ${rangePhrase(dateSelection)}`,
     headlineValue: String(summary.kpis.totalDeployments),
-    headlineUnit: `deployments in ${range}`,
+    headlineUnit: `deployments in ${shortWin}`,
     deltaText:
       summary.kpis.deploySuccessRate !== null
         ? `${summary.kpis.deploySuccessRate}% ready`
@@ -393,18 +406,44 @@ export function ProjectAnalyticsPanel({
   onOpenAddService: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [range, setRange] = useState<AnalyticsRange>("7d");
+  const [dateSelection, setDateSelection] = useState<DateRangeSelection>({ range: "14d" });
+  const [granularity, setGranularity] = useState<AnalyticsGranularity>("day");
+
+  const handleDateSelectionChange = (next: DateRangeSelection) => {
+    setDateSelection(next);
+    setGranularity(defaultGranularityForSelection(next));
+  };
+
+  const windowQueryKey = [
+    "analytics",
+    orgId,
+    projectId,
+    dateSelection.range,
+    dateSelection.from ?? "",
+    dateSelection.to ?? "",
+    granularity,
+  ] as const;
 
   const analyticsQuery = useQuery({
-    queryKey: ["analytics", orgId, projectId, range],
-    queryFn: () => api.getAnalyticsSummary(range, projectId, orgId),
+    queryKey: windowQueryKey,
+    queryFn: () =>
+      api.getAnalyticsSummary(dateSelection.range, projectId, orgId, {
+        from: dateSelection.from,
+        to: dateSelection.to,
+        granularity,
+      }),
     enabled: Boolean(orgId && projectId),
   });
 
   const refreshMutation = useMutation({
-    mutationFn: () => api.refreshAnalytics(range, projectId, orgId),
+    mutationFn: () =>
+      api.refreshAnalytics(dateSelection.range, projectId, orgId, {
+        from: dateSelection.from,
+        to: dateSelection.to,
+        granularity,
+      }),
     onSuccess: (res) => {
-      queryClient.setQueryData(["analytics", orgId, projectId, range], res.summary);
+      queryClient.setQueryData(windowQueryKey, res.summary);
       const firstErr = res.sync.providerErrors?.[0];
       if (firstErr) {
         toast.error(`${firstErr.provider} metrics blocked`, {
@@ -412,7 +451,7 @@ export function ProjectAnalyticsPanel({
         });
       } else {
         toast.success(`${projectName} synced`, {
-          description: `Updated telemetry for the ${rangePhrase(range)}.`,
+          description: `Updated telemetry for ${rangePhrase(dateSelection)}.`,
         });
       }
     },
@@ -487,8 +526,8 @@ export function ProjectAnalyticsPanel({
   );
 
   const trend = useMemo(
-    () => (summary ? computePrimaryTrend(view, summary, range) : null),
-    [view, summary, range],
+    () => (summary ? computePrimaryTrend(view, summary, dateSelection) : null),
+    [view, summary, dateSelection],
   );
 
   // Build proportional breakdown rows per view ("Where traffic / resources / latency go")
@@ -514,7 +553,7 @@ export function ProjectAnalyticsPanel({
       if (eps.length > 0) {
         return {
           title: "Top endpoints",
-          subtitle: `Requests and p95 latency (${range})`,
+          subtitle: `Requests and p95 latency (${rangeShort(dateSelection)})`,
           actionLabel: "Logs",
           actionHref: `${logsHref}?projectId=${encodeURIComponent(projectId)}`,
           rows: eps.slice(0, 5).map((ep) => ({
@@ -621,7 +660,7 @@ export function ProjectAnalyticsPanel({
     if (view === "jobs") {
       return {
         title: "Job functions",
-        subtitle: `Runs over ${rangePhrase(range)}`,
+        subtitle: `Runs over ${rangePhrase(dateSelection)}`,
         actionLabel: "Board",
         actionHref: boardHref,
         rows: summary.jobs.functions.slice(0, 5).map((fn) => ({
@@ -640,7 +679,7 @@ export function ProjectAnalyticsPanel({
     if (summary.httpApi.endpoints.length > 0) {
       return {
         title: "Where traffic goes",
-        subtitle: `Top endpoints (${range})`,
+        subtitle: `Top endpoints (${rangeShort(dateSelection)})`,
         actionLabel: "Logs",
         actionHref: `${logsHref}?projectId=${encodeURIComponent(projectId)}`,
         rows: summary.httpApi.endpoints.slice(0, 5).map((ep) => ({
@@ -671,7 +710,7 @@ export function ProjectAnalyticsPanel({
       })),
       emptyMessage: "Map services on the Infra Board to see live distribution.",
     };
-  }, [view, summary, range, logsHref, projectId, boardHref, scopedContainers, scopedServiceIds]);
+  }, [view, summary, dateSelection, logsHref, projectId, boardHref, scopedContainers, scopedServiceIds]);
 
   // Compute 4 focused KPI cards tailored strictly to the active tab
   const kpiSpec = useMemo(() => {
@@ -715,7 +754,7 @@ export function ProjectAnalyticsPanel({
                 ? `${summary.httpApi.requestsPerMin}/min`
                 : "No traffic yet",
             deltaTone: "neutral" as const,
-            note: rangePhrase(range),
+            note: rangePhrase(dateSelection),
             icon: <Server className="size-4" aria-hidden />,
             sparkline: reqSpark,
           },
@@ -765,7 +804,7 @@ export function ProjectAnalyticsPanel({
           value: avail !== null ? `${avail}` : "100",
           unit: "%",
           badgeText: `${onlineScoped}/${totalScoped} online`,
-          note: rangePhrase(range),
+          note: rangePhrase(dateSelection),
           icon: <Globe className="size-4" aria-hidden />,
         },
         cards: [
@@ -780,7 +819,7 @@ export function ProjectAnalyticsPanel({
                 ? `${formatCompactNumber(summary.kpis.uniqueVisitors)} unique`
                 : "Live edge",
             deltaTone: "neutral" as const,
-            note: rangePhrase(range),
+            note: rangePhrase(dateSelection),
             icon: <Activity className="size-4" aria-hidden />,
             sparkline:
               summary.series.traffic.length > 1
@@ -910,7 +949,7 @@ export function ProjectAnalyticsPanel({
           unit:
             primary?.hitRatioPct !== null && primary?.hitRatioPct !== undefined ? "%" : "online",
           badgeText: primary?.serviceName ?? "Redis",
-          note: rangePhrase(range),
+          note: rangePhrase(dateSelection),
           icon: <Zap className="size-4" aria-hidden />,
         },
         cards: [
@@ -973,7 +1012,7 @@ export function ProjectAnalyticsPanel({
           value: `${successRate}`,
           unit: "%",
           badgeText: `${summary.jobs.failedRuns} failed`,
-          note: rangePhrase(range),
+          note: rangePhrase(dateSelection),
           icon: <Workflow className="size-4" aria-hidden />,
         },
         cards: [
@@ -1036,7 +1075,7 @@ export function ProjectAnalyticsPanel({
                 : `${summary.dora.deployFrequencyPerDay}/day`,
           deltaTone:
             (summary.httpApi.errorRatePct ?? 0) >= 2 ? ("negative" as const) : ("positive" as const),
-          note: rangePhrase(range),
+          note: rangePhrase(dateSelection),
           icon:
             summary.httpApi.totalRequests > 0 ? (
               <Globe className="size-4" aria-hidden />
@@ -1093,11 +1132,13 @@ export function ProjectAnalyticsPanel({
         },
       ],
     };
-  }, [summary, view, scopedServices, range]);
+  }, [summary, view, scopedServices, dateSelection]);
+
+  const windowShortLabel = rangeShort(dateSelection);
 
   return (
     <div className="@container space-y-4">
-      {/* Single-Row Header: Static Heading Left, Static Tabs + Pill Actions Pinned Right */}
+      {/* Single-Row Header: Static Heading Left, Tabs + Date Range + Rectangular Actions Right */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-3">
         <div className="min-w-0">
           <h1 className="truncate text-[18px]/tight font-semibold tracking-[-0.02em] text-foreground">
@@ -1108,7 +1149,7 @@ export function ProjectAnalyticsPanel({
           </p>
         </div>
 
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           {stackTabs.length > 1 ? (
             <SegmentedTabs
               ariaLabel="Detected stack layers"
@@ -1119,17 +1160,21 @@ export function ProjectAnalyticsPanel({
             />
           ) : null}
 
+          <DateRangePicker
+            value={dateSelection}
+            onChange={handleDateSelectionChange}
+          />
+
           <div className="flex shrink-0 items-center gap-2">
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   variant="secondary"
                   size="icon-sm"
-                  pill
                   aria-label="Refresh telemetry"
                   disabled={refreshMutation.isPending}
                   onClick={() => refreshMutation.mutate()}
-                  className="border-sf-line bg-sf-control hover:border-sf-line-strong hover:bg-sf-hover"
+                  className="border-sf-line-strong bg-sf-control hover:bg-sf-hover"
                 >
                   <RefreshCw
                     className={`size-3.5 ${refreshMutation.isPending ? "animate-spin" : ""}`}
@@ -1140,7 +1185,7 @@ export function ProjectAnalyticsPanel({
               <TooltipContent side="bottom">Refresh telemetry</TooltipContent>
             </Tooltip>
 
-            <Button variant="primary" size="sm" pill onClick={onOpenAddService}>
+            <Button variant="primary" size="sm" onClick={onOpenAddService}>
               <Plus className="size-3.5" aria-hidden />
               Map service
             </Button>
@@ -1157,18 +1202,45 @@ export function ProjectAnalyticsPanel({
       ) : null}
 
       {analyticsQuery.isLoading || !summary || !kpiSpec || !trend ? (
-        <div className="space-y-3">
+        <div className="space-y-3" aria-busy="true" aria-label="Loading project telemetry">
           <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <div
                 key={i}
-                className="sf-skeleton-soft h-28 rounded-xl border border-sf-line bg-sf-panel"
-              />
+                className="flex h-28 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="sf-skeleton-soft h-3.5 w-24 rounded-md" />
+                  <div className="sf-skeleton-soft h-4 w-12 rounded-md" />
+                </div>
+                <div className="sf-skeleton-soft h-6 w-20 rounded-md" />
+                <div className="sf-skeleton-soft h-3 w-28 rounded-md" />
+              </div>
             ))}
           </div>
           <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-12">
-            <div className="sf-skeleton-soft h-76 rounded-xl border border-sf-line bg-sf-panel @3xl:col-span-8" />
-            <div className="sf-skeleton-soft h-76 rounded-xl border border-sf-line bg-sf-panel @3xl:col-span-4" />
+            <div className="flex h-80 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 @3xl:col-span-8">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1.5">
+                  <div className="sf-skeleton-soft h-4 w-36 rounded-md" />
+                  <div className="sf-skeleton-soft h-3 w-52 rounded-md" />
+                </div>
+                <div className="sf-skeleton-soft h-7 w-40 rounded-lg" />
+              </div>
+              <div className="sf-skeleton-soft mt-4 flex-1 rounded-lg" />
+            </div>
+            <div className="flex flex-col gap-3 @3xl:col-span-4">
+              <div className="sf-skeleton-soft h-44 rounded-xl border border-sf-line bg-sf-panel" />
+              <div className="sf-skeleton-soft h-33 rounded-xl border border-sf-line bg-sf-panel" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-2 @4xl:grid-cols-3">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div
+                key={i}
+                className="sf-skeleton-soft h-56 rounded-xl border border-sf-line bg-sf-panel"
+              />
+            ))}
           </div>
         </div>
       ) : (
@@ -1191,8 +1263,9 @@ export function ProjectAnalyticsPanel({
                 <div className="@3xl:col-span-7">
                   <ApiTrafficStatusCard
                     httpApi={summary.httpApi}
-                    range={range}
-                    onRangeChange={setRange}
+                    granularity={granularity}
+                    onGranularityChange={setGranularity}
+                    windowLabel={windowShortLabel}
                   />
                 </div>
                 <div className="flex flex-col gap-3 @3xl:col-span-5">
@@ -1249,8 +1322,8 @@ export function ProjectAnalyticsPanel({
                     deltaTone={trend.deltaTone}
                     series={trend.series}
                     valueFormatter={trend.valueFormatter}
-                    range={range}
-                    onRangeChange={setRange}
+                    granularity={granularity}
+                    onGranularityChange={setGranularity}
                     emptyMessage={trend.emptyMessage}
                   />
                 </div>
@@ -1297,8 +1370,8 @@ export function ProjectAnalyticsPanel({
                     deltaTone={trend.deltaTone}
                     series={trend.series}
                     valueFormatter={trend.valueFormatter}
-                    range={range}
-                    onRangeChange={setRange}
+                    granularity={granularity}
+                    onGranularityChange={setGranularity}
                     emptyMessage={trend.emptyMessage}
                   />
                 </div>
@@ -1315,8 +1388,9 @@ export function ProjectAnalyticsPanel({
                 <div className="@3xl:col-span-7">
                   <CacheHitMissCard
                     cache={summary.cache}
-                    range={range}
-                    onRangeChange={setRange}
+                    granularity={granularity}
+                    onGranularityChange={setGranularity}
+                    windowLabel={windowShortLabel}
                   />
                 </div>
                 <div className="flex flex-col gap-3 @3xl:col-span-5">
@@ -1336,8 +1410,9 @@ export function ProjectAnalyticsPanel({
                 <div className="@3xl:col-span-7">
                   <JobsOutcomeCard
                     jobs={summary.jobs}
-                    range={range}
-                    onRangeChange={setRange}
+                    granularity={granularity}
+                    onGranularityChange={setGranularity}
+                    windowLabel={windowShortLabel}
                   />
                 </div>
                 <div className="flex flex-col gap-3 @3xl:col-span-5">
@@ -1374,8 +1449,8 @@ export function ProjectAnalyticsPanel({
                     deltaTone={trend.deltaTone}
                     series={trend.series}
                     valueFormatter={trend.valueFormatter}
-                    range={range}
-                    onRangeChange={setRange}
+                    granularity={granularity}
+                    onGranularityChange={setGranularity}
                     emptyMessage={trend.emptyMessage}
                   />
                 </div>
@@ -1409,9 +1484,7 @@ export function ProjectAnalyticsPanel({
                 <ActivityHeatmapCard
                   title="Activity"
                   heatmap={summary.activityHeatmap}
-                  rangeLabel={
-                    range === "24h" ? "Last 24h" : range === "7d" ? "This week" : "Last 30d"
-                  }
+                  rangeLabel={formatDateRangeLabel(dateSelection)}
                 />
                 <HatchedLatencyBarCard
                   title="Latency"

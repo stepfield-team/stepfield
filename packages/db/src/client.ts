@@ -113,9 +113,10 @@ export function createDb(options: CreateDbOptions | string) {
 
   const pool = new Pool({
     connectionString: opts.connectionString,
-    max: opts.maxConnections ?? 10,
+    max: opts.maxConnections ?? 15,
     idleTimeoutMillis: opts.idleTimeoutMillis ?? 30_000,
     connectionTimeoutMillis: opts.connectionTimeoutMillis ?? 5_000,
+    keepAlive: true,
     ssl: opts.ssl,
   });
 

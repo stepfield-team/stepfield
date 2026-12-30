@@ -11,7 +11,7 @@ export const buttonVariants = cva(
         primary: "bg-foreground text-background hover:opacity-90",
         accent: "bg-accent text-accent-foreground hover:bg-accent-hover",
         secondary:
-          "border border-[var(--sf-line-strong,rgba(255,255,255,0.12))] bg-[var(--sf-chip,rgba(255,255,255,0.05))] text-foreground hover:bg-[var(--sf-hover,rgba(255,255,255,0.09))]",
+          "border border-[var(--sf-line-strong,rgba(255,255,255,0.14))] bg-[var(--sf-control,rgba(255,255,255,0.05))] text-foreground hover:bg-[var(--sf-hover,rgba(255,255,255,0.09))]",
         outline:
           "border border-border bg-transparent text-foreground hover:bg-[var(--sf-hover,rgba(255,255,255,0.05))]",
         ghost:
@@ -20,13 +20,13 @@ export const buttonVariants = cva(
           "border border-status-alert/35 bg-accent-soft text-accent-ink hover:bg-status-alert/20",
       },
       size: {
-        xs: "h-7 rounded-md px-2.5 text-xs/none",
-        sm: "h-8 rounded-lg px-3 text-xs/none",
-        md: "h-9 rounded-lg px-3.5 text-[13px]/none",
-        lg: "h-10 rounded-lg px-4 text-sm/none",
-        icon: "size-8 rounded-lg p-0",
-        "icon-xs": "size-7 rounded-md p-0",
-        "icon-sm": "size-8 rounded-lg p-0",
+        xs: "h-7 rounded-lg px-2.5 text-xs/none",
+        sm: "h-8 rounded-xl px-3 text-xs/none",
+        md: "h-9 rounded-xl px-3.5 text-[13px]/none",
+        lg: "h-10 rounded-xl px-4 text-sm/none",
+        icon: "size-8 rounded-xl p-0",
+        "icon-xs": "size-7 rounded-lg p-0",
+        "icon-sm": "size-8 rounded-xl p-0",
       },
       pill: {
         true: "rounded-full",

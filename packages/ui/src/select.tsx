@@ -9,13 +9,13 @@ export const SelectGroup = SelectPrimitive.Group;
 export const SelectValue = SelectPrimitive.Value;
 
 const selectTriggerVariants = cva(
-  "flex w-full cursor-pointer items-center justify-between gap-2 border border-[var(--sf-line-strong,rgba(255,255,255,0.12))] bg-[var(--sf-inset,rgba(0,0,0,0.25))] font-medium text-foreground transition-colors duration-150 hover:border-[var(--sf-line-strong,rgba(255,255,255,0.22))] hover:bg-[var(--sf-hover,rgba(255,255,255,0.04))] focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-muted-foreground/75 [&[data-state=open]>svg:last-child]:rotate-180",
+  "flex w-full cursor-pointer items-center justify-between gap-2 border border-[var(--sf-line-strong,rgba(255,255,255,0.14))] bg-[var(--sf-control,rgba(0,0,0,0.25))] font-medium text-foreground transition-colors duration-150 hover:border-[var(--sf-line-strong,rgba(255,255,255,0.22))] hover:bg-[var(--sf-hover,rgba(255,255,255,0.05))] focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-muted-foreground/75 [&[data-state=open]>svg:last-child]:rotate-180",
   {
     variants: {
       size: {
-        xs: "h-7 rounded-md px-2 text-xs/none",
-        sm: "h-8 rounded-lg px-2.5 text-xs/none",
-        md: "h-9 rounded-lg px-3 text-[13px]/none",
+        xs: "h-7 rounded-lg px-2.5 text-xs/none",
+        sm: "h-8 rounded-xl px-3 text-xs/none",
+        md: "h-9 rounded-xl px-3 text-[13px]/none",
       },
       pill: {
         true: "rounded-full",
@@ -149,7 +149,7 @@ export function SelectSeparator({
 }: ComponentProps<typeof SelectPrimitive.Separator>) {
   return (
     <SelectPrimitive.Separator
-      className={cn("my-1 h-px bg-white/8", className)}
+      className={cn("my-1 h-px bg-[var(--sf-line,rgba(255,255,255,0.08))]", className)}
       {...props}
     />
   );

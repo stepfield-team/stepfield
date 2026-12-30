@@ -128,6 +128,11 @@ export const deployments = pgTable(
   (table) => [
     index("deployments_org_started_idx").on(table.organizationId, table.startedAt),
     index("deployments_project_started_idx").on(table.projectId, table.startedAt),
+    index("deployments_org_service_started_idx").on(
+      table.organizationId,
+      table.serviceId,
+      table.startedAt,
+    ),
     index("deployments_org_origin_started_idx").on(
       table.organizationId,
       table.origin,
@@ -165,6 +170,11 @@ export const incidents = pgTable(
   },
   (table) => [
     index("incidents_org_status_idx").on(table.organizationId, table.status),
+    index("incidents_org_source_status_idx").on(
+      table.organizationId,
+      table.source,
+      table.status,
+    ),
     index("incidents_org_detected_idx").on(table.organizationId, table.detectedAt),
     index("incidents_project_detected_idx").on(table.projectId, table.detectedAt),
   ],

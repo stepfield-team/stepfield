@@ -403,10 +403,10 @@ export function ConnectionDetailPage({
                     role="tab"
                     aria-selected={selected}
                     onClick={() => setSelectedConnId(conn.id)}
-                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${
+                    className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
                       selected
                         ? "bg-foreground text-background"
-                        : "border border-sf-line bg-transparent text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
+                        : "border border-sf-line-strong bg-sf-control text-muted-foreground hover:bg-sf-hover hover:text-foreground"
                     }`}
                   >
                     <span>{conn.displayName}</span>

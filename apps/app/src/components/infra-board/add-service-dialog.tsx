@@ -365,10 +365,10 @@ export function AddServiceDialog({
                   <button
                     type="button"
                     onClick={() => setProviderFilter("all")}
-                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
                       providerFilter === "all"
                         ? "bg-foreground text-background"
-                        : "border border-sf-line text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
+                        : "border border-sf-line bg-sf-control text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
                     }`}
                   >
                     <span>All</span>
@@ -383,10 +383,10 @@ export function AddServiceDialog({
                         key={pid}
                         type="button"
                         onClick={() => setProviderFilter(pid)}
-                        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
                           active
                             ? "bg-foreground text-background"
-                            : "border border-sf-line text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
+                            : "border border-sf-line bg-sf-control text-muted-foreground hover:border-sf-line-strong hover:text-foreground"
                         }`}
                       >
                         <BrandMark id={pid as BrandMarkId} className="size-3" />

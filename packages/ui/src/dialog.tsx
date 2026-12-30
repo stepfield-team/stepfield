@@ -48,7 +48,7 @@ export function DialogContent({
         {showClose ? (
           <DialogPrimitive.Close
             aria-label="Close"
-            className="absolute top-3.5 right-3.5 flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-[var(--sf-hover,rgba(255,255,255,0.06))] hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+            className="absolute top-3.5 right-3.5 flex size-7 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-[var(--sf-hover,rgba(255,255,255,0.06))] hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
           >
             <X className="size-3.5" strokeWidth={1.8} aria-hidden="true" />
           </DialogPrimitive.Close>

@@ -93,3 +93,14 @@ test("migration 0011 uses idempotent DROP TABLE IF EXISTS for legacy metric tabl
   assert.match(sql, /analytics_snapshots/i);
   assert.match(sql, /endpoint_metrics_buckets/i);
 });
+
+test("migration 0012 uses idempotent CREATE INDEX IF NOT EXISTS for telemetry queries", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0012_telemetry_query_indexes.sql"),
+    "utf8",
+  );
+  const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0012 must use IF NOT EXISTS");
+  assert.match(sql, /deployments_org_service_started_idx/i);
+  assert.match(sql, /incidents_org_source_status_idx/i);
+});

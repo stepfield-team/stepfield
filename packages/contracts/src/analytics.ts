@@ -2,8 +2,11 @@ import { z } from "zod";
 import { PlanTierSchema } from "./billing";
 import { ProviderIdSchema } from "./connections";
 
-export const AnalyticsRangeSchema = z.enum(["24h", "7d", "30d"]);
+export const AnalyticsRangeSchema = z.enum(["24h", "7d", "14d", "30d", "90d", "custom"]);
 export type AnalyticsRange = z.infer<typeof AnalyticsRangeSchema>;
+
+export const AnalyticsGranularitySchema = z.enum(["hour", "day", "week"]);
+export type AnalyticsGranularity = z.infer<typeof AnalyticsGranularitySchema>;
 
 export const AnalyticsCategorySchema = z.enum([
   "traffic",
@@ -417,6 +420,9 @@ export const ServiceMetricsDetailSchema = z.object({
   provider: ProviderIdSchema,
   kind: z.string(),
   range: AnalyticsRangeSchema,
+  granularity: AnalyticsGranularitySchema.optional(),
+  windowStart: z.string().optional(),
+  windowEnd: z.string().optional(),
   generatedAt: z.string(),
   telemetryEngine: TelemetryEngineStatusSchema,
   latest: ContainerTelemetryRowSchema,
@@ -505,6 +511,9 @@ export const AnalyticsSummarySchema = z.object({
   organizationId: z.string(),
   projectId: z.string().nullable(),
   range: AnalyticsRangeSchema,
+  granularity: AnalyticsGranularitySchema.optional(),
+  windowStart: z.string().optional(),
+  windowEnd: z.string().optional(),
   generatedAt: z.string(),
   stackProfile: ProjectStackProfileSchema,
   dora: DoraMetricsSchema,

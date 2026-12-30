@@ -131,7 +131,7 @@ export function LogsPage() {
             <button
               type="button"
               onClick={() => setRoutePattern("")}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 font-mono text-xs text-accent-ink hover:bg-accent/15"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-3 font-mono text-xs text-accent-ink hover:bg-accent/15"
             >
               <span>route: {routePattern}</span>
               <X className="size-3" aria-hidden />

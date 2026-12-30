@@ -438,7 +438,6 @@ function WorkspaceSetupPage() {
         <Button
           variant="secondary"
           size="xs"
-          pill
           onClick={() => void handleSignOut()}
         >
           Sign out
@@ -522,7 +521,7 @@ function WorkspaceSetupPage() {
         ) : (
           <Card variant="modal" padding="default" className="sf-scene-in">
             <form onSubmit={handleSubmit} noValidate>
-              <div className="mx-auto mb-3.5 flex size-9 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-foreground/90">
+              <div className="mx-auto mb-3.5 flex size-9 items-center justify-center rounded-xl border border-sf-line bg-sf-inset text-foreground/90">
                 <Users className="size-4" strokeWidth={1.7} aria-hidden="true" />
               </div>
 

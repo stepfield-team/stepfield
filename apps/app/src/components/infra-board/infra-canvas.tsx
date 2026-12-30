@@ -6,6 +6,7 @@ import type {
   ProviderId,
   ProjectBoardResponse,
 } from "@stepfield/contracts";
+import { Button } from "@stepfield/ui";
 import {
   Popover,
   PopoverContent,
@@ -1051,28 +1052,30 @@ function InfraCanvasInner({
           }`}
         >
           {activeConnectionIds.length > 0 ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={syncingBoard}
               onClick={() => void handleSyncBoard()}
-              className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-sf-line-strong bg-sf-panel px-3 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-sf-elevated disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-accent"
+              className="pointer-events-auto shadow-sm"
             >
               <RefreshCw
                 className={`size-3.5 ${syncingBoard ? "animate-spin" : ""}`}
                 aria-hidden
               />
               <span>{syncingBoard ? "Syncing…" : "Sync"}</span>
-            </button>
+            </Button>
           ) : null}
 
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             onClick={() => handleOpenAddDialog()}
-            className="pointer-events-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-accent"
+            className="pointer-events-auto shadow-sm"
           >
             <Plus className="size-3.5" aria-hidden />
             <span>Map services</span>
-          </button>
+          </Button>
         </div>
 
         {/* Bottom-Left Floating Vertical Control Rail */}
