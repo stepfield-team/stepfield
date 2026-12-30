@@ -288,17 +288,23 @@ export function createDodoBillingService(config: DodoBillingConfig) {
           | "difference_immediately"
           | "do_not_bill"
           | "prorated_immediately_keep_cycle";
+        collectViaPaymentLink?: boolean;
         returnUrl?: string;
+        metadata?: Record<string, string>;
       },
     ) {
       const sdk = requireClient();
+      const usePaymentLink = Boolean(params.collectViaPaymentLink && params.returnUrl);
       return sdk.subscriptions.changePlan(subscriptionId, {
         product_id: params.productId,
         quantity: 1,
         proration_billing_mode: params.prorationBillingMode ?? "prorated_immediately",
         effective_at: "immediately",
         on_payment_failure: "prevent_change",
-        return_url: params.returnUrl ?? null,
+        ...(usePaymentLink
+          ? { collect_via_payment_link: true, return_url: params.returnUrl }
+          : {}),
+        ...(params.metadata ? { metadata: params.metadata } : {}),
       });
     },
 

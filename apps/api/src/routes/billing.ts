@@ -381,7 +381,12 @@ export function createBillingRouter(api: ApiServices) {
           PLAN_RANK[plan] >= PLAN_RANK[previousPlan]
             ? "prorated_immediately"
             : "difference_immediately",
-        returnUrl,
+        metadata: {
+          organization_id: orgRow.id,
+          organization_slug: orgRow.slug,
+          plan,
+          billing_cycle: billingCycle,
+        },
       });
 
       if (changed.payment_link) {

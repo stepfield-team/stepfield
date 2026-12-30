@@ -4,17 +4,15 @@ import {
   type PaidPlanTier,
 } from "@stepfield/contracts/billing";
 import {
-  Badge,
   Button,
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
-  DialogHeader,
   DialogTitle,
   fireUpgradeCelebration,
 } from "@stepfield/ui";
-import { Check, Loader2, PartyPopper, RotateCcw } from "lucide-react";
+import { StepfieldMark } from "@stepfield/ui/logo";
+import { Check, Clock, Loader2, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 export type UpgradeDialogPhase = "verifying" | "upgraded" | "pending";
@@ -31,9 +29,10 @@ export interface UpgradeCelebrationDialogProps {
 }
 
 /**
- * Displays checkout verification, async-settlement pending state, and a celebratory
- * confirmation dialog powered by MagicUI's Confetti (`@stepfield/ui/confetti`) when
- * a workspace upgrades to Pro or Team via Dodo Payments.
+ * Full-bleed architectural upgrade confirmation modal inspired by Stepfield's
+ * ConnectProviderDialog stage craft — bespoke Plan Upgrade Emblem Stage with
+ * flanking quota progression rails, hairline 2x2 spec ledger, quiet footer status,
+ * and MagicUI confetti (`@stepfield/ui/confetti`) on unlock.
  */
 export function UpgradeCelebrationDialog({
   open,
@@ -48,6 +47,7 @@ export function UpgradeCelebrationDialog({
   const firedRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
   const tier = PLAN_ENTITLEMENTS[plan];
+  const starter = PLAN_ENTITLEMENTS.starter;
 
   useEffect(() => {
     if (!open || phase !== "upgraded") {
@@ -66,132 +66,250 @@ export function UpgradeCelebrationDialog({
     };
   }, [open, phase]);
 
-  const unlockedHighlights = [
-    tier.maxProjectsPerOrg === null
-      ? "Unlimited projects"
-      : `Up to ${tier.maxProjectsPerOrg} projects`,
-    tier.maxConnectionsPerOrg === null
-      ? "Unlimited provider connections"
-      : `All ${tier.maxConnectionsPerOrg} read-only providers`,
-    tier.maxMembersPerOrg === null
-      ? "Unlimited workspace members"
-      : `Up to ${tier.maxMembersPerOrg} members`,
-    `${tier.logRetentionDays}-day logs & metrics retention`,
-    `${tier.telemetryPollIntervalMinutes}m telemetry polling cadence`,
-    tier.customMcpPoliciesEnabled
-      ? "Per-workspace Remote MCP policies"
-      : "AI production insights enabled",
-  ];
-
   const handleReplay = () => {
+    if (phase !== "upgraded") return;
     cleanupRef.current?.();
     cleanupRef.current = fireUpgradeCelebration({ durationMs: 1400 });
   };
 
+  const lineTone =
+    phase === "upgraded"
+      ? "border-status-ok/45"
+      : phase === "pending"
+        ? "border-status-warn/45"
+        : "border-sf-line-strong";
+
+  const glowTone =
+    phase === "upgraded"
+      ? "bg-accent/14"
+      : phase === "pending"
+        ? "bg-status-warn/10"
+        : "bg-foreground/5";
+
+  const specCells = [
+    {
+      label: "Projects",
+      value:
+        tier.maxProjectsPerOrg === null
+          ? "Unlimited"
+          : `Up to ${tier.maxProjectsPerOrg}`,
+    },
+    {
+      label: "Providers",
+      value:
+        tier.maxConnectionsPerOrg === null
+          ? "Unlimited"
+          : `All ${tier.maxConnectionsPerOrg}`,
+    },
+    {
+      label: "Retention",
+      value: `${tier.logRetentionDays} days`,
+    },
+    {
+      label: "Capabilities",
+      value: tier.customMcpPoliciesEnabled ? "AI + MCP policies" : "AI insights",
+    },
+  ];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md" showClose={phase !== "verifying"}>
-        {phase === "verifying" ? (
-          <div className="flex flex-col items-center py-6 text-center">
-            <div className="flex size-10 items-center justify-center rounded-xl border border-sf-line bg-sf-inset text-accent">
-              <Loader2 className="size-5 animate-spin" aria-hidden />
-            </div>
-            <DialogHeader className="mt-4 items-center pr-0 text-center">
-              <DialogTitle>Confirming your payment</DialogTitle>
-              <DialogDescription>
-                Checking payment confirmation with Dodo Payments and unlocking {tier.name}{" "}
-                limits for {orgName}.
-              </DialogDescription>
-            </DialogHeader>
-          </div>
-        ) : phase === "pending" ? (
-          <>
-            <DialogHeader>
-              <DialogTitle>Payment is still settling</DialogTitle>
-              <DialogDescription>
-                Your checkout returned before Dodo Payments finished confirming the charge.
-                UPI mandates and bank authorizations can take a few extra seconds. Your
-                workspace will upgrade automatically once confirmed.
-              </DialogDescription>
-            </DialogHeader>
-            <DialogFooter>
-              <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
-                Close
-              </Button>
-              {onRetryVerify ? (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={isRetrying}
-                  onClick={onRetryVerify}
-                >
-                  {isRetrying ? (
-                    <Loader2 className="size-3.5 animate-spin" aria-hidden />
-                  ) : null}
-                  Check status
-                </Button>
-              ) : null}
-            </DialogFooter>
-          </>
-        ) : (
-          <>
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-accent/30 bg-accent-soft text-accent-ink">
-                <PartyPopper className="size-5" strokeWidth={1.8} aria-hidden />
+      <DialogContent className="max-w-116 overflow-hidden p-0" showClose={false}>
+        {phase !== "verifying" ? (
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label="Close"
+            className="absolute top-3.5 right-3.5 z-20 flex size-7 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <X className="size-3.5" strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {/* Full-bleed architectural Plan Upgrade Emblem Stage */}
+        <div
+          className="relative flex h-46 w-full items-center justify-center overflow-hidden border-b border-sf-line bg-sf-inset"
+          aria-hidden={phase !== "upgraded" ? true : undefined}
+        >
+          {/* Concentric hairline rings */}
+          <div className="pointer-events-none absolute top-1/2 left-1/2 size-36 -translate-1/2 rounded-full border border-sf-line" />
+          <div className="pointer-events-none absolute top-1/2 left-1/2 size-64 -translate-1/2 rounded-full border border-sf-line/70" />
+          <div className="pointer-events-none absolute top-1/2 left-1/2 size-96 -translate-1/2 rounded-full border border-sf-line/40" />
+
+          {/* Restrained ambient glow matched to state */}
+          <div
+            className={`pointer-events-none absolute top-1/2 left-1/2 size-44 -translate-1/2 rounded-full blur-3xl ${glowTone}`}
+          />
+
+          <div className="relative z-10 flex items-center">
+            {/* Left progression readout */}
+            <div className="hidden items-center sm:flex">
+              <div className="min-w-22 text-right">
+                <p className="font-mono text-xs font-medium tabular-nums text-foreground">
+                  {starter.logRetentionDays}d → {tier.logRetentionDays}d
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">retention</p>
               </div>
-              <div className="flex items-center gap-1.5 pr-7">
-                {billingCycle ? (
-                  <Badge variant="neutral" size="sm">
-                    {billingCycle === "annual" ? "Annual" : "Monthly"}
-                  </Badge>
-                ) : null}
-                <Badge variant="accent" size="sm">
-                  Active
-                </Badge>
-              </div>
+              <div className={`ml-3 w-7 border-t border-dashed ${lineTone}`} />
             </div>
 
-            <DialogHeader className="mt-3 pr-0">
-              <DialogTitle>Welcome to Stepfield {tier.name}</DialogTitle>
-              <DialogDescription>
-                {orgName} is upgraded and all new limits are live immediately.
-              </DialogDescription>
-            </DialogHeader>
+            {/* Centerpiece Tier Emblem Medallion (click to replay confetti when upgraded) */}
+            <button
+              type="button"
+              onClick={handleReplay}
+              disabled={phase !== "upgraded"}
+              title={phase === "upgraded" ? "Replay celebration" : undefined}
+              aria-label={phase === "upgraded" ? "Replay celebration confetti" : "Plan emblem"}
+              className={`group relative flex size-15 shrink-0 items-center justify-center rounded-2xl border border-sf-line-strong bg-sf-elevated text-foreground shadow-[0_14px_34px_-14px_rgba(0,0,0,0.65)] transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                phase === "upgraded" ? "cursor-pointer hover:scale-[1.04] active:scale-[0.97]" : "cursor-default"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-2.5 top-px h-px bg-linear-to-r from-transparent via-foreground/20 to-transparent"
+              />
+              <StepfieldMark size={24} />
 
-            <div className="mt-4 rounded-xl border border-sf-line bg-sf-inset/60 p-3.5">
-              <p className="mb-2.5 text-xs font-medium text-foreground">
-                Unlocked in {orgName}
-              </p>
-              <ul className="grid grid-cols-1 gap-2 text-xs text-muted-foreground sm:grid-cols-2">
-                {unlockedHighlights.map((item) => (
-                  <li key={item} className="flex items-start gap-2">
-                    <Check
-                      className="mt-0.5 size-3.5 shrink-0 text-status-ok"
-                      strokeWidth={2.2}
-                      aria-hidden
-                    />
-                    <span className="text-foreground/90">{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <DialogFooter className="mt-5 justify-between sm:justify-between">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleReplay}
-                aria-label="Replay confetti"
+              {/* Bottom-right corner seal */}
+              <span
+                className={`absolute -right-1.5 -bottom-1.5 flex size-5.5 items-center justify-center rounded-full border-2 border-sf-inset shadow-sm ${
+                  phase === "upgraded"
+                    ? "bg-status-ok text-white"
+                    : phase === "pending"
+                      ? "bg-status-warn text-white"
+                      : "bg-sf-elevated text-foreground"
+                }`}
               >
-                <RotateCcw className="size-3.5" aria-hidden />
-                Replay
-              </Button>
+                {phase === "upgraded" ? (
+                  <Check className="size-3" strokeWidth={2.6} aria-hidden="true" />
+                ) : phase === "pending" ? (
+                  <Clock className="size-3" strokeWidth={2.4} aria-hidden="true" />
+                ) : (
+                  <span className="sf-spin-ring inline-block size-3 rounded-full border-2 border-sf-line-strong border-t-foreground" />
+                )}
+              </span>
+            </button>
+
+            {/* Right progression readout */}
+            <div className="hidden items-center sm:flex">
+              <div className={`mr-3 w-7 border-t border-dashed ${lineTone}`} />
+              <div className="min-w-22 text-left">
+                <p className="font-mono text-xs font-medium tabular-nums text-foreground">
+                  {starter.telemetryPollIntervalMinutes}m → {tier.telemetryPollIntervalMinutes}m
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">cadence</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Editorial Body */}
+        <div className="px-6 py-5">
+          {phase === "verifying" ? (
+            <>
+              <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
+                Confirming your upgrade
+              </DialogTitle>
+              <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
+                Verifying payment with Dodo Payments and unlocking {tier.name} limits for{" "}
+                <span className="font-medium text-foreground">{orgName}</span>.
+              </DialogDescription>
+            </>
+          ) : phase === "pending" ? (
+            <>
+              <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
+                Payment is still settling
+              </DialogTitle>
+              <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
+                Your checkout returned before Dodo Payments finished confirming the charge.
+                UPI mandates and bank authorizations can take a few extra seconds —{" "}
+                <span className="font-medium text-foreground">{orgName}</span> will upgrade
+                automatically once confirmed.
+              </DialogDescription>
+            </>
+          ) : (
+            <>
+              <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
+                Welcome to Stepfield {tier.name}
+              </DialogTitle>
+              <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
+                <span className="font-medium text-foreground">{orgName}</span> is now on{" "}
+                {tier.name}
+                {billingCycle
+                  ? ` (${billingCycle === "annual" ? "billed annually" : "billed monthly"})`
+                  : ""}
+                . Your expanded quotas and retention windows are active immediately.
+              </DialogDescription>
+
+              {/* Hairline-divided 2x2 spec ledger (zero nested decorative card) */}
+              <dl className="mt-5 grid grid-cols-2 border-t border-b border-sf-line">
+                {specCells.map((cell, idx) => (
+                  <div
+                    key={cell.label}
+                    className={`py-2.5 ${
+                      idx % 2 === 0 ? "border-r border-sf-line pr-4" : "pl-4"
+                    } ${idx >= 2 ? "border-t border-sf-line" : ""}`}
+                  >
+                    <dt className="text-xs text-muted-foreground">{cell.label}</dt>
+                    <dd className="mt-0.5 text-[13px] font-medium tabular-nums text-foreground">
+                      {cell.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </>
+          )}
+        </div>
+
+        {/* Dedicated Hairline Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sf-line px-6 py-4">
+          {phase === "verifying" ? (
+            <>
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+                <span>Verifying payment</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                <span>Checking Dodo Payments</span>
+              </span>
+            </>
+          ) : phase === "pending" ? (
+            <>
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-status-warn">
+                <span className="size-1.5 rounded-full bg-status-warn" aria-hidden="true" />
+                <span>Awaiting confirmation</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+                  Close
+                </Button>
+                {onRetryVerify ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={isRetrying}
+                    onClick={onRetryVerify}
+                  >
+                    {isRetrying ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : null}
+                    Check status
+                  </Button>
+                ) : null}
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-status-ok">
+                <span className="size-1.5 rounded-full bg-status-ok" aria-hidden="true" />
+                <span>{tier.name} unlocked</span>
+              </span>
               <Button variant="primary" size="sm" onClick={() => onOpenChange(false)}>
                 Continue to workspace
               </Button>
-            </DialogFooter>
-          </>
-        )}
+            </>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );
