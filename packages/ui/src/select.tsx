@@ -9,12 +9,18 @@ export const SelectGroup = SelectPrimitive.Group;
 export const SelectValue = SelectPrimitive.Value;
 
 const selectTriggerVariants = cva(
-  "flex w-full cursor-pointer items-center justify-between gap-2 border border-[var(--sf-line-strong,rgba(255,255,255,0.14))] bg-[var(--sf-control,rgba(0,0,0,0.25))] font-medium text-foreground transition-colors duration-150 hover:border-[var(--sf-line-strong,rgba(255,255,255,0.22))] hover:bg-[var(--sf-hover,rgba(255,255,255,0.05))] focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-muted-foreground/75 [&[data-state=open]>svg:last-child]:rotate-180",
+  "flex w-full cursor-pointer items-center justify-between gap-2 font-medium text-foreground transition-colors duration-150 focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-muted-foreground/75 [&[data-state=open]>svg:last-child]:rotate-180",
   {
     variants: {
+      variant: {
+        default:
+          "border border-[var(--sf-line-strong,rgba(255,255,255,0.14))] bg-[var(--sf-control,rgba(0,0,0,0.25))] hover:border-[var(--sf-line-strong,rgba(255,255,255,0.22))] hover:bg-[var(--sf-hover,rgba(255,255,255,0.05))]",
+        ghost:
+          "border border-transparent bg-transparent hover:border-transparent hover:bg-[var(--sf-hover,rgba(255,255,255,0.055))] data-[state=open]:bg-[var(--sf-hover,rgba(255,255,255,0.055))]",
+      },
       size: {
         xs: "h-7 rounded-lg px-2.5 text-xs/none",
-        sm: "h-8 rounded-xl px-3 text-xs/none",
+        sm: "h-8 rounded-xl px-2.5 text-xs/none",
         md: "h-9 rounded-xl px-3 text-[13px]/none",
       },
       pill: {
@@ -23,6 +29,7 @@ const selectTriggerVariants = cva(
       },
     },
     defaultVariants: {
+      variant: "default",
       size: "md",
       pill: false,
     },
@@ -35,6 +42,7 @@ export interface SelectTriggerProps
 
 export function SelectTrigger({
   className,
+  variant,
   size,
   pill,
   children,
@@ -42,7 +50,7 @@ export function SelectTrigger({
 }: SelectTriggerProps) {
   return (
     <SelectPrimitive.Trigger
-      className={cn(selectTriggerVariants({ size, pill }), className)}
+      className={cn(selectTriggerVariants({ variant, size, pill }), className)}
       {...props}
     >
       <span className="truncate text-left">{children}</span>

@@ -141,3 +141,306 @@ html[data-reduce-motion="true"] .sf-skeleton-wave {
     transparent 68%
   );
 }
+
+/* Tasteful static Bayer micro tech-box texture faded diagonally from top-left */
+.sf-tech-matrix-fade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(
+    152deg,
+    rgba(0, 0, 0, 0.95) 0%,
+    rgba(0, 0, 0, 0.45) 42%,
+    transparent 76%
+  );
+  mask-image: linear-gradient(
+    152deg,
+    rgba(0, 0, 0, 0.95) 0%,
+    rgba(0, 0, 0, 0.45) 42%,
+    transparent 76%
+  );
+}
+
+.sf-tech-matrix-fade::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: rgba(255, 255, 255, 0.24);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20' viewBox='0 0 40 20'%3E%3Crect x='1' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='1'/%3E%3Crect x='6' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.54'/%3E%3Crect x='11' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.88'/%3E%3Crect x='16' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.42'/%3E%3Crect x='21' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.94'/%3E%3Crect x='26' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.48'/%3E%3Crect x='31' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.82'/%3E%3Crect x='36' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.6'/%3E%3Crect x='1' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.46'/%3E%3Crect x='6' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.92'/%3E%3Crect x='11' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.4'/%3E%3Crect x='16' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.86'/%3E%3Crect x='21' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.52'/%3E%3Crect x='26' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.96'/%3E%3Crect x='31' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.44'/%3E%3Crect x='36' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.78'/%3E%3Crect x='1' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.84'/%3E%3Crect x='6' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.5'/%3E%3Crect x='11' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.98'/%3E%3Crect x='16' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.58'/%3E%3Crect x='21' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.76'/%3E%3Crect x='26' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.38'/%3E%3Crect x='31' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.9'/%3E%3Crect x='36' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.54'/%3E%3Crect x='1' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.56'/%3E%3Crect x='6' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.8'/%3E%3Crect x='11' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.44'/%3E%3Crect x='16' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.94'/%3E%3Crect x='21' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.48'/%3E%3Crect x='26' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.86'/%3E%3Crect x='31' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.62'/%3E%3Crect x='36' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.4'/%3E%3C/svg%3E");
+  -webkit-mask-repeat: repeat;
+  -webkit-mask-size: 40px 20px;
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20' viewBox='0 0 40 20'%3E%3Crect x='1' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='1'/%3E%3Crect x='6' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.54'/%3E%3Crect x='11' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.88'/%3E%3Crect x='16' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.42'/%3E%3Crect x='21' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.94'/%3E%3Crect x='26' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.48'/%3E%3Crect x='31' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.82'/%3E%3Crect x='36' y='1' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.6'/%3E%3Crect x='1' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.46'/%3E%3Crect x='6' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.92'/%3E%3Crect x='11' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.4'/%3E%3Crect x='16' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.86'/%3E%3Crect x='21' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.52'/%3E%3Crect x='26' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.96'/%3E%3Crect x='31' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.44'/%3E%3Crect x='36' y='6' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.78'/%3E%3Crect x='1' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.84'/%3E%3Crect x='6' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.5'/%3E%3Crect x='11' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.98'/%3E%3Crect x='16' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.58'/%3E%3Crect x='21' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.76'/%3E%3Crect x='26' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.38'/%3E%3Crect x='31' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.9'/%3E%3Crect x='36' y='11' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.54'/%3E%3Crect x='1' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.56'/%3E%3Crect x='6' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.8'/%3E%3Crect x='11' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.44'/%3E%3Crect x='16' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.94'/%3E%3Crect x='21' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.48'/%3E%3Crect x='26' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.86'/%3E%3Crect x='31' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.62'/%3E%3Crect x='36' y='16' width='3' height='3' rx='0.55' fill='white' fill-opacity='0.4'/%3E%3C/svg%3E");
+  mask-repeat: repeat;
+  mask-size: 40px 20px;
+}
+
+/* 4x4 Dot Matrix Loader (orbit & wave patterns for AI agent activity) */
+@keyframes sf-matrix-orbit {
+  0%, 100% {
+    opacity: 0.2;
+  }
+  20% {
+    opacity: 1;
+  }
+  45% {
+    opacity: 0.3;
+  }
+}
+
+@keyframes sf-matrix-wave {
+  0%, 100% {
+    opacity: 0.22;
+  }
+  35% {
+    opacity: 1;
+  }
+  65% {
+    opacity: 0.28;
+  }
+}
+
+.sf-matrix-glyph circle {
+  fill: currentColor;
+  opacity: 0.22;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sf-matrix-glyph[data-state="active"][data-pattern="orbit"] circle {
+  animation: sf-matrix-orbit 1.44s ease-in-out infinite;
+  animation-delay: calc(var(--d, 0) * 110ms);
+}
+
+.sf-matrix-glyph[data-state="active"][data-pattern="orbit"] circle[data-core="true"] {
+  animation: none;
+  opacity: 0.16;
+}
+
+.sf-matrix-glyph[data-state="active"][data-pattern="wave"] circle {
+  animation: sf-matrix-wave 1.15s ease-in-out infinite;
+  animation-delay: calc(var(--d, 0) * 95ms);
+}
+
+/* Done state: 4-dot pixel checkmark lights up crisp while surrounding dots settle softly */
+.sf-matrix-glyph[data-state="done"] circle {
+  animation: none;
+  opacity: 0.15;
+}
+
+.sf-matrix-glyph[data-state="done"] circle[data-check="true"] {
+  opacity: 1;
+}
+
+/* Error / canceled state: diagonal cross lights up */
+.sf-matrix-glyph[data-state="error"] circle {
+  animation: none;
+  opacity: 0.14;
+}
+
+.sf-matrix-glyph[data-state="error"] circle[data-cross="true"] {
+  opacity: 1;
+}
+
+/* Idle / ready state: calm 2x2 inner core */
+.sf-matrix-glyph[data-state="idle"] circle {
+  animation: none;
+  opacity: 0.24;
+}
+
+.sf-matrix-glyph[data-state="idle"] circle[data-core="true"] {
+  opacity: 0.92;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-matrix-glyph[data-state="active"] circle {
+    animation: none !important;
+    opacity: 0.65;
+  }
+}
+
+html[data-reduce-motion="true"] .sf-matrix-glyph[data-state="active"] circle {
+  animation: none !important;
+  opacity: 0.65;
+}
+
+/* AI Chat Streaming & Reference-Grade Component Motion */
+@keyframes sf-stream-edge-scan {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(200%, 0, 0);
+  }
+}
+
+@keyframes sf-turn-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sf-word-in {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+    transform: translate3d(0, 2px, 0);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sf-phase-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sf-cursor-pulse {
+  0%, 100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.sf-stream-edge {
+  position: absolute;
+  inset-inline: 0;
+  bottom: -1px;
+  height: 1.5px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.sf-stream-edge-beam {
+  width: 50%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 45%, transparent) 25%,
+    var(--accent) 50%,
+    color-mix(in srgb, var(--accent) 45%, transparent) 75%,
+    transparent 100%
+  );
+  animation: sf-stream-edge-scan 1.75s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+.sf-chat-turn-enter {
+  animation: sf-turn-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sf-launch-bubble {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes sf-rail-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(6px, -50%, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, -50%, 0);
+  }
+}
+
+.sf-chat-launch-bubble {
+  animation: sf-launch-bubble 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-chat-rail-enter {
+  animation: sf-rail-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-stream-word {
+  display: inline;
+  animation: sf-word-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-phase-swap {
+  display: inline-flex;
+  align-items: center;
+  animation: sf-phase-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 0.95em;
+  margin-left: 2px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background-color: var(--accent);
+  animation: sf-cursor-pulse 0.9s ease-in-out infinite;
+}
+
+/* Smooth CSS grid-row accordion fold (agent console tool drawer & activity trace) */
+.sf-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out;
+}
+
+.sf-fold[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.sf-fold-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-stream-edge-beam,
+  .sf-chat-turn-enter,
+  .sf-chat-launch-bubble,
+  .sf-chat-rail-enter,
+  .sf-stream-word,
+  .sf-phase-swap,
+  .sf-stream-cursor {
+    animation: none !important;
+  }
+  .sf-fold {
+    transition: none !important;
+  }
+}
+
+html[data-reduce-motion="true"] .sf-stream-edge-beam,
+html[data-reduce-motion="true"] .sf-chat-turn-enter,
+html[data-reduce-motion="true"] .sf-chat-launch-bubble,
+html[data-reduce-motion="true"] .sf-chat-rail-enter,
+html[data-reduce-motion="true"] .sf-stream-word,
+html[data-reduce-motion="true"] .sf-phase-swap,
+html[data-reduce-motion="true"] .sf-stream-cursor {
+  animation: none !important;
+}
+
+html[data-reduce-motion="true"] .sf-fold {
+  transition: none !important;
+}

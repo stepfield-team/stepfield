@@ -1,0 +1,30 @@
+{
+  "name": "@stepfield/ai",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./models": "./src/models.ts",
+    "./credits": "./src/credits.ts",
+    "./guard": "./src/guard.ts",
+    "./redactor": "./src/redactor.ts",
+    "./tools": "./src/tools.ts",
+    "./runner": "./src/runner.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "@stepfield/contracts": "workspace:*",
+    "@stepfield/crypto": "workspace:*",
+    "@stepfield/db": "workspace:*",
+    "@stepfield/telemetry": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^7.1.2"
+  }
+}

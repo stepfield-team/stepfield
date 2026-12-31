@@ -106,17 +106,17 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
   starter: {
     heading: null,
     items: [
+      "50 AI credits/month (7-day chat history)",
       "Up to 250K logs/month (7-day retention)",
       "Read-only Remote MCP (6 tools)",
-      "AES-256-GCM credential vault",
-      "Live topology board & SSE logs",
+      "AES-256-GCM credential vault & live board",
     ],
   },
   pro: {
     heading: "Everything on Starter, plus:",
     items: [
+      "1,000 AI credits/month (all models, 90d history)",
       "Up to 5M logs/month (30-day retention)",
-      "Combined & project AI insights",
       "All 18 read-only cloud providers",
       "90-day append-only audit trail",
     ],
@@ -124,10 +124,10 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
   team: {
     heading: "Everything on Pro, plus:",
     items: [
+      "5,000 pooled AI credits/month (365d history)",
       "Up to 25M logs/month (1-year retention)",
       "Per-workspace OAuth 2.1 MCP policies",
       "Unlimited orgs, projects & members",
-      "365-day append-only audit trail",
     ],
   },
 };
@@ -314,6 +314,7 @@ export function BillingPanel({
     cycle: BillingCycle | null;
     isTrialing: boolean;
     trialEndsAt: string | null;
+    failureReason: string | null;
     params: { subscriptionId?: string; paymentId?: string; sessionId?: string };
   }>({
     open: false,
@@ -322,8 +323,10 @@ export function BillingPanel({
     cycle: null,
     isTrialing: false,
     trialEndsAt: null,
+    failureReason: null,
     params: {},
   });
+  const [isRetryingVerify, setIsRetryingVerify] = useState(false);
   const verifiedReturnRef = useRef(false);
 
   const billing = useQuery({
@@ -375,52 +378,76 @@ export function BillingPanel({
       maxAttempts = 5,
     ) => {
       if (!orgId) return;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        try {
-          const res = await api.verifyBillingCheckout(verifyParams, orgId);
-          queryClient.setQueryData(["billing", orgId], res.summary);
-          invalidateBillingScope();
+      setIsRetryingVerify(true);
+      try {
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            const res = await api.verifyBillingCheckout(verifyParams, orgId);
+            queryClient.setQueryData(["billing", orgId], res.summary);
+            invalidateBillingScope();
 
-          const planReached =
-            PLAN_RANK[res.summary.plan] >= PLAN_RANK[fallbackPlan] &&
-            (res.summary.status === "active" || res.summary.status === "trialing");
-          const cycleReached =
-            !fallbackCycle || res.summary.billingCycle === fallbackCycle;
+            if (res.outcome === "failed") {
+              setCelebrationState({
+                open: true,
+                phase: "failed",
+                plan: fallbackPlan,
+                cycle: fallbackCycle,
+                isTrialing: false,
+                trialEndsAt: null,
+                failureReason:
+                  res.failureReason ??
+                  "Payment failed or was declined. No plan changes were applied.",
+                params: verifyParams,
+              });
+              cleanCheckoutQueryParams();
+              return;
+            }
 
-          if (planReached && cycleReached) {
-            setCelebrationState({
-              open: true,
-              phase: "upgraded",
-              plan: res.summary.plan as PaidPlanTier,
-              cycle: res.summary.billingCycle ?? fallbackCycle,
-              isTrialing: res.summary.isTrialing,
-              trialEndsAt: res.summary.trialEndsAt,
-              params: verifyParams,
-            });
-            cleanCheckoutQueryParams();
-            return;
+            const planReached =
+              PLAN_RANK[res.summary.plan] >= PLAN_RANK[fallbackPlan] &&
+              (res.summary.status === "active" || res.summary.status === "trialing");
+            const cycleReached =
+              !fallbackCycle || res.summary.billingCycle === fallbackCycle;
+
+            if ((res.outcome === "upgraded" || res.upgraded) || (planReached && cycleReached)) {
+              setCelebrationState({
+                open: true,
+                phase: "upgraded",
+                plan: res.summary.plan as PaidPlanTier,
+                cycle: res.summary.billingCycle ?? fallbackCycle,
+                isTrialing: res.summary.isTrialing,
+                trialEndsAt: res.summary.trialEndsAt,
+                failureReason: null,
+                params: verifyParams,
+              });
+              cleanCheckoutQueryParams();
+              return;
+            }
+          } catch (err) {
+            if (attempt === maxAttempts - 1) {
+              toast.error("Could not verify checkout", {
+                description: err instanceof Error ? err.message : "Please refresh shortly.",
+              });
+            }
           }
-        } catch (err) {
-          if (attempt === maxAttempts - 1) {
-            toast.error("Could not verify checkout", {
-              description: err instanceof Error ? err.message : "Please refresh shortly.",
-            });
+          if (attempt < maxAttempts - 1) {
+            await new Promise((r) => window.setTimeout(r, 1500));
           }
         }
-        if (attempt < maxAttempts - 1) {
-          await new Promise((r) => window.setTimeout(r, 1500));
-        }
+
+        setCelebrationState({
+          open: true,
+          phase: "pending",
+          plan: fallbackPlan,
+          cycle: fallbackCycle,
+          isTrialing: false,
+          trialEndsAt: null,
+          failureReason: null,
+          params: verifyParams,
+        });
+      } finally {
+        setIsRetryingVerify(false);
       }
-
-      setCelebrationState({
-        open: true,
-        phase: "pending",
-        plan: fallbackPlan,
-        cycle: fallbackCycle,
-        isTrialing: false,
-        trialEndsAt: null,
-        params: verifyParams,
-      });
     },
     [orgId, queryClient, invalidateBillingScope],
   );
@@ -434,24 +461,58 @@ export function BillingPanel({
 
     verifiedReturnRef.current = true;
 
-    if (checkout === "cancelled") {
-      toast.info("Checkout canceled", {
-        description: "No charges were made. Your plan remains unchanged.",
+    const rawTarget = sp.get("targetPlan");
+    const targetPlan: PaidPlanTier = rawTarget === "team" ? "team" : "pro";
+    const rawCycle = sp.get("cycle");
+    const cycle: BillingCycle | null =
+      rawCycle === "monthly" || rawCycle === "annual" ? rawCycle : null;
+    const subscriptionId = sp.get("subscription_id")?.trim() || undefined;
+    const paymentId = sp.get("payment_id")?.trim() || undefined;
+    const sessionId = sp.get("session_id")?.trim() || undefined;
+    const redirectStatus = sp.get("status")?.trim().toLowerCase() ?? "";
+
+    if (checkout === "cancelled" || checkout === "failed") {
+      setCelebrationState({
+        open: true,
+        phase: "failed",
+        plan: targetPlan,
+        cycle,
+        isTrialing: false,
+        trialEndsAt: null,
+        failureReason:
+          checkout === "cancelled"
+            ? "Checkout was canceled before payment completed. No charges were made."
+            : "Payment was unsuccessful. No charges were applied.",
+        params: { subscriptionId, paymentId, sessionId },
+      });
+      cleanCheckoutQueryParams();
+      return;
+    }
+
+    if (
+      (redirectStatus === "failed" ||
+        redirectStatus === "cancelled" ||
+        redirectStatus === "canceled") &&
+      !paymentId &&
+      !subscriptionId &&
+      !sessionId
+    ) {
+      setCelebrationState({
+        open: true,
+        phase: "failed",
+        plan: targetPlan,
+        cycle,
+        isTrialing: false,
+        trialEndsAt: null,
+        failureReason:
+          "Payment failed or was canceled at checkout. No plan changes were applied.",
+        params: {},
       });
       cleanCheckoutQueryParams();
       return;
     }
 
     if (checkout === "success") {
-      const rawTarget = sp.get("targetPlan");
-      const targetPlan: PaidPlanTier = rawTarget === "team" ? "team" : "pro";
-      const rawCycle = sp.get("cycle");
-      const cycle: BillingCycle | null =
-        rawCycle === "monthly" || rawCycle === "annual" ? rawCycle : null;
-      const subscriptionId = sp.get("subscription_id")?.trim() || undefined;
-      const paymentId = sp.get("payment_id")?.trim() || undefined;
-      const sessionId = sp.get("session_id")?.trim() || undefined;
-
       setCelebrationState({
         open: true,
         phase: "verifying",
@@ -459,6 +520,7 @@ export function BillingPanel({
         cycle,
         isTrialing: false,
         trialEndsAt: null,
+        failureReason: null,
         params: { subscriptionId, paymentId, sessionId },
       });
 
@@ -491,7 +553,14 @@ export function BillingPanel({
 
   const changePlanMutation = useMutation({
     mutationFn: (vars: { plan: PaidPlanTier; billingCycle: BillingCycle }) =>
-      api.changeBillingPlan(vars, orgId),
+      api.changeBillingPlan(
+        {
+          ...vars,
+          returnPath:
+            typeof window !== "undefined" ? window.location.pathname : undefined,
+        },
+        orgId,
+      ),
     onSuccess: (res, vars) => {
       setPendingChangeTarget(null);
       if (res.mode === "checkout" && res.checkoutUrl) {
@@ -703,6 +772,13 @@ export function BillingPanel({
       icon: DocumentText,
       used: data.usage.logsThisMonth?.used ?? 0,
       limit: data.usage.logsThisMonth?.limit ?? data.entitlements.maxLogsPerMonth,
+    },
+    {
+      id: "ai-credits",
+      label: "Monthly AI credits",
+      icon: Crown,
+      used: data.usage.aiCredits?.used ?? 0,
+      limit: data.usage.aiCredits?.limit ?? data.entitlements.monthlyAiCredits,
     },
   ];
 
@@ -1716,7 +1792,7 @@ export function BillingPanel({
         </DialogContent>
       </Dialog>
 
-      {/* MagicUI Confetti Upgrade Celebration Dialog */}
+      {/* MagicUI Confetti Upgrade Celebration & Payment Verification Dialog */}
       <UpgradeCelebrationDialog
         open={celebrationState.open}
         onOpenChange={(open) => setCelebrationState((prev) => ({ ...prev, open }))}
@@ -1724,9 +1800,11 @@ export function BillingPanel({
         plan={celebrationState.plan}
         billingCycle={celebrationState.cycle}
         orgName={orgName}
+        currentPlanName={data.planName}
+        failureReason={celebrationState.failureReason}
         isTrialing={celebrationState.isTrialing}
         trialEndsAt={celebrationState.trialEndsAt}
-        isRetrying={false}
+        isRetrying={isRetryingVerify}
         onRetryVerify={() =>
           void runVerifyCheckout(
             celebrationState.params,

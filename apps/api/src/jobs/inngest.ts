@@ -1,3 +1,4 @@
+import { sweepStaleAiReservations } from "@stepfield/ai/credits";
 import { evaluateAlerts } from "./alerts";
 import { backfillProviderMetrics } from "./backfill";
 import { Inngest } from "inngest";
@@ -97,9 +98,20 @@ export function createStepfieldInngest(
       return { ok: true };
     },
   );
+  const sweepAiReservationsFn = client.createFunction(
+    { id: "sweep-stale-ai-reservations", retries: 1, triggers: [{ cron: "*/5 * * * *" }] },
+    async () => sweepStaleAiReservations(api.db, 5),
+  );
   const handler = serveInngest({
     client,
-    functions: [syncConnectionFn, syncAnalyticsFn, pollAllOrgsTelemetryFn, alertsFn, historyFn],
+    functions: [
+      syncConnectionFn,
+      syncAnalyticsFn,
+      pollAllOrgsTelemetryFn,
+      alertsFn,
+      historyFn,
+      sweepAiReservationsFn,
+    ],
     ...(opts.signingKey ? { signingKey: opts.signingKey } : {}),
     ...(opts.serveOrigin ? { serveOrigin: opts.serveOrigin } : {}),
     servePath: "/api/inngest",

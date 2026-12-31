@@ -55,6 +55,7 @@ export type CreateCheckoutInput = z.infer<typeof CreateCheckoutInputSchema>;
 export const ChangePlanInputSchema = z.object({
   plan: PaidPlanTierSchema,
   billingCycle: BillingCycleSchema,
+  returnPath: z.string().max(200).optional(),
 });
 export type ChangePlanInput = z.infer<typeof ChangePlanInputSchema>;
 
@@ -147,6 +148,11 @@ export interface PlanEntitlements {
   auditRetentionDays: number;
   aiInsightsEnabled: boolean;
   customMcpPoliciesEnabled: boolean;
+  monthlyAiCredits: number;
+  maxAiRequestsPerHour: number;
+  aiChatRetentionDays: number;
+  maxAiToolSteps: number;
+  allowedAiModelTiers: readonly ("fast" | "standard" | "deep")[];
 }
 
 /**
@@ -175,6 +181,11 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     auditRetentionDays: 7,
     aiInsightsEnabled: false,
     customMcpPoliciesEnabled: false,
+    monthlyAiCredits: 50,
+    maxAiRequestsPerHour: 10,
+    aiChatRetentionDays: 7,
+    maxAiToolSteps: 4,
+    allowedAiModelTiers: ["fast", "standard", "deep"],
   },
   pro: {
     id: "pro",
@@ -197,6 +208,11 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     auditRetentionDays: 90,
     aiInsightsEnabled: true,
     customMcpPoliciesEnabled: false,
+    monthlyAiCredits: 1_000,
+    maxAiRequestsPerHour: 60,
+    aiChatRetentionDays: 90,
+    maxAiToolSteps: 8,
+    allowedAiModelTiers: ["fast", "standard", "deep"],
   },
   team: {
     id: "team",
@@ -219,6 +235,11 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     auditRetentionDays: 365,
     aiInsightsEnabled: true,
     customMcpPoliciesEnabled: true,
+    monthlyAiCredits: 5_000,
+    maxAiRequestsPerHour: 200,
+    aiChatRetentionDays: 365,
+    maxAiToolSteps: 12,
+    allowedAiModelTiers: ["fast", "standard", "deep"],
   },
 };
 
@@ -320,6 +341,8 @@ export const BillingSummarySchema = z.object({
     auditRetentionDays: z.number().int(),
     aiInsightsEnabled: z.boolean(),
     customMcpPoliciesEnabled: z.boolean(),
+    monthlyAiCredits: z.number().int(),
+    aiChatRetentionDays: z.number().int(),
   }),
   usage: z.object({
     orgsOwned: QuotaMeterSchema,
@@ -328,6 +351,7 @@ export const BillingSummarySchema = z.object({
     services: QuotaMeterSchema,
     members: QuotaMeterSchema,
     logsThisMonth: QuotaMeterSchema,
+    aiCredits: QuotaMeterSchema,
   }),
   invoices: z.array(BillingInvoiceSchema),
 });

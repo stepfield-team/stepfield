@@ -1,3 +1,4 @@
+import type { AiProviderConfig } from "@stepfield/ai/models";
 import type { StepfieldAuth } from "@stepfield/auth/server";
 import type { ProviderOAuthEnv } from "@stepfield/connectors/oauth";
 import type { KekRing } from "@stepfield/crypto";
@@ -28,6 +29,7 @@ export interface ApiServices {
   backgroundPollingExternal?: boolean;
   backfillDays?: number;
   inngestEnabled: boolean;
+  aiConfig?: AiProviderConfig;
   oauthEnv: ProviderOAuthEnv;
 }
 

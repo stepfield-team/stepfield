@@ -2,6 +2,7 @@ import { createIngestRouter } from "./ingest";
 import { createMonitoringRouter } from "./monitoring";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import { createAiRouter } from "./ai";
 import { createAnalyticsRouter } from "./analytics";
 import { createAuditRouter } from "./audit";
 import { createBillingRouter } from "./billing";
@@ -40,6 +41,7 @@ export function createApiV1Router(api: ApiServices, apiOrigin: string) {
     .route("/ingest", createIngestRouter(api))
     .route("/projects", createMonitoringRouter(api))
     .route("/billing", createBillingRouter(api))
+    .route("/ai", createAiRouter(api))
     .route("/projects", createProjectsRouter(api))
     .route("/projects", createBoardRouter(api))
     .route("/analytics", createAnalyticsRouter(api))

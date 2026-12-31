@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getOrgAiCreditUsage } from "@stepfield/ai/credits";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
   PLAN_RANK,
@@ -225,46 +226,62 @@ export async function getOrgBillingSummary(
   actorRole?: string | null,
   redis?: Redis,
 ): Promise<BillingSummary> {
-  const [planCtx, projectRow, connRow, svcRow, memberRow, ownerOrgs, invoiceRows, logsThisMonthUsed] =
-    await Promise.all([
-      getOrgPlanContext(db, organizationId),
-      db
-        .select({ v: count() })
-        .from(projects)
-        .where(and(eq(projects.organizationId, organizationId), eq(projects.status, "active"))),
-      db
-        .select({ v: count() })
-        .from(providerConnections)
-        .where(eq(providerConnections.organizationId, organizationId)),
-      db
-        .select({ v: count() })
-        .from(services)
-        .where(eq(services.organizationId, organizationId)),
-      db
-        .select({ v: count() })
-        .from(member)
-        .where(eq(member.organizationId, organizationId)),
-      userId
-        ? db
-            .select({
-              plan: organizationSubscriptions.plan,
-              status: organizationSubscriptions.status,
-            })
-            .from(member)
-            .leftJoin(
-              organizationSubscriptions,
-              eq(organizationSubscriptions.organizationId, member.organizationId),
-            )
-            .where(and(eq(member.userId, userId), eq(member.role, "owner")))
-        : Promise.resolve([] as Array<{ plan: string | null; status: string | null }>),
-      db
-        .select()
-        .from(billingInvoices)
-        .where(eq(billingInvoices.organizationId, organizationId))
-        .orderBy(desc(billingInvoices.createdAt))
-        .limit(20),
-      getMonthlyLogUsage(redis, organizationId),
-    ]);
+  const [
+    planCtx,
+    projectRow,
+    connRow,
+    svcRow,
+    memberRow,
+    ownerOrgs,
+    invoiceRows,
+    logsThisMonthUsed,
+    aiCreditUsage,
+  ] = await Promise.all([
+    getOrgPlanContext(db, organizationId),
+    db
+      .select({ v: count() })
+      .from(projects)
+      .where(and(eq(projects.organizationId, organizationId), eq(projects.status, "active"))),
+    db
+      .select({ v: count() })
+      .from(providerConnections)
+      .where(eq(providerConnections.organizationId, organizationId)),
+    db
+      .select({ v: count() })
+      .from(services)
+      .where(eq(services.organizationId, organizationId)),
+    db
+      .select({ v: count() })
+      .from(member)
+      .where(eq(member.organizationId, organizationId)),
+    userId
+      ? db
+          .select({
+            plan: organizationSubscriptions.plan,
+            status: organizationSubscriptions.status,
+          })
+          .from(member)
+          .leftJoin(
+            organizationSubscriptions,
+            eq(organizationSubscriptions.organizationId, member.organizationId),
+          )
+          .where(and(eq(member.userId, userId), eq(member.role, "owner")))
+      : Promise.resolve([] as Array<{ plan: string | null; status: string | null }>),
+    db
+      .select()
+      .from(billingInvoices)
+      .where(eq(billingInvoices.organizationId, organizationId))
+      .orderBy(desc(billingInvoices.createdAt))
+      .limit(20),
+    getMonthlyLogUsage(redis, organizationId),
+    getOrgAiCreditUsage(db, organizationId).catch(() => ({
+      periodKey: "",
+      used: 0,
+      reserved: 0,
+      bonus: 0,
+      requestsCount: 0,
+    })),
+  ]);
 
   const effectiveOwnerPlan = userId
     ? getHighestPlan([
@@ -348,6 +365,8 @@ export async function getOrgBillingSummary(
       auditRetentionDays: entitlements.auditRetentionDays,
       aiInsightsEnabled: entitlements.aiInsightsEnabled,
       customMcpPoliciesEnabled: entitlements.customMcpPoliciesEnabled,
+      monthlyAiCredits: entitlements.monthlyAiCredits,
+      aiChatRetentionDays: entitlements.aiChatRetentionDays,
     },
     usage: {
       orgsOwned: {
@@ -373,6 +392,10 @@ export async function getOrgBillingSummary(
       logsThisMonth: {
         used: logsThisMonthUsed,
         limit: entitlements.maxLogsPerMonth,
+      },
+      aiCredits: {
+        used: aiCreditUsage.used,
+        limit: entitlements.monthlyAiCredits + aiCreditUsage.bonus,
       },
     },
     invoices,
@@ -809,9 +832,13 @@ export class BillingTenantMismatchError extends Error {
   }
 }
 
+export type CheckoutVerifyOutcome = "upgraded" | "failed" | "pending" | "unchanged";
+
 /**
  * Reconciles a Dodo Payments return-URL redirect with the live Dodo API.
  * Strictly enforces tenant ownership via `metadata.organization_id` or stored Dodo IDs.
+ * Never upgrades an organization when payment or subscription status is failed, cancelled,
+ * expired, on_hold, or pending.
  */
 export async function reconcileDodoCheckoutReturn(
   api: ApiServices,
@@ -822,6 +849,8 @@ export async function reconcileDodoCheckoutReturn(
 ): Promise<{
   reconciled: boolean;
   upgraded: boolean;
+  outcome: CheckoutVerifyOutcome;
+  failureReason?: string;
   previousPlan: PlanTier;
   currentPlan: PlanTier;
 }> {
@@ -831,12 +860,14 @@ export async function reconcileDodoCheckoutReturn(
     .where(eq(organizationSubscriptions.organizationId, organizationId))
     .limit(1);
 
-  const previousPlan = getHighestPlan([existing?.plan]);
+  const previousPlan =
+    existing?.status === "canceled" ? "starter" : getHighestPlan([existing?.plan]);
 
   if (!api.dodoBilling.isConfigured()) {
     return {
       reconciled: false,
       upgraded: false,
+      outcome: "unchanged",
       previousPlan,
       currentPlan: previousPlan,
     };
@@ -844,11 +875,15 @@ export async function reconcileDodoCheckoutReturn(
 
   let subscriptionId = input.subscriptionId?.trim() || null;
   let paymentId = input.paymentId?.trim() || null;
+  let sessionPaymentStatus: string | null = null;
 
   if (!paymentId && input.sessionId?.trim()) {
     try {
       const session = await api.dodoBilling.retrieveCheckoutSession(input.sessionId.trim());
       if (session.payment_id) paymentId = session.payment_id;
+      if (session.payment_status) {
+        sessionPaymentStatus = String(session.payment_status).toLowerCase();
+      }
     } catch {
       // Session lookup is best-effort if payment_id/subscription_id already present.
     }
@@ -861,6 +896,15 @@ export async function reconcileDodoCheckoutReturn(
   let applied = false;
   let currentPlan: PlanTier = previousPlan;
   let upgraded = false;
+  let paymentFailed =
+    sessionPaymentStatus === "failed" ||
+    sessionPaymentStatus === "cancelled" ||
+    sessionPaymentStatus === "canceled";
+  let paymentPending =
+    sessionPaymentStatus === "processing" || sessionPaymentStatus === "requires_customer_action";
+  let failureReason: string | undefined = paymentFailed
+    ? "Payment was not completed. No plan changes were applied."
+    : undefined;
 
   if (paymentId) {
     const payment = await api.dodoBilling.retrievePayment(paymentId);
@@ -902,7 +946,14 @@ export async function reconcileDodoCheckoutReturn(
       createdAt: safeDate(payment.created_at) ?? new Date(),
     });
 
-    if (invStatus === "succeeded" && resolved && !subscriptionId) {
+    if (invStatus === "failed") {
+      paymentFailed = true;
+      failureReason =
+        (typeof payment.error_message === "string" && payment.error_message.trim()) ||
+        "Payment failed or was declined. Your workspace plan remains unchanged.";
+    } else if (invStatus === "processing" || invStatus === "pending") {
+      paymentPending = true;
+    } else if (invStatus === "succeeded" && resolved && !subscriptionId) {
       const res = await applyDodoSubscriptionState(api, {
         organizationId,
         ownerUserId: actorUserId,
@@ -939,46 +990,65 @@ export async function reconcileDodoCheckoutReturn(
       throw new BillingTenantMismatchError();
     }
 
-    const rawMappedStatus = mapDodoSubscriptionStatus(sub.status);
-    const resolved = resolvePlanAndCycle(
-      api.dodoBilling,
-      sub.product_id,
-      meta,
-      sub.payment_frequency_interval,
-    );
-    const existingPositivePaid = await api.db
-      .select({ id: billingInvoices.id, amountCents: billingInvoices.amountCents })
-      .from(billingInvoices)
-      .where(
-        and(
-          eq(billingInvoices.organizationId, organizationId),
-          eq(billingInvoices.status, "succeeded"),
-        ),
-      )
-      .limit(5)
-      .then((rows) => rows.some((r) => r.amountCents > 0))
-      .catch(() => false);
-    const trialState = deriveTrialStateFromDodoSub(sub, existing, existingPositivePaid);
-    const mappedStatus: SubscriptionStatus =
-      rawMappedStatus === "canceled"
-        ? "canceled"
-        : rawMappedStatus === "active" && trialState.isTrialing
-          ? "trialing"
-          : rawMappedStatus;
-    const targetPlan: PlanTier =
-      mappedStatus === "canceled" ? "starter" : resolved?.plan ?? previousPlan;
-    const scheduledChange = extractScheduledChange(api.dodoBilling, sub);
+    const rawSubStatus = String(sub.status ?? "").toLowerCase();
+    const isSubFailedOrCanceled =
+      rawSubStatus === "failed" ||
+      rawSubStatus === "cancelled" ||
+      rawSubStatus === "canceled" ||
+      rawSubStatus === "expired";
+    const isSubPendingOrHold =
+      rawSubStatus === "pending" || rawSubStatus === "on_hold" || rawSubStatus === "past_due";
 
-    if (mappedStatus === "active" || mappedStatus === "trialing") {
-      await cancelReplacedSubscriptionIfNeeded(api, organizationId, sub, requestId);
+    // Never upgrade the org if the payment failed or the new subscription is not active.
+    if (paymentFailed || isSubFailedOrCanceled) {
+      return {
+        reconciled: true,
+        upgraded: false,
+        outcome: "failed",
+        failureReason:
+          failureReason ??
+          "Payment was unsuccessful and the subscription was not activated. No upgrade was applied.",
+        previousPlan,
+        currentPlan: previousPlan,
+      };
     }
 
-    if (
-      mappedStatus === "active" ||
-      mappedStatus === "trialing" ||
-      mappedStatus === "past_due" ||
-      mappedStatus === "canceled"
-    ) {
+    if (isSubPendingOrHold) {
+      return {
+        reconciled: false,
+        upgraded: false,
+        outcome: "pending",
+        previousPlan,
+        currentPlan: previousPlan,
+      };
+    }
+
+    if (rawSubStatus === "active") {
+      const resolved = resolvePlanAndCycle(
+        api.dodoBilling,
+        sub.product_id,
+        meta,
+        sub.payment_frequency_interval,
+      );
+      const existingPositivePaid = await api.db
+        .select({ id: billingInvoices.id, amountCents: billingInvoices.amountCents })
+        .from(billingInvoices)
+        .where(
+          and(
+            eq(billingInvoices.organizationId, organizationId),
+            eq(billingInvoices.status, "succeeded"),
+          ),
+        )
+        .limit(5)
+        .then((rows) => rows.some((r) => r.amountCents > 0))
+        .catch(() => false);
+      const trialState = deriveTrialStateFromDodoSub(sub, existing, existingPositivePaid);
+      const mappedStatus: SubscriptionStatus = trialState.isTrialing ? "trialing" : "active";
+      const targetPlan: PlanTier = resolved?.plan ?? previousPlan;
+      const scheduledChange = extractScheduledChange(api.dodoBilling, sub);
+
+      await cancelReplacedSubscriptionIfNeeded(api, organizationId, sub, requestId);
+
       const res = await applyDodoSubscriptionState(api, {
         organizationId,
         ownerUserId: actorUserId,
@@ -999,15 +1069,23 @@ export async function reconcileDodoCheckoutReturn(
       });
       applied = true;
       currentPlan = res.currentPlan;
-      upgraded =
-        (mappedStatus === "active" || mappedStatus === "trialing") &&
-        (res.upgraded || PLAN_RANK[currentPlan] > PLAN_RANK[previousPlan]);
+      upgraded = res.upgraded || PLAN_RANK[currentPlan] > PLAN_RANK[previousPlan];
     }
   }
+
+  const outcome: CheckoutVerifyOutcome = paymentFailed
+    ? "failed"
+    : upgraded
+      ? "upgraded"
+      : paymentPending
+        ? "pending"
+        : "unchanged";
 
   return {
     reconciled: applied,
     upgraded,
+    outcome,
+    ...(failureReason ? { failureReason } : {}),
     previousPlan,
     currentPlan,
   };
@@ -1175,10 +1253,17 @@ export async function processDodoWebhookEvent(
             sub.payment_frequency_interval,
           );
 
+          const currentPlan = getHighestPlan([currentRow?.plan]);
+          const isFailedInitialCheckout =
+            isDeactivatingEvent &&
+            (!currentRow?.dodoSubscriptionId ||
+              currentRow.dodoSubscriptionId !== sub.subscription_id);
           const targetPlan: PlanTier =
             mappedStatus === "canceled"
               ? "starter"
-              : resolved?.plan ?? getHighestPlan([currentRow?.plan]);
+              : isFailedInitialCheckout
+                ? currentPlan
+                : resolved?.plan ?? currentPlan;
           const targetCycle =
             resolved?.billingCycle ?? normalizeBillingCycle(currentRow?.billingCycle);
           const scheduledChange = extractScheduledChange(api.dodoBilling, sub);

@@ -1,4 +1,5 @@
 export const CONSOLE_SECTION_SLUGS = [
+  "chats",
   "projects",
   "board",
   "deployments",
@@ -61,27 +62,30 @@ export function isReservedSlug(slug: string): boolean {
 }
 
 /**
- * Parses a console URL into `{ slug, section, projectSlug }`:
- *   "/"                                 -> { slug: null, section: "", projectSlug: null }
- *   "/deployments"                      -> { slug: null, section: "deployments", projectSlug: null }
- *   "/acme-prod"                        -> { slug: "acme-prod", section: "", projectSlug: null }
- *   "/acme-prod/projects"               -> { slug: "acme-prod", section: "projects", projectSlug: null }
- *   "/acme-prod/projects/storefront"    -> { slug: "acme-prod", section: "projects", projectSlug: "storefront" }
+ * Parses a console URL into `{ slug, section, projectSlug, projectTab }`:
+ *   "/"                                          -> { slug: null, section: "", projectSlug: null, projectTab: null }
+ *   "/deployments"                               -> { slug: null, section: "deployments", projectSlug: null, projectTab: null }
+ *   "/acme-prod"                                 -> { slug: "acme-prod", section: "", projectSlug: null, projectTab: null }
+ *   "/acme-prod/projects"                        -> { slug: "acme-prod", section: "projects", projectSlug: null, projectTab: null }
+ *   "/acme-prod/projects/storefront"             -> { slug: "acme-prod", section: "projects", projectSlug: "storefront", projectTab: null }
+ *   "/acme-prod/projects/storefront/board"       -> { slug: "acme-prod", section: "projects", projectSlug: "storefront", projectTab: "board" }
  */
 export function parseConsolePath(pathname: string): {
   slug: string | null;
   section: ConsoleSectionSlug;
   projectSlug: string | null;
+  projectTab: string | null;
 } {
   const parts = pathname.split("/").filter(Boolean);
   if (parts.length === 0) {
-    return { slug: null, section: "", projectSlug: null };
+    return { slug: null, section: "", projectSlug: null, projectTab: null };
   }
 
   const first = parts[0] ?? "";
   if ((CONSOLE_SECTION_SLUGS as readonly string[]).includes(first)) {
     const projectSlug = first === "projects" && parts[1] ? parts[1] : null;
-    return { slug: null, section: first as ConsoleSectionSlug, projectSlug };
+    const projectTab = first === "projects" && parts[2] ? parts[2] : null;
+    return { slug: null, section: first as ConsoleSectionSlug, projectSlug, projectTab };
   }
 
   const second = parts[1] ?? "";
@@ -89,11 +93,24 @@ export function parseConsolePath(pathname: string): {
     ? (second as ConsoleSectionSlug)
     : "";
   const projectSlug = section === "projects" && parts[2] ? parts[2] : null;
+  const projectTab = section === "projects" && parts[3] ? parts[3] : null;
 
-  return { slug: first, section, projectSlug };
+  return { slug: first, section, projectSlug, projectTab };
 }
 
 export function buildWorkspacePath(slug: string, section = ""): string {
   const cleanSection = section.replace(/^\/+|\/+$/g, "");
   return cleanSection ? `/${slug}/${cleanSection}` : `/${slug}`;
+}
+
+export function buildProjectPath(
+  orgSlug: string,
+  projectSlug: string,
+  tab?: string | null,
+): string {
+  const cleanTab = tab?.replace(/^\/+|\/+$/g, "") ?? "";
+  if (!cleanTab || cleanTab === "overview") {
+    return buildWorkspacePath(orgSlug, `projects/${projectSlug}`);
+  }
+  return buildWorkspacePath(orgSlug, `projects/${projectSlug}/${cleanTab}`);
 }

@@ -50,7 +50,7 @@ describe("Dodo Payments catalog & helpers", () => {
 
   it("maps Dodo subscription statuses to Stepfield SubscriptionStatus", () => {
     assert.equal(mapDodoSubscriptionStatus("active"), "active");
-    assert.equal(mapDodoSubscriptionStatus("pending"), "trialing");
+    assert.equal(mapDodoSubscriptionStatus("pending"), "past_due");
     assert.equal(mapDodoSubscriptionStatus("on_hold"), "past_due");
     assert.equal(mapDodoSubscriptionStatus("past_due"), "past_due");
     assert.equal(mapDodoSubscriptionStatus("paused"), "past_due");
@@ -58,6 +58,7 @@ describe("Dodo Payments catalog & helpers", () => {
     assert.equal(mapDodoSubscriptionStatus("cancelled"), "canceled");
     assert.equal(mapDodoSubscriptionStatus("canceled"), "canceled");
     assert.equal(mapDodoSubscriptionStatus("expired"), "canceled");
+    assert.equal(mapDodoSubscriptionStatus("unknown_status"), "past_due");
   });
 
   it("builds safe return and cancel URLs while blocking open redirects", () => {

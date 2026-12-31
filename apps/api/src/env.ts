@@ -61,6 +61,23 @@ const envSchema = z.object({
   POSTHOG_API_KEY: z.string().optional(),
   POSTHOG_HOST: z.string().url().default("https://eu.i.posthog.com"),
 
+  // Workspace AI (Google Gemini API via @google/genai + production abuse & budget caps)
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL_FAST: z.string().optional(),
+  GEMINI_MODEL_STANDARD: z.string().optional(),
+  GEMINI_MODEL_DEEP: z.string().optional(),
+  GEMINI_MODEL_STARTER_FAST: z.string().optional(),
+  GEMINI_MODEL_STARTER_STANDARD: z.string().optional(),
+  GEMINI_MODEL_STARTER_DEEP: z.string().optional(),
+  GEMINI_MODEL_PRO_FAST: z.string().optional(),
+  GEMINI_MODEL_PRO_STANDARD: z.string().optional(),
+  GEMINI_MODEL_PRO_DEEP: z.string().optional(),
+  GEMINI_MODEL_TEAM_FAST: z.string().optional(),
+  GEMINI_MODEL_TEAM_STANDARD: z.string().optional(),
+  GEMINI_MODEL_TEAM_DEEP: z.string().optional(),
+  AI_GLOBAL_DAILY_REQUEST_CAP: z.coerce.number().int().min(10).max(500_000).default(5_000),
+  AI_GLOBAL_DAILY_TOKEN_CAP: z.coerce.number().int().min(100_000).max(2_000_000_000).default(20_000_000),
+
   // Billing (Dodo Payments — Merchant of Record)
   DODO_PAYMENTS_API_KEY: z.string().optional(),
   DODO_PAYMENTS_WEBHOOK_KEY: z.string().optional(),

@@ -143,3 +143,18 @@ test("migration 0015 uses idempotent ADD COLUMN IF NOT EXISTS for trial tracking
   assert.match(sql, /"trial_ends_at"/i);
   assert.match(sql, /"trial_used_at"/i);
 });
+
+test("migration 0018 uses idempotent DDL for AI workspace chats and credit ledger", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0018_ai_workspace.sql"),
+    "utf8",
+  );
+  const createTables = sql.match(/CREATE TABLE\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createTables.length, 0, "all CREATE TABLE statements in 0018 must use IF NOT EXISTS");
+  const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0018 must use IF NOT EXISTS");
+  assert.match(sql, /"ai_chats"/i);
+  assert.match(sql, /"ai_messages"/i);
+  assert.match(sql, /"ai_credit_ledger"/i);
+  assert.match(sql, /"ai_usage_monthly"/i);
+});

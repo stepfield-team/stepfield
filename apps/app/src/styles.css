@@ -3,6 +3,64 @@
 @import "@xyflow/react/dist/style.css";
 @source "../../../packages/ui/src";
 
+/* Reveal the clipped edge only when the row has more content to scroll to. */
+@supports (animation-timeline: scroll(self inline)) {
+  @keyframes sf-scroll-edges {
+    0%, 100% {
+      mask-image: linear-gradient(to right, transparent, black 1rem, black calc(100% - 1rem), transparent);
+    }
+    from { mask-position: right center; }
+    to { mask-position: left center; }
+  }
+
+  .sf-scroll-edges {
+    mask-size: calc(100% + 1rem) 100%;
+    mask-position: right center;
+    animation: sf-scroll-edges linear;
+    animation-timeline: scroll(self inline);
+  }
+}
+
+@keyframes sf-project-sheet-in {
+  from { transform: translateY(100%); }
+}
+
+@keyframes sf-project-sheet-out {
+  to { transform: translateY(100%); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sf-project-sheet[data-state="open"] {
+    animation: sf-project-sheet-in 260ms var(--sf-ease);
+  }
+  .sf-project-sheet[data-state="closed"] {
+    animation: sf-project-sheet-out 180ms ease-in forwards;
+  }
+}
+
+/* The active label follows the same sweep as the tool matrix. */
+@keyframes sf-chat-scan {
+  from { mask-position: 100% 0; }
+  to { mask-position: 0 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-reduce-motion="true"]) .sf-chat-working {
+    mask-image: linear-gradient(105deg, #000b 35%, #000 50%, #000b 65%);
+    mask-size: 300% 100%;
+    animation: sf-phase-in 190ms var(--sf-ease) both, sf-chat-scan 1.8s linear infinite;
+  }
+
+  html:not([data-reduce-motion="true"]) .sf-chat-launch-bubble {
+    transform-origin: right bottom;
+    animation-duration: 360ms;
+  }
+
+  .sf-stream-word {
+    animation-fill-mode: backwards;
+  }
+}
+
 @theme inline {
   --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;

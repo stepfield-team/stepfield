@@ -1,6 +1,5 @@
-import { GitBranch } from "@stepfield/icons/GitBranch";
 import { McpAgent } from "@stepfield/icons/McpAgent";
-import { Skeleton } from "@stepfield/ui";
+import { toast } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import {
   Popover,
@@ -22,12 +21,14 @@ import {
 } from "@stepfield/ui/tooltip";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Cpu, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import Add from "reicon-react/icons/Add";
 import ArrowLeft from "reicon-react/icons/ArrowLeft";
 import Buildings from "reicon-react/icons/Buildings";
 import Chart2 from "reicon-react/icons/Chart2";
 import Chart4 from "reicon-react/icons/Chart4";
+import ChatRoundLine from "reicon-react/icons/ChatRoundLine";
 import Check from "reicon-react/icons/Check";
 import ChevronDown from "reicon-react/icons/ChevronDown";
 import ChevronExpandY from "reicon-react/icons/ChevronExpandY";
@@ -56,12 +57,13 @@ import User from "reicon-react/icons/User";
 import Users from "reicon-react/icons/Users";
 import Warning from "reicon-react/icons/Warning";
 import X from "reicon-react/icons/X";
+import { previewEnabled, previewStore } from "~/lib/chat-preview";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
 import { captureConsoleEvent, resetConsoleAnalytics } from "~/lib/posthog";
 import { type ThemeMode, useThemePreference } from "~/lib/preferences";
-import { buildWorkspacePath, parseConsolePath } from "~/lib/workspace-routes";
+import { buildProjectPath, buildWorkspacePath, parseConsolePath } from "~/lib/workspace-routes";
 import { CommandPalette } from "./command-palette";
 import { CreateProjectDialog } from "./create-project-dialog";
 import { SettingsModal, type SettingsTab } from "./settings-modal";
@@ -150,8 +152,8 @@ const PROJECT_NAV_ITEMS: ReadonlyArray<{
   icon: IconComponent;
   filledIcon?: IconComponent;
 }> = [
-  { id: "board", label: "Infra Board", icon: Layers },
   { id: "overview", label: "Overview", icon: Chart4, filledIcon: Chart2 },
+  { id: "board", label: "Infra Board", icon: Layers },
   { id: "deployments", label: "Deployments", icon: Rocket },
   { id: "logs", label: "Logs", icon: DocumentText },
   { id: "incidents", label: "Incidents", icon: Warning },
@@ -195,10 +197,11 @@ const PROJECT_TAB_LABELS: Record<ProjectTabId, string> = {
   settings: "Settings",
 };
 
-function parseProjectTab(searchStr: string): ProjectTabId {
-  const raw = new URLSearchParams(searchStr).get("tab");
+function normalizeProjectTab(raw: string | null | undefined): ProjectTabId | null {
+  if (!raw) return null;
   if (raw === "analytics" || raw === "overview") return "overview";
   if (
+    raw === "board" ||
     raw === "api" ||
     raw === "frontend" ||
     raw === "database" ||
@@ -213,23 +216,32 @@ function parseProjectTab(searchStr: string): ProjectTabId {
   ) {
     return raw;
   }
-  return "board";
+  return null;
 }
 
-type ProjectSortMode = "recent" | "name_asc" | "name_desc" | "deployments" | "attention";
+function parseProjectTab(projectTab: string | null, searchStr: string): ProjectTabId {
+  const fromPath = normalizeProjectTab(projectTab);
+  if (fromPath) return fromPath;
+  const fromQuery = normalizeProjectTab(new URLSearchParams(searchStr).get("tab"));
+  if (fromQuery) return fromQuery;
+  return "overview";
+}
 
-const PROJECT_SORT_OPTIONS: ReadonlyArray<{ id: ProjectSortMode; label: string }> = [
+type ChatSortMode = "recent" | "title_asc" | "title_desc" | "messages" | "credits";
+
+const CHAT_SORT_OPTIONS: ReadonlyArray<{ id: ChatSortMode; label: string }> = [
   { id: "recent", label: "Latest activity" },
-  { id: "name_asc", label: "Name (A–Z)" },
-  { id: "name_desc", label: "Name (Z–A)" },
-  { id: "deployments", label: "Most deployments" },
-  { id: "attention", label: "Needs attention" },
+  { id: "title_asc", label: "Title (A–Z)" },
+  { id: "title_desc", label: "Title (Z–A)" },
+  { id: "messages", label: "Most messages" },
+  { id: "credits", label: "Most credits" },
 ];
 
-const PROJECTS_SORT_KEY = "sf-sidebar-projects-sort";
+const CHATS_SORT_KEY = "sf-sidebar-chats-sort";
 
 const SECTION_LABELS: Record<string, string> = {
   "": "Overview",
+  chats: "Chats",
   projects: "Projects",
   board: "Infra Board",
   deployments: "Deployments",
@@ -325,7 +337,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const { data: session, isPending: sessionPending } = authClient.useSession();
   const { data: orgs, isPending: orgsPending } = authClient.useListOrganizations();
-  const activatingRef = useRef(false);
+  const activatingOrgIdRef = useRef<string | null>(null);
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -333,12 +345,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("profile");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [projectsExpanded, setProjectsExpanded] = useState(true);
-  const [projectsSort, setProjectsSort] = useState<ProjectSortMode>("recent");
-  const [projectsSortOpen, setProjectsSortOpen] = useState(false);
-  const [mobileProjectsSortOpen, setMobileProjectsSortOpen] = useState(false);
-  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
-  const [mobileProjectSwitcherOpen, setMobileProjectSwitcherOpen] = useState(false);
+  const [chatsExpanded, setChatsExpanded] = useState(true);
+  const [chatsSort, setChatsSort] = useState<ChatSortMode>("recent");
+  const [chatsSortOpen, setChatsSortOpen] = useState(false);
+  const [mobileChatsSortOpen, setMobileChatsSortOpen] = useState(false);
+  const [chatMenu, setChatMenu] = useState<{ id: string; mobile: boolean } | null>(null);
+  const [renamingChat, setRenamingChat] = useState<{ id: string; value: string } | null>(null);
+  const renameSavingRef = useRef(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
   const [appearanceMenuOpen, setAppearanceMenuOpen] = useState(false);
@@ -351,30 +364,30 @@ export function AppShell({ children }: { children: ReactNode }) {
   const appearanceTimerRef = useRef<number | null>(null);
   const hasBootedRef = useRef(false);
 
-  // Restore saved compact sidebar and project sort preferences cleanly
+  // Restore saved compact sidebar and chat sort preferences cleanly
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (window.localStorage.getItem("sf-sidebar-collapsed") === "true") {
       setCollapsed(true);
     }
-    const storedSort = window.localStorage.getItem(PROJECTS_SORT_KEY);
+    const storedSort = window.localStorage.getItem(CHATS_SORT_KEY);
     if (
       storedSort === "recent" ||
-      storedSort === "name_asc" ||
-      storedSort === "name_desc" ||
-      storedSort === "deployments" ||
-      storedSort === "attention"
+      storedSort === "title_asc" ||
+      storedSort === "title_desc" ||
+      storedSort === "messages" ||
+      storedSort === "credits"
     ) {
-      setProjectsSort(storedSort);
+      setChatsSort(storedSort);
     }
   }, []);
 
-  const updateProjectsSort = (next: ProjectSortMode) => {
-    setProjectsSort(next);
-    setProjectsSortOpen(false);
-    setMobileProjectsSortOpen(false);
+  const updateChatsSort = (next: ChatSortMode) => {
+    setChatsSort(next);
+    setChatsSortOpen(false);
+    setMobileChatsSortOpen(false);
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(PROJECTS_SORT_KEY, next);
+      window.localStorage.setItem(CHATS_SORT_KEY, next);
     }
   };
 
@@ -400,8 +413,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!mobileOpen) {
       setMobileAccountOpen(false);
       setMobileAppearanceMenuOpen(false);
-      setMobileProjectSwitcherOpen(false);
-      setMobileProjectsSortOpen(false);
+      setMobileChatsSortOpen(false);
+      setChatMenu((cur) => (cur?.mobile ? null : cur));
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -416,13 +429,24 @@ export function AppShell({ children }: { children: ReactNode }) {
   const activeOrgId = session?.session?.activeOrganizationId ?? "";
   const orgList = orgs ?? [];
   const hasOrgs = orgList.length > 0;
-  const { slug: urlSlug, section: currentSection, projectSlug } = parseConsolePath(pathname);
+  const {
+    slug: urlSlug,
+    section: currentSection,
+    projectSlug,
+    projectTab: urlProjectTab,
+  } = parseConsolePath(pathname);
   const searchStr = useRouterState({ select: (s) => s.location.searchStr });
 
-  // Open the Settings modal automatically when visiting /$orgSlug/settings directly
+  // Open the Settings modal automatically when visiting /$orgSlug/settings or returning from payment checkout
   useEffect(() => {
+    const sp = new URLSearchParams(searchStr);
+    if (sp.has("checkout")) {
+      setSettingsTab("billing");
+      setSettingsOpen(true);
+      return;
+    }
     if (currentSection === "settings") {
-      const raw = new URLSearchParams(searchStr).get("tab");
+      const raw = sp.get("tab");
       const mapped: SettingsTab =
         raw === "appearance" ||
         raw === "security" ||
@@ -473,6 +497,20 @@ export function AppShell({ children }: { children: ReactNode }) {
     enabled: Boolean(session?.user && effectiveOrgId),
   });
 
+  const previews = previewStore(effectiveOrgId, session?.user.id);
+  const previewKey = ["preview-chats", effectiveOrgId, session?.user.id];
+  const previewChats = useQuery({
+    queryKey: previewKey,
+    queryFn: previews.list,
+    enabled: previewEnabled && Boolean(session?.user && effectiveOrgId),
+  });
+
+  const aiChatsQuery = useQuery({
+    queryKey: ["ai-chats", effectiveOrgId],
+    queryFn: () => api.listAiChats(effectiveOrgId),
+    enabled: Boolean(session?.user && effectiveOrgId),
+  });
+
   useEffect(() => {
     if (!sessionPending && !session?.user) {
       const search = typeof window !== "undefined" ? window.location.search : "";
@@ -492,36 +530,42 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (sessionPending || orgsPending || !session?.user || !hasOrgs) return;
 
-    if (urlOrg && urlOrg.id !== activeOrgId && !activatingRef.current) {
-      activatingRef.current = true;
+    if (urlOrg && urlOrg.id !== activeOrgId && activatingOrgIdRef.current !== urlOrg.id) {
+      const targetOrgId = urlOrg.id;
+      activatingOrgIdRef.current = targetOrgId;
       void authClient.organization
-        .setActive({ organizationId: urlOrg.id })
+        .setActive({ organizationId: targetOrgId })
         .then(async () => {
-          await authClient.getSession().catch(() => undefined);
-          await queryClient.invalidateQueries({
+          queryClient.removeQueries({
             predicate: (q) => q.queryKey[0] !== "project-detected-apps",
           });
+          await authClient.getSession().catch(() => undefined);
         })
         .catch(() => undefined)
         .finally(() => {
-          activatingRef.current = false;
+          if (activatingOrgIdRef.current === targetOrgId) {
+            activatingOrgIdRef.current = null;
+          }
         });
       return;
     }
 
-    if (!activeOrgId && activeOrg && !activatingRef.current) {
-      activatingRef.current = true;
+    if (!activeOrgId && activeOrg && activatingOrgIdRef.current !== activeOrg.id) {
+      const targetOrgId = activeOrg.id;
+      activatingOrgIdRef.current = targetOrgId;
       void authClient.organization
-        .setActive({ organizationId: activeOrg.id })
+        .setActive({ organizationId: targetOrgId })
         .then(async () => {
-          await authClient.getSession().catch(() => undefined);
-          await queryClient.invalidateQueries({
+          queryClient.removeQueries({
             predicate: (q) => q.queryKey[0] !== "project-detected-apps",
           });
+          await authClient.getSession().catch(() => undefined);
         })
         .catch(() => undefined)
         .finally(() => {
-          activatingRef.current = false;
+          if (activatingOrgIdRef.current === targetOrgId) {
+            activatingOrgIdRef.current = null;
+          }
         });
       return;
     }
@@ -603,9 +647,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       scheduleInvalidate(["project-board", "services"]),
     );
     source.addEventListener("analytics.synced", () => scheduleInvalidate(["analytics"]));
+    source.addEventListener("chat.updated", () =>
+      scheduleInvalidate(["ai-chats", "ai-chat"]),
+    );
     source.addEventListener("billing.updated", () =>
       scheduleInvalidate([
         "billing",
+        "ai-credits",
         "overview",
         "analytics",
         "projects",
@@ -628,20 +676,24 @@ export function AppShell({ children }: { children: ReactNode }) {
     const targetOrg = orgList.find((o) => o.id === nextOrgId);
     if (!targetOrg || nextOrgId === activeOrgId) return;
     setSwitchingOrg({ name: targetOrg.name, slug: targetOrg.slug });
-    const minHold = new Promise((r) => setTimeout(r, 650));
+    const minHold = new Promise((r) => setTimeout(r, 450));
     try {
       await Promise.all([
         authClient.organization.setActive({ organizationId: nextOrgId }),
         minHold,
       ]);
+      queryClient.removeQueries({
+        predicate: (q) => q.queryKey[0] !== "project-detected-apps",
+      });
+      await authClient.getSession().catch(() => undefined);
       captureConsoleEvent("workspace_switched", {
         organization_id: targetOrg.id,
         organization_slug: targetOrg.slug,
       });
-      await queryClient.invalidateQueries();
-      void navigate({ href: buildWorkspacePath(targetOrg.slug, currentSection) });
+      const nextSection = projectSlug ? "" : currentSection;
+      void navigate({ href: buildWorkspacePath(targetOrg.slug, nextSection) });
     } finally {
-      window.setTimeout(() => setSwitchingOrg(null), 260);
+      window.setTimeout(() => setSwitchingOrg(null), 160);
     }
   }
 
@@ -660,38 +712,43 @@ export function AppShell({ children }: { children: ReactNode }) {
       const ms = Date.parse(val);
       return Number.isFinite(ms) ? ms : 0;
     };
-    switch (projectsSort) {
-      case "name_asc":
-        return copy.sort((a, b) => a.name.localeCompare(b.name));
-      case "name_desc":
-        return copy.sort((a, b) => b.name.localeCompare(a.name));
-      case "deployments":
+    return copy.sort(
+      (a, b) =>
+        timestamp(b.latestDeploymentAt ?? b.updatedAt ?? b.createdAt) -
+        timestamp(a.latestDeploymentAt ?? a.updatedAt ?? a.createdAt),
+    );
+  }, [rawProjectList]);
+
+  const rawChatList = useMemo(
+    () => [...(previewChats.data ?? []), ...(aiChatsQuery.data?.items ?? [])],
+    [previewChats.data, aiChatsQuery.data],
+  );
+  const chatList = useMemo(() => {
+    const copy = [...rawChatList];
+    const ts = (val: string | null | undefined) => {
+      if (!val) return 0;
+      const ms = Date.parse(val);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    switch (chatsSort) {
+      case "title_asc":
+        return copy.sort((a, b) => a.title.localeCompare(b.title));
+      case "title_desc":
+        return copy.sort((a, b) => b.title.localeCompare(a.title));
+      case "messages":
+        return copy.sort(
+          (a, b) => b.messageCount - a.messageCount || ts(b.lastMessageAt) - ts(a.lastMessageAt),
+        );
+      case "credits":
         return copy.sort(
           (a, b) =>
-            (b.counts?.deployments ?? 0) - (a.counts?.deployments ?? 0) ||
-            a.name.localeCompare(b.name),
+            b.totalCreditsUsed - a.totalCreditsUsed || ts(b.lastMessageAt) - ts(a.lastMessageAt),
         );
-      case "attention":
-        return copy.sort((a, b) => {
-          const aScore =
-            (a.counts?.openIncidents ?? 0) * 10 + (a.latestDeploymentStatus === "error" ? 5 : 0);
-          const bScore =
-            (b.counts?.openIncidents ?? 0) * 10 + (b.latestDeploymentStatus === "error" ? 5 : 0);
-          if (bScore !== aScore) return bScore - aScore;
-          return (
-            timestamp(b.latestDeploymentAt ?? b.updatedAt) -
-            timestamp(a.latestDeploymentAt ?? a.updatedAt)
-          );
-        });
       case "recent":
       default:
-        return copy.sort(
-          (a, b) =>
-            timestamp(b.latestDeploymentAt ?? b.updatedAt ?? b.createdAt) -
-            timestamp(a.latestDeploymentAt ?? a.updatedAt ?? a.createdAt),
-        );
+        return copy.sort((a, b) => ts(b.lastMessageAt) - ts(a.lastMessageAt));
     }
-  }, [rawProjectList, projectsSort]);
+  }, [rawChatList, chatsSort]);
 
   if (sessionPending && !hasBootedRef.current) {
     return (
@@ -736,7 +793,18 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
     );
   }
-  if ((!activeOrgId || !urlOrg || urlOrg.id !== activeOrgId) && !hasBootedRef.current) {
+  // Always hold rendering when the URL points to a different org than the active session org
+  // so old-org dashboard views never flash while Better Auth switches activeOrganizationId.
+  if (urlOrg && urlOrg.id !== activeOrgId) {
+    return (
+      <WorkspaceTransitionLoader
+        title="Opening your workspace"
+        workspaceTarget={formatWorkspaceTarget(urlOrg.slug)}
+        description="This takes a few seconds"
+      />
+    );
+  }
+  if ((!activeOrgId || !urlOrg) && !hasBootedRef.current) {
     const targetSlug = urlOrg?.slug ?? activeOrg.slug;
     return (
       <WorkspaceTransitionLoader
@@ -757,12 +825,26 @@ export function AppShell({ children }: { children: ReactNode }) {
       ? 0.16
       : Math.min(1, projectsUsed / projectsLimit);
   const projectsAtLimit = projectsLimit !== null && projectsUsed >= projectsLimit;
+  const aiCreditsUsed = billingQuery.data?.usage.aiCredits?.used ?? 0;
+  const aiCreditsLimit = billingQuery.data?.usage.aiCredits?.limit ?? 50;
+  const aiCreditsRatio =
+    aiCreditsLimit === null || aiCreditsLimit === 0
+      ? 0
+      : Math.min(1, aiCreditsUsed / aiCreditsLimit);
+  const aiCreditsAtLimit = aiCreditsLimit !== null && aiCreditsUsed >= aiCreditsLimit;
+  const pathParts = pathname.split("/").filter(Boolean);
+  const activeChatId =
+    currentSection === "chats"
+      ? (urlSlug ? pathParts[2] : pathParts[1]) ?? null
+      : null;
   const activeProject = projectSlug
     ? projectList.find((p) => p.slug === projectSlug) ?? null
     : null;
   const isProjectView = Boolean(currentSection === "projects" && projectSlug);
-  const activeProjectTab = parseProjectTab(searchStr);
+  const activeProjectTab = parseProjectTab(urlProjectTab, searchStr);
   const isFullBleedBoard = isProjectView && activeProjectTab === "board";
+  const isChatViewport = currentSection === "chats" && Boolean(activeChatId);
+  const isFixedViewport = isFullBleedBoard || isChatViewport;
 
   const userEmail = session?.user?.email ?? "";
   const userDisplay = session?.user?.name || userEmail;
@@ -776,20 +858,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   const navigateProjectTab = (nextTab: ProjectTabId) => {
     if (!projectSlug) return;
     setMobileOpen(false);
-    const base = buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`);
-    const href = nextTab === "board" ? base : `${base}?tab=${nextTab}`;
-    void navigate({ href });
+    void navigate({ href: buildProjectPath(resolvedSlug, projectSlug, nextTab) });
   };
 
   const switchProject = (nextSlug: string) => {
     setMobileOpen(false);
-    const base = buildWorkspacePath(resolvedSlug, `projects/${nextSlug}`);
-    if (!isProjectView || activeProjectTab === "board") {
-      void navigate({ href: base });
+    if (!isProjectView || isOverviewSubTab(activeProjectTab)) {
+      void navigate({ href: buildProjectPath(resolvedSlug, nextSlug) });
       return;
     }
-    const preservedTab = isOverviewSubTab(activeProjectTab) ? "overview" : activeProjectTab;
-    void navigate({ href: `${base}?tab=${preservedTab}` });
+    void navigate({ href: buildProjectPath(resolvedSlug, nextSlug, activeProjectTab) });
   };
 
   function renderSidebar(isMobileDrawer: boolean) {
@@ -800,12 +878,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     const setIsAppearanceOpen = isMobileDrawer
       ? setMobileAppearanceMenuOpen
       : setAppearanceMenuOpen;
-    const isSwitcherOpen = isMobileDrawer ? mobileProjectSwitcherOpen : projectSwitcherOpen;
-    const setIsSwitcherOpen = isMobileDrawer
-      ? setMobileProjectSwitcherOpen
-      : setProjectSwitcherOpen;
-    const isSortOpen = isMobileDrawer ? mobileProjectsSortOpen : projectsSortOpen;
-    const setIsSortOpen = isMobileDrawer ? setMobileProjectsSortOpen : setProjectsSortOpen;
+    const isChatsSortOpen = isMobileDrawer ? mobileChatsSortOpen : chatsSortOpen;
+    const setIsChatsSortOpen = isMobileDrawer ? setMobileChatsSortOpen : setChatsSortOpen;
 
     return (
       <div className="flex h-full flex-col bg-background text-foreground">
@@ -907,119 +981,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           {isProjectView ? (
             isNarrow ? (
               <div className="flex flex-col items-center">
-                {/* Distinct vertical pill capsule (Back to Overview + Projects switcher) */}
-                <div className="mb-2 flex flex-col items-center gap-1 rounded-[18px] border border-sf-line-strong bg-sf-control p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-                  <RailTooltip enabled label="Back to overview">
-                    <a
-                      href={buildWorkspacePath(resolvedSlug, "")}
-                      aria-label="Back to overview"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigateTo("");
-                      }}
-                      className="group flex size-9 items-center justify-center rounded-[13px] bg-sf-elevated text-foreground ring-1 ring-sf-line transition-colors hover:bg-sf-panel"
-                    >
-                      <NavIcon icon={ArrowLeft} size={17} active={false} />
-                    </a>
-                  </RailTooltip>
-                  <Popover open={projectSwitcherOpen} onOpenChange={setProjectSwitcherOpen}>
-                    <RailTooltip enabled={!projectSwitcherOpen} label="Switch project">
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label="Switch project"
-                          aria-expanded={projectSwitcherOpen}
-                          className={`group flex size-9 cursor-pointer items-center justify-center rounded-[13px] transition-colors ${
-                            projectSwitcherOpen
-                              ? "bg-sf-elevated text-foreground ring-1 ring-sf-line"
-                              : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                          }`}
-                        >
-                          <NavIcon icon={Folder} size={19} active={projectSwitcherOpen} />
-                        </button>
-                      </PopoverTrigger>
-                    </RailTooltip>
-                    <PopoverContent side="right" align="start" sideOffset={10} className="w-60 p-1.5">
-                      <div className="flex items-center justify-between px-2 py-1">
-                        <p className="text-xs font-medium text-muted-foreground">Projects</p>
-                        <span className="font-mono text-xs tabular-nums text-muted-foreground/75">
-                          {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 max-h-60 space-y-0.5 overflow-y-auto">
-                        {projectList.map((proj) => {
-                          const isCurrent = proj.slug === projectSlug;
-                          const dotTone =
-                            proj.latestDeploymentStatus === "error" ||
-                            (proj.counts?.openIncidents ?? 0) > 0
-                              ? "bg-accent"
-                              : proj.latestDeploymentStatus === "ready"
-                                ? "bg-status-ok"
-                                : "bg-muted-foreground/40";
-                          return (
-                            <button
-                              key={proj.id}
-                              type="button"
-                              onClick={() => {
-                                setProjectSwitcherOpen(false);
-                                switchProject(proj.slug);
-                              }}
-                              className={`flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] transition-colors hover:bg-sf-hover ${
-                                isCurrent
-                                  ? "bg-sf-elevated font-medium text-foreground"
-                                  : "text-muted-foreground hover:text-foreground"
-                              }`}
-                            >
-                              <span className="inline-flex min-w-0 items-center gap-2">
-                                <span
-                                  className={`size-1.5 shrink-0 rounded-full ${dotTone}`}
-                                  aria-hidden="true"
-                                />
-                                <span className="truncate">{proj.name}</span>
-                              </span>
-                              {isCurrent ? (
-                                <Check size={13} className="shrink-0 text-accent" aria-hidden />
-                              ) : (proj.counts?.deployments ?? 0) > 0 ? (
-                                <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground/75">
-                                  {proj.counts?.deployments}
-                                </span>
-                              ) : null}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="mt-1 border-t border-sf-line pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setProjectSwitcherOpen(false);
-                            setMobileOpen(false);
-                            setCreateProjectOpen(true);
-                          }}
-                          className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                        >
-                          <Add size={13} aria-hidden />
-                          <span>New project</span>
-                        </button>
-                        <a
-                          href={buildWorkspacePath(resolvedSlug, "projects")}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            setProjectSwitcherOpen(false);
-                            navigateTo("projects");
-                          }}
-                          className="flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                        >
-                          <Folder size={13} aria-hidden />
-                          <span>View all projects</span>
-                        </a>
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                </div>
-
-                <div className="my-1.5 h-px w-5 bg-sf-line" aria-hidden="true" />
-
                 <div className="flex flex-col items-center gap-0.5">
                   {PROJECT_NAV_ITEMS.map((item) => {
                     const active =
@@ -1039,11 +1000,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                         }
                       >
                         <a
-                          href={
-                            item.id === "board"
-                              ? buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)
-                              : `${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=${item.id}`
-                          }
+                          href={buildProjectPath(resolvedSlug, projectSlug!, item.id)}
                           aria-label={item.label}
                           aria-current={active ? "page" : undefined}
                           onClick={(e) => {
@@ -1075,7 +1032,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                 <RailTooltip enabled label={PROJECT_CONTROL_ITEM.label}>
                   <a
-                    href={`${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=${PROJECT_CONTROL_ITEM.id}`}
+                    href={buildProjectPath(resolvedSlug, projectSlug!, PROJECT_CONTROL_ITEM.id)}
                     aria-label={PROJECT_CONTROL_ITEM.label}
                     aria-current={activeProjectTab === PROJECT_CONTROL_ITEM.id ? "page" : undefined}
                     onClick={(e) => {
@@ -1098,151 +1055,6 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             ) : (
               <div>
-                {/* Distinct Back & Project Context Capsule */}
-                <div className="mb-4 rounded-2xl border border-sf-line-strong bg-sf-control p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-                  <a
-                    href={buildWorkspacePath(resolvedSlug, "")}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigateTo("");
-                    }}
-                    className="group flex h-8 w-full items-center gap-2 rounded-xl bg-sf-elevated px-2.5 text-[13px] font-medium text-foreground ring-1 ring-sf-line transition-colors hover:bg-sf-panel"
-                  >
-                    <span className="inline-flex shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5">
-                      <NavIcon icon={ArrowLeft} size={15} active={false} />
-                    </span>
-                    <span className="truncate">Back</span>
-                  </a>
-
-                  <div className="mt-2 px-2 pb-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="truncate text-[13px] font-semibold tracking-[-0.015em] text-foreground">
-                        {activeProject?.name ?? projectSlug}
-                      </p>
-                      {activeProject?.environment ? (
-                        <span className="shrink-0 rounded-full border border-sf-line bg-sf-inset px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                          {activeProject.environment}
-                        </span>
-                      ) : null}
-                    </div>
-                    {activeProject?.repoFullName ? (
-                      <p className="mt-1 flex items-center gap-1.5 truncate font-mono text-xs text-muted-foreground">
-                        <GitBranch size={12} className="shrink-0" aria-hidden />
-                        <span className="truncate">{activeProject.repoFullName}</span>
-                      </p>
-                    ) : null}
-                  </div>
-
-                  {/* Projects switcher directly beneath project name */}
-                  <div className="mt-1 border-t border-sf-line pt-1">
-                    <Popover open={isSwitcherOpen} onOpenChange={setIsSwitcherOpen}>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          aria-expanded={isSwitcherOpen}
-                          className={`group flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2 text-xs font-medium transition-colors ${
-                            isSwitcherOpen
-                              ? "bg-sf-elevated text-foreground ring-1 ring-sf-line"
-                              : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                          }`}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2">
-                            <NavIcon icon={Folder} size={15} active={isSwitcherOpen} />
-                            <span className="truncate">Projects</span>
-                          </span>
-                          <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground/75">
-                            <span className="font-mono text-xs tabular-nums">
-                              {projectList.length}
-                            </span>
-                            <ChevronExpandY size={12} aria-hidden />
-                          </span>
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        side={isMobileDrawer ? "bottom" : "right"}
-                        align="start"
-                        sideOffset={isMobileDrawer ? 6 : 10}
-                        className="w-60 p-1.5"
-                      >
-                        <div className="flex items-center justify-between px-2 py-1">
-                          <p className="text-xs font-medium text-muted-foreground">Switch project</p>
-                          <span className="font-mono text-xs tabular-nums text-muted-foreground/75">
-                            {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 max-h-60 space-y-0.5 overflow-y-auto">
-                          {projectList.map((proj) => {
-                            const isCurrent = proj.slug === projectSlug;
-                            const dotTone =
-                              proj.latestDeploymentStatus === "error" ||
-                              (proj.counts?.openIncidents ?? 0) > 0
-                                ? "bg-accent"
-                                : proj.latestDeploymentStatus === "ready"
-                                  ? "bg-status-ok"
-                                  : "bg-muted-foreground/40";
-                            return (
-                              <button
-                                key={proj.id}
-                                type="button"
-                                onClick={() => {
-                                  setIsSwitcherOpen(false);
-                                  switchProject(proj.slug);
-                                }}
-                                className={`flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-[13px] transition-colors hover:bg-sf-hover ${
-                                  isCurrent
-                                    ? "bg-sf-elevated font-medium text-foreground"
-                                    : "text-muted-foreground hover:text-foreground"
-                                }`}
-                              >
-                                <span className="inline-flex min-w-0 items-center gap-2">
-                                  <span
-                                    className={`size-1.5 shrink-0 rounded-full ${dotTone}`}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="truncate">{proj.name}</span>
-                                </span>
-                                {isCurrent ? (
-                                  <Check size={13} className="shrink-0 text-accent" aria-hidden />
-                                ) : (proj.counts?.deployments ?? 0) > 0 ? (
-                                  <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground/75">
-                                    {proj.counts?.deployments}
-                                  </span>
-                                ) : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="mt-1 border-t border-sf-line pt-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsSwitcherOpen(false);
-                              setMobileOpen(false);
-                              setCreateProjectOpen(true);
-                            }}
-                            className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                          >
-                            <Add size={13} aria-hidden />
-                            <span>New project</span>
-                          </button>
-                          <a
-                            href={buildWorkspacePath(resolvedSlug, "projects")}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              setIsSwitcherOpen(false);
-                              navigateTo("projects");
-                            }}
-                            className="flex h-7.5 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                          >
-                            <Folder size={13} aria-hidden />
-                            <span>View all projects</span>
-                          </a>
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-                  </div>
-                </div>
-
                 <p className="mb-1.5 px-2.5 text-xs font-medium text-muted-foreground/75">
                   Project
                 </p>
@@ -1259,11 +1071,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     return (
                       <a
                         key={item.id}
-                        href={
-                          item.id === "board"
-                            ? buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)
-                            : `${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=${item.id}`
-                        }
+                        href={buildProjectPath(resolvedSlug, projectSlug!, item.id)}
                         aria-current={active ? "page" : undefined}
                         onClick={(e) => {
                           e.preventDefault();
@@ -1305,7 +1113,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     Control
                   </p>
                   <a
-                    href={`${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=${PROJECT_CONTROL_ITEM.id}`}
+                    href={buildProjectPath(resolvedSlug, projectSlug!, PROJECT_CONTROL_ITEM.id)}
                     aria-current={activeProjectTab === PROJECT_CONTROL_ITEM.id ? "page" : undefined}
                     onClick={(e) => {
                       e.preventDefault();
@@ -1387,32 +1195,29 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               ))}
 
-              {/* Projects quick-list section with Sort menu */}
+              {/* Chats section with Sort menu */}
               {!isNarrow ? (
                 <div className="mt-4 border-t border-sf-line pt-3">
                   <div className="mb-1 flex items-center justify-between px-2.5">
                     <button
                       type="button"
-                      onClick={() => setProjectsExpanded((v) => !v)}
+                      onClick={() => setChatsExpanded((v) => !v)}
                       className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground/75 transition-colors hover:text-foreground"
                     >
-                      <span>Projects</span>
-                      {projectsExpanded ? (
+                      <span>Chats</span>
+                      {chatsExpanded ? (
                         <ChevronDown size={12} weight="Outline" aria-hidden />
                       ) : (
                         <ChevronRight size={12} weight="Outline" aria-hidden />
                       )}
                     </button>
                     <div className="flex items-center gap-1">
-                      <span className="font-mono text-xs tabular-nums text-muted-foreground/75">
-                        {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
-                      </span>
-                      <Popover open={isSortOpen} onOpenChange={setIsSortOpen}>
-                        <RailTooltip enabled={!isSortOpen} side="top" label="Sort projects">
+                      <Popover open={isChatsSortOpen} onOpenChange={setIsChatsSortOpen}>
+                        <RailTooltip enabled={!isChatsSortOpen} side="top" label="Sort chats">
                           <PopoverTrigger asChild>
                             <button
                               type="button"
-                              aria-label="Sort projects"
+                              aria-label="Sort chats"
                               className="flex size-5.5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
                             >
                               <Sort size={13} weight="Outline" aria-hidden />
@@ -1426,18 +1231,20 @@ export function AppShell({ children }: { children: ReactNode }) {
                           className="w-46 p-1.5"
                         >
                           <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
-                            Sort projects
+                            Sort chats
                           </p>
                           <div className="mt-0.5 space-y-0.5">
-                            {PROJECT_SORT_OPTIONS.map((opt) => {
-                              const selected = projectsSort === opt.id;
+                            {CHAT_SORT_OPTIONS.map((opt) => {
+                              const selected = chatsSort === opt.id;
                               return (
                                 <button
                                   key={opt.id}
                                   type="button"
-                                  onClick={() => updateProjectsSort(opt.id)}
+                                  onClick={() => updateChatsSort(opt.id)}
                                   className={`flex h-7.5 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-left text-xs transition-colors hover:bg-sf-hover ${
-                                    selected ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                                    selected
+                                      ? "font-medium text-foreground"
+                                      : "text-muted-foreground hover:text-foreground"
                                   }`}
                                 >
                                   <span>{opt.label}</span>
@@ -1450,75 +1257,214 @@ export function AppShell({ children }: { children: ReactNode }) {
                           </div>
                         </PopoverContent>
                       </Popover>
+                      <RailTooltip enabled side="top" label="New chat">
+                        <button
+                          type="button"
+                          aria-label="New chat"
+                          onClick={() => navigateTo("")}
+                          className="flex size-5.5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+                        >
+                          <Add size={13} aria-hidden />
+                        </button>
+                      </RailTooltip>
                     </div>
                   </div>
 
-                  {projectsExpanded ? (
-                    projectsQuery.isLoading && projectList.length === 0 ? (
-                      <ul role="status" aria-label="Loading projects" className="space-y-0.5 py-0.5">
-                        {["w-28", "w-22", "w-26", "w-20", "w-24"].map((widthClass, i) => (
-                          <li key={widthClass} className="flex h-7.5 items-center gap-2.5 px-2.5">
-                            <Skeleton
-                              className="size-4 shrink-0 rounded-full"
-                              delayMs={i * 70}
-                            />
-                            <Skeleton
-                              className={`h-3.5 rounded-full ${widthClass}`}
-                              delayMs={i * 70 + 30}
-                            />
-                          </li>
-                        ))}
-                      </ul>
-                    ) : projectList.length === 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMobileOpen(false);
-                          setCreateProjectOpen(true);
-                        }}
-                        className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
-                      >
-                        <Add size={13} aria-hidden />
-                        <span>No projects yet — add one</span>
-                      </button>
+                  {chatsExpanded ? (
+                    chatList.length === 0 ? (
+                      <div className="px-1 py-0.5">
+                        <button
+                          type="button"
+                          onClick={() => navigateTo("")}
+                          className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-xl px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                        >
+                          <ChatRoundLine
+                            size={15}
+                            weight="Outline"
+                            className="shrink-0 opacity-75"
+                            aria-hidden
+                          />
+                          <span className="truncate">No chats yet — start one</span>
+                        </button>
+                      </div>
                     ) : (
                       <ul className="space-y-0.5">
-                        {projectList.slice(0, 8).map((proj) => {
-                          const active = currentSection === "projects" && projectSlug === proj.slug;
-                          const dotTone =
-                            proj.latestDeploymentStatus === "error" ||
-                            (proj.counts?.openIncidents ?? 0) > 0
-                              ? "bg-accent"
-                              : proj.latestDeploymentStatus === "ready"
-                                ? "bg-status-ok"
-                                : "bg-muted-foreground/40";
+                        {chatList.slice(0, 12).map((chat) => {
+                          const isActive = activeChatId === chat.id;
+                          const isMenuOpen =
+                            chatMenu?.id === chat.id && chatMenu.mobile === isMobileDrawer;
+                          const isRenaming = renamingChat?.id === chat.id;
+
+                          const commitRename = async () => {
+                            if (renameSavingRef.current) return;
+                            const nextTitle = (renamingChat?.value ?? "").trim();
+                            setRenamingChat(null);
+                            if (!nextTitle || nextTitle === chat.title) return;
+                            renameSavingRef.current = true;
+                            try {
+                              if (chat.id.startsWith("preview-")) {
+                                previews.update(chat.id, { chat: { ...chat, title: nextTitle } });
+                                void queryClient.invalidateQueries({ queryKey: previewKey });
+                              } else {
+                                await api.updateAiChat(chat.id, { title: nextTitle }, effectiveOrgId);
+                                void queryClient.invalidateQueries({
+                                  queryKey: ["ai-chats", effectiveOrgId],
+                                });
+                              }
+                              void queryClient.invalidateQueries({
+                                queryKey: ["ai-chat", effectiveOrgId, chat.id],
+                              });
+                            } catch (err) {
+                              toast.error("Could not rename chat", {
+                                description:
+                                  err instanceof Error ? err.message : "Please try again.",
+                              });
+                            } finally {
+                              renameSavingRef.current = false;
+                            }
+                          };
+
                           return (
-                            <li key={proj.id}>
-                              <a
-                                href={buildWorkspacePath(resolvedSlug, `projects/${proj.slug}`)}
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  navigateTo(`projects/${proj.slug}`);
-                                }}
-                                className={`flex h-7.5 items-center justify-between gap-2 rounded-xl px-2.5 text-[13px] transition-colors ${
-                                  active
-                                    ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
-                                    : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
-                                }`}
-                              >
-                                <span className="inline-flex min-w-0 items-center gap-2">
-                                  <span
-                                    className={`size-1.5 shrink-0 rounded-full ${dotTone}`}
-                                    aria-hidden="true"
+                            <li key={chat.id} className="group/chat relative">
+                              {isRenaming ? (
+                                <div className="flex h-7.5 items-center gap-1.5 rounded-xl bg-sf-elevated px-2 ring-1 ring-accent/70">
+                                  <ChatRoundLine
+                                    size={14}
+                                    weight="Outline"
+                                    className="shrink-0 text-muted-foreground"
+                                    aria-hidden
                                   />
-                                  <span className="truncate">{proj.name}</span>
-                                </span>
-                                {(proj.counts?.deployments ?? 0) > 0 ? (
-                                  <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground/75">
-                                    {proj.counts?.deployments}
-                                  </span>
-                                ) : null}
-                              </a>
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={renamingChat.value}
+                                    aria-label="Rename chat"
+                                    maxLength={120}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) =>
+                                      setRenamingChat({ id: chat.id, value: e.target.value })
+                                    }
+                                    onBlur={() => void commitRename()}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        void commitRename();
+                                      } else if (e.key === "Escape") {
+                                        e.preventDefault();
+                                        setRenamingChat(null);
+                                      }
+                                    }}
+                                    className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground focus:outline-none"
+                                  />
+                                </div>
+                              ) : (
+                                <>
+                                  <a
+                                    href={buildWorkspacePath(resolvedSlug, `chats/${chat.id}`)}
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      navigateTo(`chats/${chat.id}`);
+                                    }}
+                                    className={`flex h-7.5 items-center gap-2 rounded-xl pr-7 pl-2.5 text-[13px] transition-colors ${
+                                      isActive
+                                        ? "bg-sf-elevated font-medium text-foreground ring-1 ring-sf-line"
+                                        : "text-muted-foreground hover:bg-sf-hover hover:text-foreground"
+                                    }`}
+                                  >
+                                    <ChatRoundLine
+                                      size={15}
+                                      weight={isActive ? "Filled" : "Outline"}
+                                      className="shrink-0 opacity-80"
+                                      aria-hidden
+                                    />
+                                    <span className="truncate">
+                                      {chat.id.startsWith("preview-") && "Preview · "}
+                                      {chat.title}
+                                    </span>
+                                  </a>
+
+                                  <Popover
+                                    open={isMenuOpen}
+                                    onOpenChange={(open) =>
+                                      setChatMenu(
+                                        open ? { id: chat.id, mobile: isMobileDrawer } : null,
+                                      )
+                                    }
+                                  >
+                                    <PopoverTrigger asChild>
+                                      <button
+                                        type="button"
+                                        aria-label={`Chat options for ${chat.title}`}
+                                        onClick={(e) => e.stopPropagation()}
+                                        className={`absolute top-1/2 right-1.5 flex size-5.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sf-hover hover:text-foreground focus-visible:opacity-100 ${
+                                          isMenuOpen
+                                            ? "bg-sf-hover text-foreground opacity-100"
+                                            : "opacity-0 group-hover/chat:opacity-100"
+                                        }`}
+                                      >
+                                        <MoreHorizontal className="size-3.5" aria-hidden />
+                                      </button>
+                                    </PopoverTrigger>
+                                    <PopoverContent
+                                      side={isMobileDrawer ? "bottom" : "right"}
+                                      align="start"
+                                      sideOffset={6}
+                                      className="w-36 p-1"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setChatMenu(null);
+                                          setRenamingChat({ id: chat.id, value: chat.title });
+                                        }}
+                                        className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground transition-colors hover:bg-sf-hover"
+                                      >
+                                        <Pencil
+                                          className="size-3.5 shrink-0 text-muted-foreground"
+                                          strokeWidth={1.75}
+                                          aria-hidden
+                                        />
+                                        <span>Rename</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setChatMenu(null);
+                                          const local = chat.id.startsWith("preview-");
+                                          const removal = local
+                                            ? previews.remove(chat.id)
+                                            : api.deleteAiChat(chat.id, effectiveOrgId);
+                                          void removal
+                                            .then(() => {
+                                              void queryClient.invalidateQueries({
+                                                queryKey: local ? previewKey : ["ai-chats", effectiveOrgId],
+                                              });
+                                              if (isActive) navigateTo("");
+                                            })
+                                            .catch((err) => {
+                                              toast.error("Could not delete chat", {
+                                                description:
+                                                  err instanceof Error
+                                                    ? err.message
+                                                    : "Please try again.",
+                                              });
+                                            });
+                                        }}
+                                        className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs text-status-alert transition-colors hover:bg-status-alert/10"
+                                      >
+                                        <Trash2
+                                          className="size-3.5 shrink-0"
+                                          strokeWidth={1.75}
+                                          aria-hidden
+                                        />
+                                        <span>Delete</span>
+                                      </button>
+                                    </PopoverContent>
+                                  </Popover>
+                                </>
+                              )}
                             </li>
                           );
                         })}
@@ -1532,12 +1478,16 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         {/* Bottom utility links (Spend is project-scoped in Project Mode) + rich Org-aware Profile popover */}
-        <div className={`shrink-0 border-t border-sf-line ${isNarrow ? "px-2 py-2" : "px-2.5 py-2"}`}>
-          {!isNarrow ? (
-            <p className="mb-1 px-2.5 text-xs font-medium text-muted-foreground/75">
-              Usage &amp; audit
-            </p>
-          ) : null}
+        <div className={`shrink-0 ${isNarrow ? "px-2 pb-2" : "px-2.5 pb-2"}`}>
+          {isNarrow ? (
+            <div className="mx-auto mb-2 h-px w-5 bg-sf-line" aria-hidden="true" />
+          ) : (
+            <div className="border-t border-sf-line pt-2.5">
+              <p className="mb-1 px-2.5 text-xs font-medium text-muted-foreground/75">
+                Usage &amp; audit
+              </p>
+            </div>
+          )}
           <div className={`flex flex-col gap-0.5 pb-2 ${isNarrow ? "items-center" : ""}`}>
             {SECONDARY_NAV.map((item) => {
               const Icon = item.icon;
@@ -1546,7 +1496,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 ? activeProjectTab === "spend"
                 : currentSection === item.section;
               const href = isProjectSpend
-                ? `${buildWorkspacePath(resolvedSlug, `projects/${projectSlug}`)}?tab=spend`
+                ? buildProjectPath(resolvedSlug, projectSlug!, "spend")
                 : buildWorkspacePath(resolvedSlug, item.section);
               return (
                 <RailTooltip key={item.section} enabled={isNarrow} label={item.label}>
@@ -1687,26 +1637,50 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               </div>
 
-              {/* Live quota bar */}
-              <div className="px-2.5 pt-3 pb-2.5">
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                    <Folder size={13} weight="Outline" aria-hidden />
-                    Projects
-                  </span>
-                  <span className="font-mono tabular-nums text-foreground/90">
-                    {projectsUsed} of {projectsLimit === null ? "∞" : projectsLimit}
-                  </span>
+              {/* Live quota bars */}
+              <div className="space-y-2.5 px-2.5 pt-3 pb-2.5">
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <Folder size={13} weight="Outline" aria-hidden />
+                      Projects
+                    </span>
+                    <span className="font-mono tabular-nums text-foreground/90">
+                      {projectsUsed} of {projectsLimit === null ? "∞" : projectsLimit}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-sf-chip">
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ${
+                        projectsAtLimit ? "bg-accent" : "bg-foreground/80"
+                      }`}
+                      style={{
+                        width: `${projectsUsed === 0 ? 0 : Math.max(8, Math.round(projectsRatio * 100))}%`,
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-sf-chip">
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-300 ${
-                      projectsAtLimit ? "bg-accent" : "bg-foreground/80"
-                    }`}
-                    style={{
-                      width: `${projectsUsed === 0 ? 0 : Math.max(8, Math.round(projectsRatio * 100))}%`,
-                    }}
-                  />
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <Cpu className="size-3" strokeWidth={1.8} aria-hidden />
+                      AI credits
+                    </span>
+                    <span className="font-mono tabular-nums text-foreground/90">
+                      {aiCreditsUsed} of {aiCreditsLimit === null ? "∞" : aiCreditsLimit}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-sf-chip">
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ${
+                        aiCreditsAtLimit ? "bg-accent" : "bg-foreground/80"
+                      }`}
+                      style={{
+                        width: `${aiCreditsUsed === 0 ? 0 : Math.max(6, Math.round(aiCreditsRatio * 100))}%`,
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1934,18 +1908,43 @@ export function AppShell({ children }: { children: ReactNode }) {
         {/* Fixed inset rounded main workspace container */}
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:p-2 lg:pl-0">
           <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-sf-line bg-sf-canvas lg:rounded-2xl lg:border">
-            <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-sf-line bg-sf-canvas px-4 sm:px-6">
+            <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-sf-line bg-sf-canvas px-4 sm:px-6 lg:h-12">
               <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setMobileOpen(true)}
                   aria-label="Open navigation"
-                  className="flex size-8 cursor-pointer items-center justify-center rounded-xl border border-sf-line-strong bg-sf-control text-foreground transition-colors hover:bg-sf-hover lg:hidden"
+                  className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-sf-line-strong bg-sf-control text-foreground transition-colors hover:bg-sf-hover lg:hidden"
                 >
                   <Menu size={17} aria-hidden />
                 </button>
 
-                <div className="w-40 sm:w-46">
+                {isProjectView ? (
+                  <>
+                    <RailTooltip enabled side="bottom" label="Back to overview">
+                      <a
+                        href={buildWorkspacePath(resolvedSlug, "")}
+                        aria-label="Back to overview"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigateTo("");
+                        }}
+                        className="group inline-flex h-8 items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+                      >
+                        <ArrowLeft
+                          size={15}
+                          weight="Outline"
+                          className="shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5"
+                          aria-hidden
+                        />
+                        <span className="hidden sm:inline">Back</span>
+                      </a>
+                    </RailTooltip>
+                    <span className="h-4 w-px bg-sf-line" aria-hidden="true" />
+                  </>
+                ) : null}
+
+                <div className="min-w-0 max-w-44">
                   <Select
                     value={activeOrgId}
                     onValueChange={(nextId) => void switchOrg(nextId)}
@@ -1953,8 +1952,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <SelectTrigger
                       id="sf-org-switch"
                       aria-label="Active organization"
+                      variant="ghost"
                       size="sm"
-                      className="border-sf-line-strong bg-sf-control hover:bg-sf-hover"
+                      className="w-auto max-w-full gap-1.5 px-2"
                     >
                       <span className="inline-flex min-w-0 items-center gap-1.5">
                         <Buildings size={14} className="shrink-0 text-muted-foreground" aria-hidden />
@@ -1986,18 +1986,77 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </Select>
                 </div>
 
-                <span className="hidden text-muted-foreground/50 sm:inline">/</span>
-                <span className="hidden truncate text-xs font-medium text-foreground sm:inline">
-                  {sectionLabel}
-                </span>
                 {isProjectView ? (
                   <>
-                    <span className="hidden text-muted-foreground/50 md:inline">/</span>
+                    <span className="text-muted-foreground/45">/</span>
+                    <div className="min-w-0 max-w-48">
+                      <Select
+                        value={activeProject?.slug ?? projectSlug ?? ""}
+                        onValueChange={(nextSlug) => switchProject(nextSlug)}
+                      >
+                        <SelectTrigger
+                          id="sf-project-switch"
+                          aria-label="Active project"
+                          variant="ghost"
+                          size="sm"
+                          className="w-auto max-w-full gap-1.5 px-2"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-1.5">
+                            <Folder size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+                            <SelectValue placeholder={activeProject?.name ?? projectSlug ?? "Project"} />
+                          </span>
+                        </SelectTrigger>
+                        <SelectContent
+                          footer={
+                            <div className="space-y-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setCreateProjectOpen(true)}
+                                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                              >
+                                <Add size={14} aria-hidden />
+                                New project
+                              </button>
+                              <a
+                                href={buildWorkspacePath(resolvedSlug, "projects")}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  navigateTo("projects");
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                              >
+                                <Folder size={14} aria-hidden />
+                                View all projects
+                              </a>
+                            </div>
+                          }
+                        >
+                          {projectList.map((proj) => (
+                            <SelectItem
+                              key={proj.id}
+                              value={proj.slug}
+                              description={proj.environment || proj.slug}
+                              monoDescription={!proj.environment}
+                            >
+                              {proj.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <span className="hidden text-muted-foreground/45 md:inline">/</span>
                     <span className="hidden truncate text-xs font-medium text-muted-foreground md:inline">
                       {PROJECT_TAB_LABELS[activeProjectTab]}
                     </span>
                   </>
-                ) : null}
+                ) : (
+                  <>
+                    <span className="hidden text-muted-foreground/45 sm:inline">/</span>
+                    <span className="hidden truncate text-xs font-medium text-foreground sm:inline">
+                      {sectionLabel}
+                    </span>
+                  </>
+                )}
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
@@ -2024,22 +2083,23 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setCmdOpen(true)}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-sf-line-strong bg-sf-control px-2.5 text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground"
+                  aria-label="Search workspace"
+                  className="inline-flex size-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sf-line-strong bg-sf-control text-xs text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground sm:w-auto sm:px-2.5 lg:h-8"
                 >
-                  <Search size={13} aria-hidden />
-                  <kbd className="font-mono text-xs text-muted-foreground/80">⌘K</kbd>
+                  <Search size={15} aria-hidden />
+                  <kbd className="hidden font-mono text-xs text-muted-foreground/80 sm:inline">⌘K</kbd>
                 </button>
               </div>
             </header>
 
             <main
               className={
-                isFullBleedBoard
+                isFixedViewport
                   ? "relative min-h-0 flex-1 overflow-hidden"
                   : "min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
               }
             >
-              {isFullBleedBoard ? (
+              {isFixedViewport ? (
                 <div className="flex h-full min-h-0 w-full flex-col">
                   {children}
                 </div>

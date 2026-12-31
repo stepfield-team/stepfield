@@ -274,6 +274,8 @@ export function createBillingRouter(api: ApiServices) {
       return c.json({
         reconciled: result.reconciled,
         upgraded: result.upgraded,
+        outcome: result.outcome,
+        ...(result.failureReason ? { failureReason: result.failureReason } : {}),
         previousPlan: result.previousPlan,
         currentPlan: result.currentPlan,
         summary,
@@ -330,7 +332,7 @@ export function createBillingRouter(api: ApiServices) {
       );
     }
 
-    const { plan, billingCycle } = parsed.data;
+    const { plan, billingCycle, returnPath } = parsed.data;
     const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
     const transition = classifyPlanTransition(
       planCtx.plan,
@@ -503,7 +505,7 @@ export function createBillingRouter(api: ApiServices) {
       );
     }
 
-    const { plan, billingCycle } = parsed.data;
+    const { plan, billingCycle, returnPath } = parsed.data;
     const productId = api.dodoBilling.getProductId(plan, billingCycle);
     if (!api.dodoBilling.isConfigured() || !productId) {
       return c.json(
@@ -565,8 +567,14 @@ export function createBillingRouter(api: ApiServices) {
       );
     }
 
-    const returnUrl = buildCheckoutReturnUrl(api.consoleOrigin, orgRow.slug, plan, billingCycle);
-    const cancelUrl = buildCheckoutCancelUrl(api.consoleOrigin, orgRow.slug);
+    const returnUrl = buildCheckoutReturnUrl(
+      api.consoleOrigin,
+      orgRow.slug,
+      plan,
+      billingCycle,
+      returnPath,
+    );
+    const cancelUrl = buildCheckoutCancelUrl(api.consoleOrigin, orgRow.slug, returnPath);
 
     // If no active subscription yet, start a standard hosted Checkout Session.
     if (!subRow?.dodoSubscriptionId || subRow.status === "canceled") {

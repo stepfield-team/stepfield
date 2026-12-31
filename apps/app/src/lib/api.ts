@@ -1,5 +1,13 @@
 import type {
   AgentPolicy,
+  AiChatDetail,
+  AiChatSummary,
+  AiCitation,
+  AiCreditsBalance,
+  AiMessage,
+  AiToolCallPart,
+  ApproveAiPlanInput,
+  CreateAiChatInput,
   ExplorerQuery,
   ExplorerResult,
   MonitorInput,
@@ -30,11 +38,13 @@ import type {
   ProjectDetectedAppsResponse,
   ProjectSettingsSummary,
   SaveBoardLayoutInput,
+  SendAiMessageInput,
   Service,
   ServiceMetricsDetail,
   SpendSnapshot,
   TopologyResponse,
   UpdateAgentPolicyInput,
+  UpdateAiChatInput,
   UpdateProjectInput,
   VerifyCheckoutInput,
 } from "@stepfield/contracts";
@@ -180,6 +190,8 @@ export const api = {
     apiRequest<{
       reconciled: boolean;
       upgraded: boolean;
+      outcome?: "upgraded" | "failed" | "pending" | "unchanged";
+      failureReason?: string;
       previousPlan: PlanTier;
       currentPlan: PlanTier;
       summary: BillingSummary;
@@ -705,4 +717,217 @@ export const api = {
       planTier?: string;
     }>(withProject("/api/v1/audit-events", null, extra), {}, orgId);
   },
+
+  // Workspace AI & Credits
+  getAiCredits: (orgId?: string) =>
+    apiRequest<AiCreditsBalance>("/api/v1/ai/credits", {}, orgId),
+  listAiChats: (orgId?: string, projectId?: string | null) =>
+    apiRequest<{ items: AiChatSummary[] }>(
+      withProject("/api/v1/ai/chats", projectId),
+      {},
+      orgId,
+    ),
+  createAiChat: (input: Partial<CreateAiChatInput>, orgId?: string) =>
+    apiRequest<AiChatSummary>(
+      "/api/v1/ai/chats",
+      { method: "POST", body: JSON.stringify(input) },
+      orgId,
+    ),
+  getAiChat: (chatId: string, orgId?: string) =>
+    apiRequest<AiChatDetail>(
+      `/api/v1/ai/chats/${encodeURIComponent(chatId)}`,
+      {},
+      orgId,
+    ),
+  updateAiChat: (chatId: string, input: UpdateAiChatInput, orgId?: string) =>
+    apiRequest<AiChatSummary>(
+      `/api/v1/ai/chats/${encodeURIComponent(chatId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+      orgId,
+    ),
+  deleteAiChat: (chatId: string, orgId?: string) =>
+    apiRequest<{ ok: boolean; id: string }>(
+      `/api/v1/ai/chats/${encodeURIComponent(chatId)}`,
+      { method: "DELETE" },
+      orgId,
+    ),
+  streamAiMessage: async (
+    chatId: string,
+    input: SendAiMessageInput,
+    orgId: string | undefined,
+    handlers: AiStreamHandlers,
+    signal?: AbortSignal,
+  ) =>
+    consumeAiSseStream(
+      `/api/v1/ai/chats/${encodeURIComponent(chatId)}/messages`,
+      input,
+      orgId,
+      handlers,
+      signal,
+    ),
+  streamAiApproval: async (
+    chatId: string,
+    input: ApproveAiPlanInput,
+    orgId: string | undefined,
+    handlers: AiStreamHandlers,
+    signal?: AbortSignal,
+  ) => {
+    if (input.decision === "reject") {
+      await apiRequest<{ ok: boolean; status: string }>(
+        `/api/v1/ai/chats/${encodeURIComponent(chatId)}/approve`,
+        { method: "POST", body: JSON.stringify(input) },
+        orgId,
+      );
+      handlers.onDone?.({ messageId: input.messageId, status: "canceled", creditsCharged: 0 });
+      return;
+    }
+    await consumeAiSseStream(
+      `/api/v1/ai/chats/${encodeURIComponent(chatId)}/approve`,
+      input,
+      orgId,
+      handlers,
+      signal,
+    );
+  },
 };
+
+export interface AiStreamHandlers {
+  onMeta?: (meta: {
+    chatId: string;
+    title: string;
+    userMessageId: string;
+    assistantMessageId: string;
+    modelId: string;
+  }) => void;
+  onThought?: (text: string) => void;
+  onToken?: (text: string) => void;
+  onToolStart?: (tool: AiToolCallPart) => void;
+  onToolResult?: (tool: AiToolCallPart) => void;
+  onCitation?: (citation: AiCitation) => void;
+  onReviewPlan?: (payload: { messageId: string; title: string; message: AiMessage }) => void;
+  onDone?: (payload: {
+    messageId: string;
+    status: string;
+    creditsCharged: number;
+    latencyMs?: number;
+  }) => void;
+  onError?: (message: string) => void;
+}
+
+async function consumeAiSseStream(
+  path: string,
+  body: unknown,
+  organizationId: string | undefined,
+  handlers: AiStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+  });
+  if (organizationId) {
+    headers.set("x-organization-id", organizationId);
+  }
+
+  const res = await fetch(`${CONSOLE_CONFIG.apiUrl}${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    credentials: "include",
+    signal,
+  });
+
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => null)) as {
+      error?: { code?: string; message?: string; plan?: string; used?: number; limit?: number | null };
+    } | null;
+    const obj = errBody?.error;
+    throw new ApiClientError(
+      res.status,
+      obj?.code ?? "ai_request_failed",
+      obj?.message ?? `AI request failed (${res.status})`,
+      obj ? { plan: obj.plan, used: obj.used, limit: obj.limit } : undefined,
+    );
+  }
+
+  if (!res.body) {
+    throw new ApiClientError(502, "empty_stream", "Empty AI response stream.");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const dispatchBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length === 0) return;
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === "meta") {
+      handlers.onMeta?.(
+        payload as {
+          chatId: string;
+          title: string;
+          userMessageId: string;
+          assistantMessageId: string;
+          modelId: string;
+        },
+      );
+    } else if (eventName === "thought" && typeof payload.text === "string") {
+      handlers.onThought?.(payload.text);
+    } else if (eventName === "token" && typeof payload.text === "string") {
+      handlers.onToken?.(payload.text);
+    } else if (eventName === "tool_start" && payload.tool) {
+      handlers.onToolStart?.(payload.tool as AiToolCallPart);
+    } else if (eventName === "tool_result" && payload.tool) {
+      handlers.onToolResult?.(payload.tool as AiToolCallPart);
+    } else if (eventName === "citation" && payload.citation) {
+      handlers.onCitation?.(payload.citation as AiCitation);
+    } else if (eventName === "review_plan" && payload.message) {
+      handlers.onReviewPlan?.(
+        payload as { messageId: string; title: string; message: AiMessage },
+      );
+    } else if (eventName === "done") {
+      handlers.onDone?.(
+        payload as {
+          messageId: string;
+          status: string;
+          creditsCharged: number;
+          latencyMs?: number;
+        },
+      );
+    } else if (eventName === "error") {
+      handlers.onError?.(
+        typeof payload.message === "string" ? payload.message : "AI stream error.",
+      );
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx = buffer.indexOf("\n\n");
+    while (idx !== -1) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      if (block.trim()) dispatchBlock(block);
+      idx = buffer.indexOf("\n\n");
+    }
+  }
+
+  if (buffer.trim()) {
+    dispatchBlock(buffer);
+  }
+}

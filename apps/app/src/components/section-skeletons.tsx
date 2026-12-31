@@ -4,199 +4,97 @@ function Bar({ className, delayMs }: { className: string; delayMs?: number }) {
   return <Skeleton className={className} delayMs={delayMs} />;
 }
 
-/** Skeleton matching the revamped Workspace Overview bento dashboard. */
+/** Skeleton matching the AI Workspace Overview (heading, 2:1 pulse, presets, and bottom composer). */
 export function OverviewSkeleton() {
   return (
-    <div role="status" aria-label="Loading workspace overview" className="@container space-y-4">
-      {/* Compact Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-3">
-        <div className="space-y-1.5">
-          <Bar className="h-5 w-40 rounded-lg" />
-          <Bar className="h-3 w-48" delayMs={60} />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Bar className="h-8 w-34 rounded-xl" />
-          <Bar className="size-8 rounded-xl" delayMs={60} />
-          <Bar className="h-8 w-28 rounded-xl" delayMs={120} />
+    <div
+      role="status"
+      aria-label="Loading workspace overview"
+      className="flex min-h-full flex-1 flex-col justify-between -mb-2 lg:-mb-3"
+    >
+      <div className="mx-auto flex w-full max-w-sm flex-1 flex-col items-center justify-center sm:hidden">
+        <Bar className="mb-4 size-8 rounded-md" />
+        <Bar className="h-8 w-32 rounded-lg" delayMs={45} />
+        <Bar className="mt-1 h-5 w-48 rounded-lg" delayMs={75} />
+        <Bar className="mt-7 h-17 w-full rounded-2xl" delayMs={110} />
+        <div className="mt-4 flex w-full gap-2 overflow-hidden">
+          <Bar className="h-9 w-44 shrink-0 rounded-full" />
+          <Bar className="h-9 w-44 shrink-0 rounded-full" delayMs={80} />
         </div>
       </div>
-
-      {/* 4-Card Hero KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => (
-          <div
-            key={i}
-            className={`flex h-29 flex-col justify-between rounded-xl border p-4 ${
-              i === 0
-                ? "border-accent/25 bg-accent/10"
-                : "border-sf-line bg-sf-panel"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Bar className="size-6 rounded-md" delayMs={i * 65} />
-                <Bar className="h-3 w-20" delayMs={i * 65} />
-              </div>
-              {i > 0 ? <Bar className="h-4 w-12 rounded-md" delayMs={i * 65 + 40} /> : null}
-            </div>
-            <Bar className="h-6 w-20 rounded-md" delayMs={i * 65 + 50} />
-            <div className="flex items-center gap-2">
-              <Bar className="h-4 w-16 rounded-full" delayMs={i * 65 + 80} />
-              <Bar className="h-3 w-20" delayMs={i * 65 + 90} />
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* 8 / 4 Focal Trend + Contrast Anchor Rail */}
-      <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-12">
-        <div className="flex h-82 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 @3xl:col-span-8">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-1.5">
-              <Bar className="h-4 w-36" />
-              <Bar className="h-3 w-56 max-w-full" delayMs={50} />
-            </div>
-            <Bar className="h-7 w-40 rounded-lg" delayMs={90} />
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-2">
-            <div className="flex items-baseline gap-2">
-              <Bar className="h-6 w-20 rounded-md" delayMs={60} />
-              <Bar className="h-4 w-24 rounded-full" delayMs={100} />
-            </div>
-            <Bar className="h-5 w-28 rounded-md" delayMs={120} />
-          </div>
-          <div className="mt-4 flex flex-1 items-end gap-2.5 border-b border-sf-line px-2 pb-2">
-            {["h-14", "h-24", "h-18", "h-32", "h-26", "h-36", "h-22", "h-28", "h-16", "h-24"].map(
-              (h, idx) => (
-                <Bar key={idx} className={`${h} flex-1 rounded-t-md`} delayMs={idx * 45} />
-              ),
-            )}
-          </div>
+      <div className="mx-auto hidden w-full max-w-2xl flex-1 flex-col items-center justify-center px-1 py-3 sm:flex">
+        <div className="mb-5 flex flex-col items-center space-y-2 text-center">
+          <Bar className="h-6 w-68 rounded-lg" />
+          <Bar className="h-3.5 w-80 max-w-full rounded-full" delayMs={55} />
         </div>
 
-        <div className="flex flex-col gap-3 @3xl:col-span-4">
-          <div className="flex flex-1 flex-col justify-between rounded-xl border border-sf-line-strong bg-sf-elevated p-4">
-            <div className="flex items-center justify-between">
-              <Bar className="h-4 w-24" />
-              <Bar className="h-3 w-14" delayMs={60} />
-            </div>
-            <div className="mt-3 space-y-2.5">
-              {[0, 1, 2].map((r) => (
-                <div key={r} className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Bar className="size-4 rounded-full" delayMs={r * 70} />
-                    <Bar className="h-3.5 w-28 rounded-full" delayMs={r * 70 + 30} />
-                  </div>
-                  <Bar className="h-3 w-14" delayMs={r * 70 + 50} />
+        {/* 2:1 Bento Row */}
+        <div className="grid w-full grid-cols-1 items-stretch gap-2.5 md:grid-cols-3">
+          {/* Deployments Graph Skeleton (2 cols) */}
+          <div className="flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-3.5 md:col-span-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1.5">
+                <Bar className="h-3 w-32 rounded-full" />
+                <div className="flex items-baseline gap-2">
+                  <Bar className="h-5 w-10 rounded-md" delayMs={45} />
+                  <Bar className="h-3.5 w-16 rounded-full" delayMs={80} />
                 </div>
+              </div>
+              <Bar className="h-3 w-12 rounded-full" delayMs={60} />
+            </div>
+            <div className="mt-3 flex h-22 items-end gap-2 border-b border-sf-line px-1 pb-1.5">
+              {["h-8", "h-14", "h-10", "h-18", "h-12", "h-16", "h-10"].map((h, idx) => (
+                <Bar key={idx} className={`${h} flex-1 rounded-t-md`} delayMs={idx * 45} />
               ))}
             </div>
-            <div className="mt-3 flex items-center justify-between border-t border-sf-line pt-2.5">
-              <Bar className="h-3 w-24" delayMs={180} />
-              <Bar className="h-3 w-16" delayMs={220} />
-            </div>
           </div>
 
-          <div className="rounded-xl border border-sf-line bg-sf-panel p-4">
-            <div className="flex items-center justify-between">
-              <Bar className="h-3.5 w-28" />
-              <Bar className="h-3 w-16" delayMs={60} />
+          {/* Services Online Hero Skeleton (1 col) */}
+          <div className="flex flex-col justify-between rounded-xl border border-accent/25 bg-accent/12 p-3.5">
+            <div className="flex items-center gap-1.5">
+              <Bar className="size-5.5 rounded-md" delayMs={50} />
+              <Bar className="h-3 w-22 rounded-full" delayMs={75} />
             </div>
-            <Bar className="mt-2 h-3 w-48 max-w-full" delayMs={90} />
-            <Bar className="mt-3 h-8 w-full rounded-xl" delayMs={130} />
+            <div className="my-2.5 space-y-2">
+              <Bar className="h-6 w-18 rounded-md" delayMs={95} />
+              <Bar className="h-1.5 w-full rounded-full" delayMs={120} />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Bar className="h-4 w-16 rounded-full" delayMs={140} />
+              <Bar className="h-3 w-16 rounded-full" delayMs={165} />
+            </div>
           </div>
+        </div>
+
+        {/* Preset Prompt Pills Skeleton */}
+        <div className="mt-3.5 flex w-full flex-wrap items-center justify-center gap-1.5">
+          {["w-36", "w-34", "w-38", "w-30"].map((w, idx) => (
+            <Bar key={w} className={`h-7 rounded-full ${w}`} delayMs={120 + idx * 45} />
+          ))}
         </div>
       </div>
 
-      {/* 3-Card Analytical Bento Row */}
-      <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-2 @4xl:grid-cols-3">
-        {/* Breakdown */}
-        <div className="rounded-xl border border-sf-line bg-sf-panel p-4">
-          <div className="flex items-center justify-between">
-            <div className="space-y-1.5">
-              <Bar className="h-4 w-28" />
-              <Bar className="h-3 w-40" delayMs={50} />
-            </div>
-            <Bar className="h-6 w-14 rounded-lg" delayMs={80} />
-          </div>
-          <Bar className="mt-3.5 h-2.5 w-full rounded-full" delayMs={90} />
-          <div className="mt-3.5 space-y-2.5">
-            {[0, 1, 2, 3].map((r) => (
-              <div key={r} className="flex items-center justify-between gap-2">
-                <Bar className="h-3 w-36 rounded-full" delayMs={r * 65} />
-                <Bar className="h-3 w-12" delayMs={r * 65 + 40} />
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Heatmap */}
-        <div className="rounded-xl border border-sf-line bg-sf-panel p-4">
-          <div className="flex items-center justify-between">
-            <div className="space-y-1.5">
-              <Bar className="h-4 w-24" delayMs={65} />
-              <Bar className="h-3 w-36" delayMs={110} />
-            </div>
-            <Bar className="h-6 w-20 rounded-lg" delayMs={140} />
-          </div>
-          <Bar className="mt-4 h-30 w-full rounded-lg" delayMs={130} />
-        </div>
-
-        {/* Latency Bars */}
-        <div className="rounded-xl border border-sf-line bg-sf-panel p-4">
-          <div className="flex items-center justify-between">
-            <div className="space-y-1.5">
-              <Bar className="h-4 w-24" delayMs={130} />
-              <Bar className="h-3 w-36" delayMs={170} />
-            </div>
-            <Bar className="h-3 w-20" delayMs={200} />
-          </div>
-          <div className="mt-4 flex h-30 items-end gap-2.5 px-1">
-            {["h-14", "h-22", "h-18", "h-26", "h-20", "h-12", "h-16"].map((h, idx) => (
-              <Bar key={idx} className={`${h} flex-1 rounded-t-md`} delayMs={120 + idx * 50} />
-            ))}
-          </div>
-        </div>
+      <div className="space-y-3 sm:hidden">
+        <Bar className="h-8 w-32 rounded-full" />
+        <Bar className="h-23 w-full rounded-3xl" delayMs={60} />
       </div>
-
-      {/* Bottom 7 / 5 Projects & Recent Releases Split */}
-      <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-12">
-        <div className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel @3xl:col-span-7">
-          <div className="flex items-center justify-between border-b border-sf-line px-4 py-3">
-            <Bar className="h-4 w-24" />
-            <Bar className="h-3 w-16" delayMs={60} />
+      <div className="mx-auto hidden w-full max-w-2xl px-1 sm:block">
+        <div className="rounded-[20px] border border-sf-line bg-sf-inset p-1">
+          <div className="flex items-center px-1.5 pt-0.5 pb-1">
+            <Bar className="h-6 w-26 rounded-full" delayMs={60} />
           </div>
-          <div className="divide-y divide-sf-line">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="space-y-1.5">
-                  <Bar className="h-3.5 w-36 rounded-full" delayMs={i * 70} />
-                  <Bar className="h-3 w-48 max-w-full rounded-full" delayMs={i * 70 + 35} />
-                </div>
-                <div className="flex items-center gap-2">
-                  <Bar className="h-5 w-16 rounded-full" delayMs={i * 70 + 50} />
-                  <Bar className="h-7 w-16 rounded-xl" delayMs={i * 70 + 70} />
-                </div>
+          <div className="rounded-2xl border border-sf-line-strong bg-sf-panel px-2.5 pt-2.5 pb-1.5">
+            <Bar className="h-4 w-56 rounded-full" delayMs={95} />
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Bar className="size-7 rounded-full" delayMs={120} />
+                <Bar className="h-7 w-34 rounded-full" delayMs={150} />
               </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel @3xl:col-span-5">
-          <div className="flex items-center justify-between border-b border-sf-line px-4 py-3">
-            <Bar className="h-4 w-32" delayMs={60} />
-            <Bar className="h-3 w-14" delayMs={100} />
-          </div>
-          <div className="divide-y divide-sf-line">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                <div className="space-y-1.5">
-                  <Bar className="h-3.5 w-40 max-w-full rounded-full" delayMs={i * 65} />
-                  <Bar className="h-2.5 w-28 rounded-full" delayMs={i * 65 + 30} />
-                </div>
-                <Bar className="h-5 w-14 rounded-full" delayMs={i * 65 + 55} />
+              <div className="flex items-center gap-1.5">
+                <Bar className="h-7 w-28 rounded-full" delayMs={175} />
+                <Bar className="size-7 rounded-full" delayMs={200} />
               </div>
-            ))}
+            </div>
           </div>
         </div>
       </div>

@@ -3,6 +3,7 @@ import { EmptyState, primaryButtonClass } from "~/components/ui";
 import { AuditPage } from "./audit";
 import { BillingPage } from "./-billing";
 import { BoardPage } from "./board";
+import { ChatDetailPage } from "./-chat-detail";
 import { ConnectionsPage } from "./connections";
 import { DeploymentsPage } from "./deployments";
 import { OverviewPage } from "./index";
@@ -26,9 +27,22 @@ function WorkspaceSectionRouter() {
   const sub = parts[1] ?? "";
   const sub2 = parts[2] ?? "";
 
+  if (section === "chats") {
+    if (sub) {
+      return <ChatDetailPage orgSlug={orgSlug} chatId={sub} />;
+    }
+    return <OverviewPage />;
+  }
+
   if (section === "projects") {
     if (sub) {
-      return <ProjectDetailPage orgSlug={orgSlug} projectSlug={sub} />;
+      return (
+        <ProjectDetailPage
+          orgSlug={orgSlug}
+          projectSlug={sub}
+          projectTab={sub2 || undefined}
+        />
+      );
     }
     return <ProjectsPage />;
   }

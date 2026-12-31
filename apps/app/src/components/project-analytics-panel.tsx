@@ -76,7 +76,7 @@ import {
 } from "~/lib/analytics-window";
 import { api } from "~/lib/api";
 import { CONSOLE_CONFIG } from "~/lib/config";
-import { buildWorkspacePath } from "~/lib/workspace-routes";
+import { buildProjectPath, buildWorkspacePath } from "~/lib/workspace-routes";
 import type { ProjectAnalyticsView } from "~/routes/-project-detail";
 
 function filterServicesForView(
@@ -520,10 +520,10 @@ export function ProjectAnalyticsPanel({
     },
   });
 
-  const connectionsHref = `${buildWorkspacePath(orgSlug, `projects/${projectSlug}`)}?tab=connections`;
-  const logsHref = `${buildWorkspacePath(orgSlug, `projects/${projectSlug}`)}?tab=logs`;
+  const connectionsHref = buildProjectPath(orgSlug, projectSlug, "connections");
+  const logsHref = buildProjectPath(orgSlug, projectSlug, "logs");
   const mcpHref = buildWorkspacePath(orgSlug, "mcp");
-  const boardHref = buildWorkspacePath(orgSlug, `projects/${projectSlug}`);
+  const boardHref = buildProjectPath(orgSlug, projectSlug, "board");
 
   const scopedServices = useMemo(() => filterServicesForView(view, services), [view, services]);
   const scopedServiceIds = useMemo(

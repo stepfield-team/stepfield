@@ -109,7 +109,7 @@ jobs:
             app=true
           fi
 
-          if echo "$changed" | grep -qE '^(apps/api/|packages/auth/|packages/db/|packages/crypto/|packages/contracts/|packages/connectors/|packages/telemetry/|dockerfiles/Dockerfile\.api|docker-compose\.yml|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs|turbo\.json)'; then
+          if echo "$changed" | grep -qE '^(apps/api/|packages/auth/|packages/db/|packages/crypto/|packages/contracts/|packages/connectors/|packages/telemetry/|packages/ai/|dockerfiles/Dockerfile\.api|docker-compose\.yml|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs|turbo\.json)'; then
             api=true
           fi
 
@@ -248,7 +248,7 @@ jobs:
             if echo "$cum_changed" | grep -qE '^(apps/app/|packages/ui/|packages/icons/|packages/auth/|packages/contracts/|packages/connectors/|dockerfiles/Dockerfile\.app|docker-compose\.yml|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs|turbo\.json)'; then
               DEPLOY_APP=true
             fi
-            if echo "$cum_changed" | grep -qE '^(apps/api/|packages/auth/|packages/db/|packages/crypto/|packages/contracts/|packages/connectors/|packages/telemetry/|dockerfiles/Dockerfile\.api|docker-compose\.yml|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs|turbo\.json)'; then
+            if echo "$cum_changed" | grep -qE '^(apps/api/|packages/auth/|packages/db/|packages/crypto/|packages/contracts/|packages/connectors/|packages/telemetry/|packages/ai/|dockerfiles/Dockerfile\.api|docker-compose\.yml|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.cjs|turbo\.json)'; then
               DEPLOY_API=true
             fi
             if echo "$cum_changed" | grep -qE '^packages/db/drizzle/.*\.sql$'; then

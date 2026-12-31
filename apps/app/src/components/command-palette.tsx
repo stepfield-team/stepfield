@@ -2,6 +2,14 @@ import { McpAgent } from "@stepfield/icons/McpAgent";
 import type { Project } from "@stepfield/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import {
+  Database,
+  Globe,
+  Layers,
+  MonitorSmartphone,
+  Search as LucideSearch,
+  Timer,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import Add from "reicon-react/icons/Add";
 import Coins from "reicon-react/icons/Coins";
@@ -90,6 +98,173 @@ interface PaletteItem {
   icon: IconComponent;
   isAccent?: boolean;
   onSelect: () => void;
+}
+
+function CommandEmptyGridArt() {
+  return (
+    <div
+      className="relative flex h-full w-full items-center justify-center overflow-hidden select-none"
+      aria-label="Type to search projects, deployments, incidents, and connections"
+    >
+      {/* Fading architectural 9x5 grid canvas */}
+      <div className="relative h-[230px] w-[414px] max-w-full">
+        {/* Background grid lines with radial edge fade */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            backgroundImage:
+              "linear-gradient(to right, var(--sf-line) 1px, transparent 1px), linear-gradient(to bottom, var(--sf-line) 1px, transparent 1px)",
+            backgroundSize: "46px 46px",
+            maskImage:
+              "radial-gradient(ellipse 76% 78% at 50% 50%, black 42%, transparent 98%)",
+            WebkitMaskImage:
+              "radial-gradient(ellipse 76% 78% at 50% 50%, black 42%, transparent 98%)",
+          }}
+        />
+
+        {/* Center 3x3 clearing covering interior grid lines */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[46px] left-[138px] flex h-[138px] w-[138px] items-center justify-center border border-sf-line bg-sf-popover"
+        >
+          {/* Prominent central accent search tile */}
+          <div className="flex size-[84px] items-center justify-center border border-accent/55 bg-sf-control/90 shadow-[0_0_30px_-12px_color-mix(in_srgb,var(--accent)_45%,transparent)]">
+            <LucideSearch
+              className="size-8 text-accent"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+
+        {/* Left 5 icon tiles */}
+        {/* Col 2, Row 1: Diamond */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[5px] left-[51px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <svg
+            viewBox="0 0 20 20"
+            className="size-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          >
+            <rect x="6" y="6" width="8" height="8" transform="rotate(45 10 10)" />
+          </svg>
+        </div>
+
+        {/* Col 3, Row 2: List + key */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[51px] left-[97px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <svg
+            viewBox="0 0 20 20"
+            className="size-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3.5 5.5h8.5M3.5 9.5h6M3.5 13.5h4.5" />
+            <circle cx="13.5" cy="12" r="2.2" />
+            <path d="M12 13.6 9.8 15.8M10.7 14.9l1.1 1.1" />
+          </svg>
+        </div>
+
+        {/* Col 1, Row 3: Dashed hexagon */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[97px] left-[28px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <svg
+            viewBox="0 0 20 20"
+            className="size-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeDasharray="2.5 2.5"
+          >
+            <polygon points="10,2.5 16.5,6.25 16.5,13.75 10,17.5 3.5,13.75 3.5,6.25" />
+          </svg>
+        </div>
+
+        {/* Col 3, Row 4: Stacked layers */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[143px] left-[97px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <Layers className="size-4" strokeWidth={1.6} />
+        </div>
+
+        {/* Col 2, Row 5: Devices */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[189px] left-[51px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <MonitorSmartphone className="size-4" strokeWidth={1.6} />
+        </div>
+
+        {/* Right 5 icon tiles */}
+        {/* Col 7, Row 2: Stopwatch */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[51px] left-[281px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <Timer className="size-4" strokeWidth={1.6} />
+        </div>
+
+        {/* Col 8, Row 1: 3-hexagon cluster */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[5px] left-[327px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <svg
+            viewBox="0 0 20 20"
+            className="size-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          >
+            <polygon points="10,3 12.6,4.5 12.6,7.5 10,9 7.4,7.5 7.4,4.5" />
+            <polygon points="6.6,9.5 9.2,11 9.2,14 6.6,15.5 4,14 4,11" />
+            <polygon points="13.4,9.5 16,11 16,14 13.4,15.5 10.8,14 10.8,11" />
+          </svg>
+        </div>
+
+        {/* Col 9, Row 3: Globe */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[97px] left-[350px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <Globe className="size-4" strokeWidth={1.6} />
+        </div>
+
+        {/* Col 7, Row 4: Globe */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[143px] left-[281px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <Globe className="size-4" strokeWidth={1.6} />
+        </div>
+
+        {/* Col 8, Row 5: Database */}
+        <div
+          aria-hidden="true"
+          className="absolute top-[189px] left-[327px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        >
+          <Database className="size-4" strokeWidth={1.6} />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function CommandPalette({
@@ -417,15 +592,7 @@ export function CommandPalette({
         {/* Results / empty state viewport */}
         <div className="h-76 overflow-y-auto p-2">
           {showEmptyPrompt ? (
-            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-              <span className="flex size-10 items-center justify-center rounded-xl border border-sf-line bg-sf-elevated text-muted-foreground">
-                <Search size={18} weight="Outline" aria-hidden />
-              </span>
-              <p className="mt-3.5 text-[14px] font-medium text-foreground">
-                Nothing here yet
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">Type to search.</p>
-            </div>
+            <CommandEmptyGridArt />
           ) : results.length === 0 && isFetching ? (
             <div className="flex h-full flex-col items-center justify-center px-6 text-center">
               <span className="flex size-10 items-center justify-center rounded-xl border border-sf-line bg-sf-elevated text-muted-foreground">

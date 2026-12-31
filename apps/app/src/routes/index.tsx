@@ -1,877 +1,795 @@
-import type { AnalyticsGranularity } from "@stepfield/contracts";
-import {
-  Button,
-  Card,
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-  toast,
-} from "@stepfield/ui";
+import type { AiModelId, AiModelTier, AiReviewMode } from "@stepfield/contracts/ai";
+import { StepfieldMark } from "@stepfield/ui/logo";
+import { Skeleton, toast } from "@stepfield/ui";
+import { Popover, PopoverContent, PopoverTrigger } from "@stepfield/ui/popover";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { ArrowRight, Check, ChevronDown, Lock, Plus, Rocket, Server } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  BarChart3,
-  Cpu,
-  FolderPlus,
-  Gauge,
-  GitBranch,
-  Globe,
-  Layers,
-  Plug,
-  RefreshCw,
-  Rocket,
-  Server,
-} from "lucide-react";
-import { useMemo, useState } from "react";
-import { formatCompactNumber } from "~/components/analytics-charts";
-import {
-  ActivityHeatmapCard,
-  BentoKpiCard,
-  BentoKpiHeroCard,
-  FocusRailCard,
-  HatchedLatencyBarCard,
-  PrimaryTrendCard,
-  ProportionalBreakdownCard,
-  ProviderNoticeStrip,
-  ServicesAnchorCard,
-  type BreakdownRow,
-  type TrendChartPoint,
-} from "~/components/charts/bento-charts";
-import { formatMs } from "~/components/charts/telemetry-charts";
-import { CreateProjectDialog } from "~/components/create-project-dialog";
-import {
-  DateRangePicker,
-  defaultGranularityForSelection,
-  formatDateRangeLabel,
-  formatDateRangePhrase,
-  type DateRangeSelection,
-} from "~/components/date-range-picker";
-import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
-import { OverviewSkeleton } from "~/components/section-skeletons";
-import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip as RechartsTooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { MatrixLoader } from "~/components/chat-blocks";
 import { WorkspaceLink } from "~/components/workspace-link";
-import {
-  loadSavedAnalyticsWindow,
-  saveAnalyticsWindow,
-  type SavedAnalyticsWindow,
-} from "~/lib/analytics-window";
+import { previewEnabled, previewStore } from "~/lib/chat-preview";
+import { ChatComposer, ChatTextarea } from "~/components/chat-composer";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
-import { CONSOLE_CONFIG } from "~/lib/config";
-import { buildWorkspacePath } from "~/lib/workspace-routes";
+import { buildProjectPath, buildWorkspacePath } from "~/lib/workspace-routes";
+import { pendingChatPromptKey } from "./-chat-detail";
 
 export const Route = createFileRoute("/")({
   component: OverviewPage,
 });
 
-function formatDuration(ms: number | null | undefined): string {
-  if (typeof ms !== "number" || ms <= 0) return "—";
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  return `${Math.floor(s / 60)}m ${s % 60}s`;
-}
+const AI_MODES: ReadonlyArray<{
+  id: AiModelId;
+  label: string;
+  description: string;
+  tier: AiModelTier;
+}> = [
+  {
+    id: "gemini-flash",
+    label: "Fast",
+    description: "Quick lookups and summaries",
+    tier: "fast",
+  },
+  {
+    id: "claude-sonnet",
+    label: "Standard",
+    description: "Balanced multi-tool analysis",
+    tier: "standard",
+  },
+  {
+    id: "claude-sonnet-high",
+    label: "Deep",
+    description: "Thorough root-cause reasoning",
+    tier: "deep",
+  },
+];
 
-function buildBaseline(values: readonly number[]): Array<number | null> {
-  if (values.length < 3) return values.map(() => null);
-  const nonZero = values.filter((v) => v > 0);
-  if (nonZero.length === 0) return values.map(() => null);
-  const avg = nonZero.reduce((s, v) => s + v, 0) / nonZero.length;
-  return values.map((_, idx) => {
-    const slice = values.slice(Math.max(0, idx - 2), idx + 1);
-    const localAvg = slice.reduce((s, v) => s + v, 0) / slice.length;
-    return Number((localAvg * 0.45 + avg * 0.55).toFixed(1));
-  });
+const REVIEW_MODES: ReadonlyArray<{
+  id: AiReviewMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "inspect",
+    label: "Read-Only Inspect",
+    description: "Inspect telemetry, logs, and deploys",
+  },
+  {
+    id: "request_review",
+    label: "Request Review",
+    description: "Confirm every read-only query plan",
+  },
+  {
+    id: "triage",
+    label: "Incident Triage",
+    description: "Correlate errors and recent commits",
+  },
+];
+
+const QUICK_INSERTS = [
+  { label: "@project", value: "@project ", hint: "Reference a project" },
+  { label: "@deployment", value: "@deployment ", hint: "Attach latest deployment" },
+  { label: "@incident", value: "@incident ", hint: "Inspect open incident" },
+  { label: "@logs", value: "@logs ", hint: "Query recent runtime logs" },
+  { label: "/diagnose", value: "/diagnose ", hint: "Run root-cause check" },
+  { label: "/compare", value: "/compare ", hint: "Compare last two releases" },
+] as const;
+
+const PRESET_PROMPTS = [
+  {
+    label: "Why did the last deploy fail?",
+    prompt: "Check the latest failed deployments and correlate the root-cause commit and logs.",
+  },
+  {
+    label: "Summarize open incidents",
+    prompt: "Summarize all open incidents and impacted services across my connected providers.",
+  },
+  {
+    label: "Find slow or failing routes",
+    prompt:
+      "Identify endpoints with elevated p95 latency or 5xx error spikes over the last 7 days.",
+  },
+  {
+    label: "Check provider health",
+    prompt: "Audit service status and connection health across all providers in this workspace.",
+  },
+  {
+    label: "Compare last two releases",
+    prompt:
+      "Compare the last two deployments and highlight any new error logs or latency regressions.",
+  },
+] as const;
+
+const CHART_TOOLTIP_STYLE = {
+  backgroundColor: "var(--sf-popover)",
+  border: "1px solid var(--sf-line-strong)",
+  borderRadius: "8px",
+  fontSize: 12,
+  color: "var(--foreground)",
+  boxShadow: "0 10px 24px -8px rgba(0, 0, 0, 0.32)",
+};
+
+const CHART_AXIS_TICK = {
+  fill: "var(--muted-foreground)",
+  fontSize: 12,
+};
+
+function getFirstName(name?: string | null, email?: string | null): string {
+  const trimmed = name?.trim();
+  if (trimmed) {
+    return trimmed.split(/\s+/)[0] ?? trimmed;
+  }
+  const handle = email?.split("@")[0]?.trim();
+  if (handle) {
+    return handle.charAt(0).toUpperCase() + handle.slice(1);
+  }
+  return "there";
 }
 
 export function OverviewPage() {
+  const chartUid = useId().replace(/:/g, "");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { data: session, isPending: sessionPending } = authClient.useSession();
+  const { data: session } = authClient.useSession();
   const { data: orgs } = authClient.useListOrganizations();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
   const activeOrg = orgs?.find((o) => o.id === orgId) ?? null;
   const activeSlug = activeOrg?.slug ?? "";
-  const wsHref = (section: string) =>
-    activeSlug ? buildWorkspacePath(activeSlug, section) : `/${section}`;
 
-  const scopeKey = orgId ? `org:${orgId}` : "";
-  const [savedPref, setSavedPref] = useState<SavedAnalyticsWindow | null>(() =>
-    scopeKey ? loadSavedAnalyticsWindow(scopeKey) : null,
-  );
-  const [createOpen, setCreateOpen] = useState(false);
+  const projectsQuery = useQuery({
+    queryKey: ["projects", orgId],
+    queryFn: () => api.listProjects(orgId),
+    enabled: Boolean(session?.user && orgId),
+  });
 
-  const requestedRange = savedPref ? savedPref.selection.range : "auto";
-  const requestedFrom = savedPref?.selection.from;
-  const requestedTo = savedPref?.selection.to;
-  const requestedGranularity = savedPref?.granularity ?? null;
+  const creditsQuery = useQuery({
+    queryKey: ["ai-credits", orgId],
+    queryFn: () => api.getAiCredits(orgId),
+    enabled: Boolean(session?.user && orgId),
+  });
 
-  const windowQueryKey = [
-    "analytics",
-    orgId,
-    "all",
-    requestedRange,
-    requestedFrom ?? "",
-    requestedTo ?? "",
-    requestedGranularity ?? "auto",
-  ] as const;
+  const projectList = projectsQuery.data?.items ?? [];
+
+  const [prompt, setPrompt] = useState("");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [modelId, setModelId] = useState<AiModelId>("claude-sonnet");
+  const [reviewModeId, setReviewModeId] = useState<AiReviewMode>("inspect");
+
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [showPulse, setShowPulse] = useState(false);
+  const [wide, setWide] = useState(false);
+
+  useEffect(() => {
+    const viewport = window.matchMedia("(min-width: 40rem)");
+    const sync = () => setWide(viewport.matches);
+    sync();
+    viewport.addEventListener("change", sync);
+    return () => viewport.removeEventListener("change", sync);
+  }, []);
+  const [launching, setLaunching] = useState(false);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setSelectedProjectId(null);
+    setShowPulse(false);
+  }, [orgId]);
+
+  const activeProject = projectList.find((p) => p.id === selectedProjectId) ?? null;
+  const scopedProjectId = activeProject?.id ?? null;
 
   const analyticsQuery = useQuery({
-    queryKey: windowQueryKey,
-    queryFn: () =>
-      api.getAnalyticsSummary(requestedRange, null, orgId, {
-        from: requestedFrom,
-        to: requestedTo,
-        granularity: requestedGranularity,
-      }),
+    queryKey: ["overview-pulse", orgId, scopedProjectId ?? "all"],
+    queryFn: () => api.getAnalyticsSummary("7d", scopedProjectId, orgId),
     enabled: Boolean(session?.user && orgId),
   });
 
-  const summary = analyticsQuery.data;
-  const dateSelection: DateRangeSelection = useMemo(
-    () => (savedPref ? savedPref.selection : { range: summary?.range ?? "24h" }),
-    [savedPref, summary?.range],
-  );
-  const granularity: AnalyticsGranularity =
-    savedPref?.granularity ?? summary?.granularity ?? "hour";
-
-  const handleDateSelectionChange = (next: DateRangeSelection) => {
-    const nextGranularity = defaultGranularityForSelection(next);
-    setSavedPref({ selection: next, granularity: nextGranularity });
-    if (scopeKey) saveAnalyticsWindow(scopeKey, next, nextGranularity);
-  };
-
-  const handleGranularityChange = (next: AnalyticsGranularity) => {
-    const currentSel = savedPref?.selection ?? { range: summary?.range ?? "24h" };
-    setSavedPref({ selection: currentSel, granularity: next });
-    if (scopeKey) saveAnalyticsWindow(scopeKey, currentSel, next);
-  };
-
-  const overviewQuery = useQuery({
-    queryKey: ["overview", orgId],
-    queryFn: () => api.getOverview(orgId, null),
-    enabled: Boolean(session?.user && orgId),
-  });
-
-  const billingQuery = useQuery({
-    queryKey: ["billing", orgId],
-    queryFn: () => api.getBilling(orgId),
-    enabled: Boolean(session?.user && orgId),
-  });
-
-  const refreshMutation = useMutation({
-    mutationFn: () =>
-      api.refreshAnalytics(requestedRange, null, orgId, {
-        from: requestedFrom,
-        to: requestedTo,
-        granularity: requestedGranularity,
-      }),
-    onSuccess: (res) => {
-      queryClient.setQueryData(windowQueryKey, res.summary);
-      void queryClient.invalidateQueries({ queryKey: ["overview", orgId] });
-      const firstErr = res.sync.providerErrors?.[0];
-      if (firstErr) {
-        toast.error(`${firstErr.provider} metrics blocked`, {
-          description: firstErr.message,
-        });
-      } else {
-        toast.success("Workspace synced", {
-          description: `Updated metrics for ${formatDateRangePhrase(dateSelection)}.`,
-        });
+  const createChatMutation = useMutation({
+    mutationFn: async (initialPrompt: string) => {
+      setLaunching(true);
+      if (!orgId || !session?.user) throw new Error("Select a workspace to start a chat.");
+      const input = { projectId: scopedProjectId, modelId, reviewMode: reviewModeId };
+      const chat = previewEnabled
+        ? previewStore(orgId, session.user.id).create(input, initialPrompt)
+        : await api.createAiChat(input, orgId);
+      return { chat, initialPrompt };
+    },
+    onSuccess: ({ chat, initialPrompt }) => {
+      // Pre-seed React Query cache so the active chat renders immediately with zero skeleton flash
+      queryClient.setQueryData(["ai-chat", orgId, chat.id, session?.user.id], {
+        chat,
+        messages: [],
+      });
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem(
+          pendingChatPromptKey(chat.id),
+          JSON.stringify({
+            content: initialPrompt,
+            modelId,
+            reviewMode: reviewModeId,
+            projectId: scopedProjectId,
+            fromOverview: true,
+          }),
+        );
       }
+      setPrompt("");
+      void queryClient.invalidateQueries({
+        queryKey: [previewEnabled ? "preview-chats" : "ai-chats", orgId],
+      });
+      const href = activeSlug
+        ? buildWorkspacePath(activeSlug, `chats/${chat.id}`)
+        : `/chats/${chat.id}`;
+      // Allow the overview hero & cards to glide out before switching to the active chat canvas
+      window.setTimeout(() => {
+        void navigate({ href });
+      }, 130);
     },
     onError: (err) => {
-      toast.error("Could not refresh analytics", {
+      setLaunching(false);
+      toast.error("Could not start AI chat", {
         description: err instanceof Error ? err.message : "Please try again.",
       });
     },
   });
 
-  const recentDeps = overviewQuery.data?.recentDeployments ?? [];
-  const projectsUsed =
-    billingQuery.data?.usage.projects.used ?? summary?.kpis.totalProjects ?? 0;
-  const projectsLimit = billingQuery.data ? billingQuery.data.usage.projects.limit : null;
+  const summary = analyticsQuery.data;
 
-  const projectNameById = useMemo(
-    () => new Map((summary?.projectBreakdown ?? []).map((p) => [p.projectId, p.name])),
-    [summary?.projectBreakdown],
+  const deploymentSeries = useMemo(() => {
+    const pts = summary?.series.deployments ?? [];
+    return pts.map((p) => ({
+      label: p.label,
+      total: p.ready + p.error + p.building,
+      ready: p.ready,
+      error: p.error,
+      building: p.building,
+    }));
+  }, [summary?.series.deployments]);
+
+  const hasDeploySignal = deploymentSeries.some((p) => p.total > 0);
+  const totalDeployments = summary?.kpis.totalDeployments ?? 0;
+  const deploySuccessRate = summary?.kpis.deploySuccessRate ?? null;
+  const onlineServices = summary?.kpis.onlineServices ?? 0;
+  const totalServices = summary?.kpis.totalServices ?? 0;
+  const onlinePct = totalServices > 0 ? Math.round((onlineServices / totalServices) * 100) : 0;
+  const openIncidents = summary?.kpis.openIncidents ?? 0;
+  const uptimePct = summary?.kpis.uptimePct ?? null;
+
+  const firstName = useMemo(
+    () => getFirstName(session?.user?.name, session?.user?.email),
+    [session?.user?.name, session?.user?.email],
   );
 
-  const latestDeploy = useMemo(() => {
-    const dep = recentDeps[0];
-    if (!dep) return null;
-    return {
-      sha: dep.commitSha ?? null,
-      status: dep.status,
-      message: dep.commitMessage ?? null,
-      relativeTime: formatRelative(dep.startedAt),
-    };
-  }, [recentDeps]);
+  const activeModel = AI_MODES.find((m) => m.id === modelId) ?? AI_MODES[1]!;
+  const activeReviewMode =
+    REVIEW_MODES.find((item) => item.id === reviewModeId) ?? REVIEW_MODES[0]!;
+  const allowedTiers = (!previewEnabled && creditsQuery.data?.allowedModelTiers) || [
+    "fast",
+    "standard",
+    "deep",
+  ];
+  const remainingCredits = creditsQuery.data?.remaining;
 
-  const rangeShortLabel =
-    dateSelection.range === "custom" ? formatDateRangeLabel(dateSelection) : dateSelection.range;
+  const hasPrompt = prompt.trim().length > 0;
 
-  const workspaceTrend = useMemo(() => {
-    if (!summary) return null;
-    if (summary.httpApi.series.some((p) => p.requests > 0)) {
-      const raw = summary.httpApi.series.map((p) => p.requests);
-      const base = buildBaseline(raw);
-      return {
-        title: "Request volume",
-        subtitle: `Combined HTTP traffic across all projects (${rangeShortLabel})`,
-        headlineValue: formatCompactNumber(summary.httpApi.totalRequests),
-        headlineUnit: `requests in ${rangeShortLabel}`,
-        deltaText:
-          summary.httpApi.errorRatePct !== null
-            ? `${summary.httpApi.errorRatePct}% error rate`
-            : undefined,
-        deltaTone:
-          summary.httpApi.errorRatePct !== null && summary.httpApi.errorRatePct >= 2
-            ? ("negative" as const)
-            : ("positive" as const),
-        series: summary.httpApi.series.map(
-          (p, i): TrendChartPoint => ({
-            label: p.label,
-            current: raw[i] ?? 0,
-            previous: base[i] ?? null,
-          }),
-        ),
-        valueFormatter: (v: number) => `${formatCompactNumber(v)} req`,
-      };
-    }
+  const deploymentsHref = activeSlug
+    ? activeProject
+      ? buildProjectPath(activeSlug, activeProject.slug, "deployments")
+      : buildWorkspacePath(activeSlug, "deployments")
+    : "/deployments";
 
-    if (summary.compute.series.some((p) => (p.cpuPct ?? 0) > 0)) {
-      const raw = summary.compute.series.map((p) => p.cpuPct ?? 0);
-      const base = buildBaseline(raw);
-      return {
-        title: "Fleet CPU utilization",
-        subtitle: `Average container CPU across all projects (${rangeShortLabel})`,
-        headlineValue:
-          summary.compute.avgCpuPct !== null ? `${summary.compute.avgCpuPct}%` : "—",
-        headlineUnit:
-          summary.compute.peakCpuPct !== null
-            ? `peak ${summary.compute.peakCpuPct}%`
-            : `in ${rangeShortLabel}`,
-        deltaText:
-          summary.compute.peakCpuPct !== null && summary.compute.peakCpuPct >= 80
-            ? "High peak"
-            : "Healthy range",
-        deltaTone:
-          summary.compute.peakCpuPct !== null && summary.compute.peakCpuPct >= 80
-            ? ("negative" as const)
-            : ("positive" as const),
-        series: summary.compute.series.map(
-          (p, i): TrendChartPoint => ({
-            label: p.label,
-            current: raw[i] ?? 0,
-            previous: base[i] ?? null,
-          }),
-        ),
-        valueFormatter: (v: number) => `${v.toFixed(1)}% CPU`,
-      };
-    }
-
-    const raw = summary.series.deployments.map((p) => p.ready + p.error + p.building);
-    const base = buildBaseline(raw);
-    return {
-      title: "Release activity",
-      subtitle: `Deployments across all mapped projects (${rangeShortLabel})`,
-      headlineValue: String(summary.kpis.totalDeployments),
-      headlineUnit: `deployments in ${rangeShortLabel}`,
-      deltaText:
-        summary.kpis.deploySuccessRate !== null
-          ? `${summary.kpis.deploySuccessRate}% ready`
-          : undefined,
-      deltaTone:
-        summary.kpis.deploySuccessRate !== null && summary.kpis.deploySuccessRate < 90
-          ? ("negative" as const)
-          : ("positive" as const),
-      series: summary.series.deployments.map(
-        (p, i): TrendChartPoint => ({
-          label: p.label,
-          current: raw[i] ?? 0,
-          previous: base[i] ?? null,
-        }),
-      ),
-      valueFormatter: (v: number) => `${Math.round(v)} deploys`,
-    };
-  }, [summary, rangeShortLabel]);
-
-  const breakdownRows = useMemo<BreakdownRow[]>(() => {
-    if (!summary) return [];
-    if (summary.httpApi.endpoints.length > 0) {
-      return summary.httpApi.endpoints.slice(0, 5).map((ep) => ({
-        id: `${ep.serviceId}:${ep.method}:${ep.routePattern}`,
-        label: ep.routePattern,
-        secondary: `${formatCompactNumber(ep.requestCount)} req`,
-        value: ep.requestCount,
-        valueLabel: ep.p95Ms !== null ? formatMs(ep.p95Ms) : `${ep.errorRatePct}%`,
-        href: `${wsHref("logs")}?route=${encodeURIComponent(ep.routePattern)}`,
-        mono: true,
-      }));
-    }
-    return summary.projectBreakdown.slice(0, 5).map((proj) => ({
-      id: proj.projectId,
-      label: proj.name,
-      secondary: `${proj.onlineServices}/${proj.totalServices} online`,
-      value: Math.max(1, proj.deploymentsCount || proj.totalServices),
-      valueLabel:
-        proj.p95Ms !== null && proj.p95Ms !== undefined
-          ? formatMs(proj.p95Ms)
-          : `${proj.deploymentsCount} dep`,
-      href: `${wsHref(`projects/${proj.slug}`)}?tab=overview`,
-    }));
-  }, [summary, activeSlug]);
-
-  if (
-    sessionPending ||
-    !session?.user ||
-    !orgId ||
-    (analyticsQuery.isPending && !analyticsQuery.isError && !analyticsQuery.data)
-  ) {
-    return <OverviewSkeleton />;
+  function insertToken(token: string) {
+    setAttachOpen(false);
+    setPrompt((prev) => {
+      const sep = prev.length > 0 && !prev.endsWith(" ") ? " " : "";
+      return `${prev}${sep}${token}`;
+    });
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
   }
 
-  if (analyticsQuery.isError && !analyticsQuery.data) {
-    return (
-      <div className="py-12">
-        <EmptyState
-          title="Could not load workspace overview"
-          description={
-            analyticsQuery.error instanceof Error
-              ? analyticsQuery.error.message
-              : "The overview request timed out. Try refreshing your workspace."
-          }
-          action={
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                void analyticsQuery.refetch();
-                void overviewQuery.refetch();
-              }}
-            >
-              Retry
-            </Button>
-          }
-        />
-      </div>
-    );
+  function applyPreset(presetPrompt: string) {
+    setPrompt(presetPrompt);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
   }
 
-  const reqSpark = summary?.httpApi.series.map((p) => p.requests) ?? [];
-  const depSpark = summary?.series.deployments.map((p) => p.ready + p.error) ?? [];
-  const latSpark =
-    summary?.dailyLatency
-      .map((d) => d.p95Ms ?? d.p50Ms)
-      .filter((v): v is number => v !== null) ?? [];
-  const cpuSpark =
-    summary?.compute.series
-      .map((p) => p.cpuPct)
-      .filter((v): v is number => v !== null) ?? [];
+  function handleSubmit() {
+    const trimmed = prompt.trim();
+    if (!trimmed) {
+      textareaRef.current?.focus();
+      return;
+    }
+    if (createChatMutation.isPending) return;
+    createChatMutation.mutate(trimmed);
+  }
 
   return (
-    <div className="@container space-y-4">
-      {/* Compact Page Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-3">
-        <div className="min-w-0">
-          <h1 className="text-[18px]/tight font-semibold tracking-[-0.02em] text-foreground">
-            {activeOrg?.name ?? "Workspace"}
+    <div className="-mb-2 flex min-h-full min-w-0 flex-1 flex-col justify-between lg:-mb-3">
+      {/* Centered Heading + Compact 2:1 Deployments & Services Pulse + Presets */}
+      <div
+        className={`mx-auto flex w-full max-w-2xl min-w-0 flex-1 flex-col items-center justify-center py-5 transition-all sm:px-1 sm:py-3 duration-200 ease-sf motion-reduce:transition-none ${
+          launching
+            ? "pointer-events-none -translate-y-3 scale-[0.985] opacity-0"
+            : "translate-y-0 scale-100 opacity-100"
+        }`}
+      >
+        <div className="flex w-full max-w-sm flex-col items-center text-center sm:hidden">
+          <StepfieldMark size={32} className="mb-4 text-accent" />
+          <h1 className="max-w-full text-2xl/8 font-medium tracking-tight wrap-anywhere">
+            Hi, {firstName}
           </h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {summary?.kpis.totalProjects ?? 0} project
-            {summary?.kpis.totalProjects === 1 ? "" : "s"} ·{" "}
-            {summary?.kpis.totalServices ?? 0} tracked services
+          <p className="mt-1 text-sm/5 text-muted-foreground">What would you like to inspect?</p>
+          <button
+            type="button"
+            aria-expanded={showPulse}
+            aria-controls="workspace-pulse"
+            onClick={() => setShowPulse((open) => !open)}
+            className="mt-7 flex w-full cursor-pointer items-center rounded-2xl border border-sf-line bg-sf-panel py-3 pr-3 transition-colors hover:bg-sf-panel-hover focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            {analyticsQuery.isPending ? (
+              <span className="sf-skeleton mx-3 h-10 flex-1 rounded-lg" aria-hidden />
+            ) : !summary ? (
+              <span className="flex-1 px-3 text-[13px] text-muted-foreground">
+                Activity unavailable
+              </span>
+            ) : (
+              <span className="grid min-w-0 flex-1 grid-cols-3 divide-x divide-sf-line">
+                {[
+                  { label: "Deploys · 7d", value: totalDeployments },
+                  {
+                    label: "Online",
+                    value: totalServices ? `${onlineServices}/${totalServices}` : "—",
+                  },
+                  { label: "Open alerts", value: openIncidents },
+                ].map(({ label, value }) => (
+                  <span key={label} className="flex min-w-0 flex-col items-center gap-0.5 px-1">
+                    <span className="text-xs/4 text-muted-foreground">{label}</span>
+                    <span className="text-base/6 font-medium tabular-nums">{value}</span>
+                  </span>
+                ))}
+              </span>
+            )}
+            <ChevronDown
+              className={`size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${showPulse ? "rotate-180" : ""}`}
+              aria-hidden
+            />
+            <span className="sr-only">{showPulse ? "Hide" : "Show"} activity details</span>
+          </button>
+        </div>
+        <div className="mb-5 hidden flex-col items-center text-center sm:flex">
+          <h1 className="text-[20px]/snug font-medium tracking-[-0.025em] text-foreground sm:text-[23px]/snug">
+            What would you like to inspect, {firstName}?
+          </h1>
+          <p className="mt-1 max-w-md text-xs/relaxed text-muted-foreground">
+            {activeProject
+              ? `Read-only production pulse for ${activeProject.name} — ask below to trace deploys, logs, or incidents.`
+              : `Read-only production pulse across ${projectList.length} project${projectList.length === 1 ? "" : "s"} in ${activeOrg?.name ?? "your workspace"}.`}
           </p>
         </div>
 
-        <div className="flex flex-wrap shrink-0 items-center gap-2">
-          <DateRangePicker
-            value={dateSelection}
-            onChange={handleDateSelectionChange}
-          />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="secondary"
-                size="icon-sm"
-                aria-label="Refresh workspace telemetry"
-                disabled={refreshMutation.isPending}
-                onClick={() => refreshMutation.mutate()}
-                className="border-sf-line-strong bg-sf-control hover:bg-sf-hover"
+        {/* Compact 3-Column Bento Row (2:1 — Deployments Detected Graph + Online Services Card) */}
+        <section
+          id="workspace-pulse"
+          aria-label="Workspace telemetry pulse"
+          className={`w-full max-w-sm grid-cols-1 items-stretch gap-2.5 sm:mt-0 sm:grid sm:max-w-none md:grid-cols-3 ${showPulse ? "mt-2.5 grid" : "hidden"}`}
+        >
+          {/* 2 Columns: Total Deployments Detected Graph */}
+          <div className="flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-3.5 md:col-span-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Rocket className="size-3 shrink-0" aria-hidden />
+                  <span>Deployments detected</span>
+                </div>
+                {analyticsQuery.isPending && !summary ? (
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <Skeleton className="h-5 w-12 rounded-md" />
+                    <Skeleton className="h-4 w-16 rounded-full" />
+                  </div>
+                ) : (
+                  <div className="mt-1 flex flex-wrap items-baseline gap-1.5">
+                    <span className="text-[19px]/none font-semibold tracking-[-0.03em] tabular-nums text-foreground">
+                      {summary ? totalDeployments : "—"}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      last {summary?.range ?? "7d"}
+                    </span>
+                    {deploySuccessRate !== null ? (
+                      <span
+                        className={`inline-flex items-center rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums ${
+                          deploySuccessRate < 90
+                            ? "bg-status-alert/12 text-status-alert"
+                            : "bg-status-ok/12 text-status-ok"
+                        }`}
+                      >
+                        {deploySuccessRate}% ready
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              <WorkspaceLink
+                href={deploymentsHref}
+                className="shrink-0 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
               >
-                <RefreshCw
-                  className={`size-3.5 ${refreshMutation.isPending ? "animate-spin" : ""}`}
-                  aria-hidden
-                />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Refresh telemetry</TooltipContent>
-          </Tooltip>
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-            <FolderPlus className="size-3.5" aria-hidden />
-            New project
-          </Button>
+                View all
+              </WorkspaceLink>
+            </div>
+
+            <div
+              className={`mt-2.5 w-full ${!analyticsQuery.isPending && !hasDeploySignal ? "h-auto sm:h-22" : "h-22"}`}
+            >
+              {analyticsQuery.isPending && !summary ? (
+                <Skeleton className="h-full w-full rounded-lg" />
+              ) : !hasDeploySignal ? (
+                <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-sf-line bg-sf-inset/40 px-3 py-2 text-center text-xs text-muted-foreground">
+                  {summary
+                    ? `No deployments in the last ${summary.range}.`
+                    : "Deployment data unavailable."}
+                </div>
+              ) : (
+                (wide || showPulse) && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={deploymentSeries}
+                      margin={{ top: 4, right: 4, left: -28, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id={`sf-ov-dep-${chartUid}`} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.28} />
+                          <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid
+                        stroke="var(--sf-line)"
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="label"
+                        tick={CHART_AXIS_TICK}
+                        tickLine={false}
+                        axisLine={false}
+                        minTickGap={26}
+                      />
+                      <YAxis
+                        tick={CHART_AXIS_TICK}
+                        tickLine={false}
+                        axisLine={false}
+                        allowDecimals={false}
+                        width={34}
+                      />
+                      <RechartsTooltip
+                        contentStyle={CHART_TOOLTIP_STYLE}
+                        labelStyle={{
+                          color: "var(--foreground)",
+                          fontWeight: 600,
+                          marginBottom: 2,
+                        }}
+                        itemStyle={{ color: "var(--muted-foreground)" }}
+                        formatter={(value) => [`${Number(value ?? 0)} deploys`, "Detected"]}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="total"
+                        stroke="var(--accent)"
+                        strokeWidth={1.75}
+                        fill={`url(#sf-ov-dep-${chartUid})`}
+                        dot={false}
+                        activeDot={{
+                          r: 3,
+                          fill: "var(--accent)",
+                          stroke: "var(--sf-panel)",
+                          strokeWidth: 2,
+                        }}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-1 px-1 text-xs/5 text-muted-foreground sm:hidden">
+            <span>
+              {!summary
+                ? "Service data unavailable"
+                : totalServices
+                  ? `${onlineServices} of ${totalServices} services online`
+                  : "No services yet"}
+            </span>
+            {uptimePct !== null && <span className="tabular-nums">{uptimePct}% uptime</span>}
+          </div>
+
+          {/* 1 Column: Services Online Accent Card with faded micro tech-box texture */}
+          <div className="relative hidden flex-col justify-between overflow-hidden rounded-xl bg-accent p-3.5 text-accent-foreground sm:flex">
+            <div aria-hidden="true" className="sf-tech-matrix-fade" />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-8 -right-8 size-24 rounded-full bg-white/12 blur-2xl"
+            />
+
+            <div className="relative flex items-center gap-1.5">
+              <span className="flex size-5.5 shrink-0 items-center justify-center rounded-md bg-accent-foreground/14 text-accent-foreground">
+                <Server className="size-3" aria-hidden />
+              </span>
+              <span className="truncate text-xs font-medium text-accent-foreground/90">
+                Services online
+              </span>
+            </div>
+
+            <div className="relative my-2.5">
+              {analyticsQuery.isPending && !summary ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-6 w-16 rounded-md bg-accent-foreground/20" />
+                  <Skeleton className="h-1.5 w-full rounded-full bg-accent-foreground/15" />
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-baseline gap-1">
+                    <span className="text-[25px]/none font-semibold tracking-[-0.035em] tabular-nums">
+                      {onlineServices}/{totalServices}
+                    </span>
+                    <span className="text-xs font-medium text-accent-foreground/80">online</span>
+                  </div>
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-accent-foreground/20">
+                    <div
+                      className="h-full rounded-full bg-accent-foreground transition-[width] duration-300"
+                      style={{ width: `${totalServices === 0 ? 0 : Math.max(6, onlinePct)}%` }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="relative flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="inline-flex shrink-0 items-center rounded-full bg-accent-foreground/15 px-2 py-0.5 font-medium tabular-nums text-accent-foreground">
+                {uptimePct !== null
+                  ? `${uptimePct}% uptime`
+                  : totalServices > 0
+                    ? "Healthy"
+                    : "Ready"}
+              </span>
+              <span className="truncate text-accent-foreground/80">
+                {openIncidents > 0
+                  ? `${openIncidents} open alert${openIncidents === 1 ? "" : "s"}`
+                  : totalServices > 0
+                    ? "All healthy"
+                    : "No services yet"}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Product-Specific Preset Prompt Pills */}
+        <div
+          aria-label="Quick prompts"
+          className="sf-scroll-edges mt-3 flex w-full max-w-sm snap-x items-center gap-2 overflow-x-auto overscroll-x-contain py-1 [scrollbar-width:none] sm:mt-3.5 sm:max-w-none sm:flex-wrap sm:justify-center sm:gap-1.5 sm:overflow-visible sm:py-0"
+        >
+          {PRESET_PROMPTS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => applyPreset(preset.prompt)}
+              className="inline-flex h-9 shrink-0 snap-start cursor-pointer items-center rounded-full border border-sf-line bg-sf-control px-3 text-[13px] text-muted-foreground transition-colors hover:border-sf-line-strong hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent sm:h-7 sm:px-2.5 sm:text-xs"
+            >
+              {preset.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {summary ? (
-        <>
-          {/* Slim Single-Line Provider Notice (only when blocked) */}
-          {summary.providerNotices.length > 0 ? (
-            <ProviderNoticeStrip
-              notices={summary.providerNotices}
-              connectionsHref={wsHref("connections")}
-            />
-          ) : null}
-
-          {/* Row 1: Compact 4-Card Hero Bento KPI Strip */}
-          <section
-            aria-label="Workspace key metrics"
-            className="grid grid-cols-2 items-stretch gap-3 @3xl:grid-cols-4"
-          >
-            <BentoKpiHeroCard
-              label="Services online"
-              value={`${summary.kpis.onlineServices}/${summary.kpis.totalServices}`}
-              badgeText={
-                summary.kpis.uptimePct !== null ? `${summary.kpis.uptimePct}% uptime` : "Healthy"
-              }
-              note={
-                summary.kpis.openIncidents > 0
-                  ? `${summary.kpis.openIncidents} open alert${summary.kpis.openIncidents === 1 ? "" : "s"}`
-                  : "All tracked healthy"
-              }
-              icon={<Server className="size-4" aria-hidden />}
-            />
-
-            <BentoKpiCard
-              label={summary.httpApi.totalRequests > 0 ? "Total requests" : "Deployments"}
-              value={
-                summary.httpApi.totalRequests > 0
-                  ? formatCompactNumber(summary.httpApi.totalRequests)
-                  : String(summary.kpis.totalDeployments)
-              }
-              unit={summary.httpApi.totalRequests > 0 ? "req" : "runs"}
-              deltaText={
-                summary.httpApi.totalRequests > 0
-                  ? `${summary.httpApi.errorRatePct ?? 0}% err`
-                  : summary.kpis.deploySuccessRate !== null
-                    ? `${summary.kpis.deploySuccessRate}% ready`
-                    : `${summary.dora.deployFrequencyPerDay}/day`
-              }
-              deltaTone={
-                (summary.httpApi.errorRatePct ?? 0) >= 2 ? "negative" : "positive"
-              }
-              note={formatDateRangePhrase(dateSelection)}
-              icon={
-                summary.httpApi.totalRequests > 0 ? (
-                  <Globe className="size-4" aria-hidden />
-                ) : (
-                  <Rocket className="size-4" aria-hidden />
-                )
-              }
-              sparkline={summary.httpApi.totalRequests > 0 ? reqSpark : depSpark}
-            />
-
-            <BentoKpiCard
-              label={summary.httpApi.p95Ms !== null ? "Avg. response (p95)" : "Edge TTFB"}
-              value={
-                summary.httpApi.p95Ms !== null
-                  ? String(Math.round(summary.httpApi.p95Ms))
-                  : summary.synthetic.avgTtfbMs !== null
-                    ? String(Math.round(summary.synthetic.avgTtfbMs))
-                    : "—"
-              }
-              unit={
-                summary.httpApi.p95Ms !== null || summary.synthetic.avgTtfbMs !== null
-                  ? "ms"
-                  : undefined
-              }
-              deltaText={
-                summary.httpApi.p50Ms !== null
-                  ? `p50 ${formatMs(summary.httpApi.p50Ms)}`
-                  : "Synthetic probe"
-              }
-              deltaTone={
-                (summary.httpApi.p95Ms ?? summary.synthetic.avgTtfbMs ?? 0) >= 800
-                  ? "negative"
-                  : "positive"
-              }
-              icon={<Gauge className="size-4" aria-hidden />}
-              sparkline={latSpark}
-            />
-
-            <BentoKpiCard
-              label="Peak CPU"
-              value={
-                summary.compute.peakCpuPct !== null ? `${summary.compute.peakCpuPct}` : "—"
-              }
-              unit={summary.compute.peakCpuPct !== null ? "%" : undefined}
-              deltaText={
-                summary.compute.avgCpuPct !== null
-                  ? `avg ${summary.compute.avgCpuPct}%`
-                  : "Live fleet"
-              }
-              deltaTone={
-                (summary.compute.peakCpuPct ?? 0) >= 85
-                  ? "negative"
-                  : summary.compute.avgCpuPct !== null
-                    ? "positive"
-                    : "neutral"
-              }
-              note={
-                summary.compute.avgMemoryMb !== null
-                  ? `${summary.compute.avgMemoryMb} MB RAM`
-                  : undefined
-              }
-              icon={<Cpu className="size-4" aria-hidden />}
-              sparkline={cpuSpark}
-            />
-          </section>
-
-          {/* Row 2: Height-Matched 8 / 4 Focal Trend + Contrast Anchor Rail */}
-          {workspaceTrend ? (
-            <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
-              <div className="@3xl:col-span-8">
-                <PrimaryTrendCard
-                  title={workspaceTrend.title}
-                  subtitle={workspaceTrend.subtitle}
-                  headlineValue={workspaceTrend.headlineValue}
-                  headlineUnit={workspaceTrend.headlineUnit}
-                  deltaText={workspaceTrend.deltaText}
-                  deltaTone={workspaceTrend.deltaTone}
-                  series={workspaceTrend.series}
-                  valueFormatter={workspaceTrend.valueFormatter}
-                  granularity={granularity}
-                  onGranularityChange={handleGranularityChange}
-                />
-              </div>
-
-              <div className="flex flex-col gap-3 @3xl:col-span-4">
-                <ServicesAnchorCard
-                  title="Live fleet"
-                  actionLabel="Projects"
-                  actionHref={wsHref("projects")}
-                  containers={summary.containers}
-                  latestDeploy={latestDeploy}
-                />
-                <FocusRailCard
-                  spikes={summary.activeSpikes}
-                  logsHref={wsHref("logs")}
-                  mcpHref={wsHref("mcp")}
-                  mcpUrl={CONSOLE_CONFIG.mcpUrl}
-                />
-              </div>
-            </section>
-          ) : null}
-
-          {/* Row 3: Height-Matched 3-Card Analytical Bento */}
-          <section className="grid grid-cols-1 items-stretch gap-3 @2xl:grid-cols-2 @4xl:grid-cols-3">
-            <ProportionalBreakdownCard
-              title={summary.httpApi.endpoints.length > 0 ? "Top routes" : "Projects share"}
-              subtitle={
-                summary.httpApi.endpoints.length > 0
-                  ? `Requests by endpoint (${rangeShortLabel})`
-                  : "Activity across workspace projects"
-              }
-              actionLabel={summary.httpApi.endpoints.length > 0 ? "Logs" : "All"}
-              actionHref={
-                summary.httpApi.endpoints.length > 0 ? wsHref("logs") : wsHref("projects")
-              }
-              rows={breakdownRows}
-              emptyMessage="Create a project and map services to populate activity."
-            />
-            <ActivityHeatmapCard
-              title="Activity"
-              heatmap={summary.activityHeatmap}
-              rangeLabel={formatDateRangeLabel(dateSelection)}
-            />
-            <HatchedLatencyBarCard
-              title="Latency"
-              subtitle="p50 / p95 per day (ms)"
-              bars={summary.dailyLatency}
-            />
-          </section>
-
-          {/* Row 4: Full-Width Projects Band (Zero Asymmetric Void) */}
-          <section aria-label="Workspace projects" className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground">
-                Projects ({summary.projectBreakdown.length})
-              </h2>
-              <div className="flex items-center gap-3 text-xs">
-                <span className="font-mono tabular-nums text-muted-foreground">
-                  {projectsUsed}/{projectsLimit === null ? "∞" : projectsLimit}
-                </span>
-                <WorkspaceLink
-                  href={wsHref("projects")}
-                  className="font-medium text-muted-foreground hover:text-foreground"
-                >
-                  View all →
-                </WorkspaceLink>
-              </div>
-            </div>
-
-            {summary.projectBreakdown.length === 0 ? (
-              <EmptyState
-                title="Create your first project"
-                description="Map deployed services from Coolify, Vercel, Railway, Render, Neon, Supabase, and Upstash on one Infra Board."
-                action={
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                      <FolderPlus className="size-3.5" aria-hidden />
-                      Create project
-                    </Button>
-                    <Button asChild variant="secondary" size="sm">
-                      <WorkspaceLink href={wsHref("connections")}>
-                        <Plug className="size-3.5" aria-hidden />
-                        Connect cloud
-                      </WorkspaceLink>
-                    </Button>
-                  </div>
+      {/* Bottom-Anchored Compact Recessed Dual-Layer AI Composer */}
+      <div className="sticky bottom-0 z-10 mx-auto w-full max-w-2xl bg-sf-canvas pt-2 pb-[env(safe-area-inset-bottom)] sm:static sm:bg-transparent sm:px-1 sm:pt-0">
+        <ChatComposer
+          projects={projectList}
+          projectId={scopedProjectId}
+          onProjectChange={setSelectedProjectId}
+          context={
+            previewEnabled ? (
+              <span className="flex h-8 shrink-0 items-center rounded-full border border-sf-line-strong bg-sf-elevated px-3 text-xs text-muted-foreground sm:h-7 sm:border-0 sm:bg-transparent sm:px-2">
+                Preview · 0 credits
+              </span>
+            ) : remainingCredits !== undefined ? (
+              <span className="px-2 font-mono text-xs tabular-nums text-muted-foreground/80">
+                {remainingCredits} credits left
+              </span>
+            ) : null
+          }
+        >
+          <div className="px-1.5">
+            <ChatTextarea
+              ref={textareaRef}
+              value={prompt}
+              disabled={createChatMutation.isPending}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (prompt.trim()) {
+                    handleSubmit();
+                  }
                 }
-              />
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 @4xl:grid-cols-3">
-                {summary.projectBreakdown.map((proj) => (
-                  <Card
-                    key={proj.projectId}
-                    padding="compact"
-                    className="flex flex-col justify-between rounded-xl border-sf-line bg-sf-panel transition-colors hover:border-sf-line-strong"
+              }}
+              placeholder="Ask about your workspace…"
+              aria-label="Ask anything, @ to mention, / for actions"
+            />
+          </div>
+
+          {/* Compact Bottom Controls Row */}
+          <div className="mt-1 flex items-center justify-between gap-1 sm:mt-1.5">
+            <div className="flex items-center gap-0.5">
+              <Popover open={attachOpen} onOpenChange={setAttachOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Add context or action"
+                    className="flex size-8 cursor-pointer items-center justify-center rounded-full sm:size-7 text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
                   >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <WorkspaceLink
-                            href={wsHref(`projects/${proj.slug}`)}
-                            className="block truncate text-[14px] font-semibold text-foreground hover:text-accent"
-                          >
-                            {proj.name}
-                          </WorkspaceLink>
-                          {proj.repoFullName ? (
-                            <p className="mt-0.5 inline-flex max-w-full items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                              <GitBranch className="size-3 shrink-0" aria-hidden />
-                              <span className="truncate">{proj.repoFullName}</span>
-                            </p>
-                          ) : null}
-                        </div>
-                        {proj.latestDeploymentStatus ? (
-                          <StatusPill status={proj.latestDeploymentStatus} />
-                        ) : null}
-                      </div>
-
-                      <div className="mt-3.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <div className="flex items-center gap-1.5">
-                          {proj.providers.slice(0, 5).map((prov) => (
-                            <span
-                              key={prov}
-                              title={prov}
-                              className="inline-flex size-6 items-center justify-center rounded-md border border-sf-line bg-sf-inset text-foreground"
-                            >
-                              <BrandMark id={prov as BrandMarkId} className="size-3.5" />
-                            </span>
-                          ))}
-                        </div>
-                        <span className="font-mono tabular-nums text-foreground">
-                          {proj.onlineServices}/{proj.totalServices} online
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 flex items-center justify-between gap-2 border-t border-sf-line pt-3">
-                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                        {proj.p95Ms !== null && proj.p95Ms !== undefined
-                          ? `p95 ${formatMs(proj.p95Ms)}`
-                          : `${proj.deploymentsCount} deploys`}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <Button asChild variant="secondary" size="xs">
-                          <WorkspaceLink href={wsHref(`projects/${proj.slug}`)}>
-                            <Layers className="size-3" aria-hidden />
-                            Board
-                          </WorkspaceLink>
-                        </Button>
-                        <Button asChild variant="secondary" size="xs">
-                          <WorkspaceLink
-                            href={`${wsHref(`projects/${proj.slug}`)}?tab=overview`}
-                          >
-                            <BarChart3 className="size-3" aria-hidden />
-                            Overview
-                          </WorkspaceLink>
-                        </Button>
-                      </div>
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Row 5: Height-Matched Operations Band (Recent Releases + Usage & Limits) */}
-          <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
-            <div className="flex flex-col space-y-3 @3xl:col-span-7">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground">
-                  Recent releases
-                </h2>
-                <WorkspaceLink
-                  href={wsHref("deployments")}
-                  className="text-xs font-medium text-muted-foreground hover:text-foreground"
-                >
-                  View all →
-                </WorkspaceLink>
-              </div>
-
-              <div className="flex-1 overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
-                {recentDeps.length === 0 ? (
-                  <p className="px-4 py-8 text-center text-xs text-muted-foreground">
-                    No deployments synced yet.
+                    <Plus className="size-4 sm:size-3.5" strokeWidth={1.85} aria-hidden />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent side="top" align="start" sideOffset={8} className="w-56 p-1.5">
+                  <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                    Mention or action
                   </p>
-                ) : (
-                  <ul className="divide-y divide-sf-line">
-                    {recentDeps.slice(0, 5).map((dep) => (
-                      <li
-                        key={dep.id}
-                        className="flex items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-sf-hover"
+                  <div className="mt-0.5 space-y-0.5">
+                    {QUICK_INSERTS.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => insertToken(item.value)}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-sf-hover"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <BrandMark
-                              id={dep.provider as BrandMarkId}
-                              className="size-3.5 shrink-0 text-foreground"
-                            />
-                            <span className="truncate font-medium text-foreground">
-                              {dep.commitMessage ?? dep.externalDeploymentId.slice(0, 12)}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 flex items-center gap-1.5 font-mono text-muted-foreground">
-                            <span className="truncate">
-                              {dep.projectId
-                                ? (projectNameById.get(dep.projectId) ?? "Project")
-                                : "Workspace"}
-                            </span>
-                            {dep.durationMs ? (
-                              <>
-                                <span>·</span>
-                                <span>{formatDuration(dep.durationMs)}</span>
-                              </>
-                            ) : null}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2.5">
-                          <StatusPill status={dep.status} />
-                          <span className="font-mono tabular-nums text-muted-foreground">
-                            {formatRelative(dep.startedAt)}
-                          </span>
-                        </div>
-                      </li>
+                        <span className="font-mono text-xs font-medium text-foreground">
+                          {item.label}
+                        </span>
+                        <span className="truncate text-xs text-muted-foreground">{item.hint}</span>
+                      </button>
                     ))}
-                  </ul>
-                )}
-              </div>
-            </div>
+                  </div>
+                </PopoverContent>
+              </Popover>
 
-            <div className="flex flex-col space-y-3 @3xl:col-span-5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[14px] font-semibold tracking-[-0.015em] text-foreground">
-                  Usage &amp; limits
-                </h2>
-                <WorkspaceLink
-                  href={wsHref("billing")}
-                  className="text-xs font-medium text-muted-foreground hover:text-foreground"
-                >
-                  {billingQuery.data?.planName ?? "Plan"} →
-                </WorkspaceLink>
-              </div>
-
-              <div className="flex flex-1 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4">
-                <div className="space-y-3.5">
-                  {[
-                    {
-                      label: "Monthly logs",
-                      used: billingQuery.data?.usage.logsThisMonth?.used ?? 0,
-                      limit: billingQuery.data
-                        ? (billingQuery.data.usage.logsThisMonth?.limit ??
-                          billingQuery.data.entitlements.maxLogsPerMonth)
-                        : null,
-                      format: (v: number) => formatCompactNumber(v),
-                    },
-                    {
-                      label: "Projects",
-                      used: projectsUsed,
-                      limit: projectsLimit,
-                      format: (v: number) => String(v),
-                    },
-                    {
-                      label: "Connected providers",
-                      used: billingQuery.data?.usage.connections.used ?? 0,
-                      limit: billingQuery.data ? billingQuery.data.usage.connections.limit : null,
-                      format: (v: number) => String(v),
-                    },
-                    {
-                      label: "Mapped services",
-                      used: billingQuery.data?.usage.services.used ?? summary.kpis.totalServices,
-                      limit: billingQuery.data ? billingQuery.data.usage.services.limit : null,
-                      format: (v: number) => String(v),
-                    },
-                  ].map((meter) => {
-                    const pct =
-                      meter.limit === null || meter.limit === 0
-                        ? meter.used > 0
-                          ? 14
-                          : 0
-                        : Math.min(100, Math.round((meter.used / meter.limit) * 100));
-                    const near = meter.limit !== null && pct >= 85;
-                    return (
-                      <div key={meter.label} className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="text-muted-foreground">{meter.label}</span>
-                          <span
-                            className={`font-mono tabular-nums ${
-                              near ? "text-accent-ink" : "text-foreground"
-                            }`}
-                          >
-                            {meter.limit === null
-                              ? `${meter.format(meter.used)} / Unlimited`
-                              : `${meter.format(meter.used)} / ${meter.format(meter.limit)}`}
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-sf-chip">
-                          <div
-                            className={`h-full rounded-full transition-[width] duration-300 ${
-                              near ? "bg-accent" : "bg-foreground/75"
-                            }`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-4 flex items-center justify-between gap-2 border-t border-sf-line pt-3 text-xs text-muted-foreground">
-                  <span>
-                    {billingQuery.data?.entitlements.logRetentionDays ?? 7}d log retention
-                  </span>
-                  <WorkspaceLink
-                    href={wsHref("billing")}
-                    className="font-medium text-foreground hover:text-accent"
+              <Popover open={modelOpen} onOpenChange={setModelOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Select reasoning mode"
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-sf-chip px-2.5 text-[13px] font-medium text-foreground sm:h-7 sm:bg-transparent sm:px-2 sm:text-xs transition-colors hover:bg-sf-hover focus-visible:outline-2 focus-visible:outline-accent"
                   >
-                    Manage plan
-                  </WorkspaceLink>
-                </div>
-              </div>
+                    <MatrixLoader
+                      state={createChatMutation.isPending ? "active" : "idle"}
+                      pattern={activeModel.tier === "fast" ? "wave" : "orbit"}
+                      size={13}
+                      className="hidden text-accent min-[360px]:block"
+                    />
+                    <span>{activeModel.label}</span>
+                    <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent side="top" align="start" sideOffset={8} className="w-56 p-1.5">
+                  <p className="px-2 py-1 text-xs font-medium text-muted-foreground">Mode</p>
+                  <div className="mt-0.5 space-y-0.5">
+                    {AI_MODES.map((opt) => {
+                      const selected = opt.id === activeModel.id;
+                      const locked = !allowedTiers.includes(opt.tier);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => {
+                            setModelId(opt.id);
+                            setModelOpen(false);
+                          }}
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-sf-hover disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate font-medium text-foreground">
+                              {opt.label}
+                            </span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {opt.description}
+                            </span>
+                          </span>
+                          {locked ? (
+                            <span className="shrink-0 rounded-full border border-sf-line px-1.5 py-0.5 text-xs text-muted-foreground">
+                              Pro
+                            </span>
+                          ) : selected ? (
+                            <Check className="size-3.5 shrink-0 text-accent" aria-hidden />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
-          </section>
-        </>
-      ) : null}
 
-      <CreateProjectDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        orgId={orgId}
-        orgSlug={activeSlug}
-        onCreated={(slug) => void navigate({ href: wsHref(`projects/${slug}`) })}
-      />
+            <div className="flex items-center gap-1">
+              <Popover open={reviewOpen} onOpenChange={setReviewOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Select execution review mode"
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-1.5 text-xs font-normal sm:h-7 sm:px-2 text-muted-foreground transition-colors hover:bg-sf-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    <Lock className="size-3 shrink-0" strokeWidth={1.75} aria-hidden />
+                    <span className="hidden sm:inline">{activeReviewMode.label}</span>
+                    <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent side="top" align="end" sideOffset={8} className="w-60 p-1.5">
+                  <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                    Review policy
+                  </p>
+                  <div className="mt-0.5 space-y-0.5">
+                    {REVIEW_MODES.map((opt) => {
+                      const selected = opt.id === reviewModeId;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setReviewModeId(opt.id);
+                            setReviewOpen(false);
+                          }}
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-sf-hover"
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate text-xs font-medium text-foreground">
+                              {opt.label}
+                            </span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {opt.description}
+                            </span>
+                          </span>
+                          {selected ? (
+                            <Check className="size-3.5 shrink-0 text-accent" aria-hidden />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </PopoverContent>
+              </Popover>
+
+              <button
+                type="button"
+                aria-label="Send prompt"
+                disabled={createChatMutation.isPending}
+                onClick={handleSubmit}
+                className={`flex size-8 cursor-pointer items-center justify-center rounded-full sm:size-7 bg-foreground text-background transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60 ${
+                  hasPrompt ? "opacity-100" : "opacity-85"
+                }`}
+              >
+                {createChatMutation.isPending ? (
+                  <MatrixLoader state="active" pattern="wave" size={13} />
+                ) : (
+                  <ArrowRight
+                    className="size-4 -rotate-90 sm:size-3.5 sm:rotate-0"
+                    strokeWidth={2.2}
+                    aria-hidden
+                  />
+                )}
+              </button>
+            </div>
+          </div>
+        </ChatComposer>
+      </div>
     </div>
   );
 }

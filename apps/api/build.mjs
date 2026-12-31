@@ -17,6 +17,7 @@ function readDeps(pkgPath) {
 const external = Array.from(
   new Set([
     ...readDeps(resolve(__dirname, "package.json")),
+    ...readDeps(resolve(rootDir, "packages/ai/package.json")),
     ...readDeps(resolve(rootDir, "packages/auth/package.json")),
     ...readDeps(resolve(rootDir, "packages/db/package.json")),
     ...readDeps(resolve(rootDir, "packages/crypto/package.json")),

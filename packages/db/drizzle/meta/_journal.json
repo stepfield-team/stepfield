@@ -127,6 +127,13 @@
       "when": 1798650000000,
       "tag": "0017_project_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798700000000,
+      "tag": "0018_ai_workspace",
+      "breakpoints": true
     }
   ]
 }

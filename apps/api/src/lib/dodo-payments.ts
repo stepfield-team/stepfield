@@ -81,6 +81,8 @@ export function createDodoProductCatalog(env: DodoProductEnv) {
 
 /**
  * Maps Dodo Payments subscription statuses to Stepfield's canonical SubscriptionStatus union.
+ * Never treats `pending` or unknown statuses as active/trialing — a pending subscription in
+ * Dodo means payment has not succeeded yet.
  */
 export function mapDodoSubscriptionStatus(
   rawStatus: string | null | undefined,
@@ -89,7 +91,6 @@ export function mapDodoSubscriptionStatus(
     case "active":
       return "active";
     case "pending":
-      return "trialing";
     case "on_hold":
     case "past_due":
     case "failed":
@@ -100,7 +101,7 @@ export function mapDodoSubscriptionStatus(
     case "expired":
       return "canceled";
     default:
-      return "active";
+      return "past_due";
   }
 }
 

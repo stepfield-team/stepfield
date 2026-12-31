@@ -15,7 +15,7 @@ import { StepfieldMark } from "@stepfield/ui/logo";
 import { Check, Clock, Loader2, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
-export type UpgradeDialogPhase = "verifying" | "upgraded" | "pending";
+export type UpgradeDialogPhase = "verifying" | "upgraded" | "pending" | "failed";
 
 export interface UpgradeCelebrationDialogProps {
   open: boolean;
@@ -24,6 +24,8 @@ export interface UpgradeCelebrationDialogProps {
   plan: PaidPlanTier;
   billingCycle: BillingCycle | null;
   orgName: string;
+  currentPlanName?: string;
+  failureReason?: string | null;
   isTrialing?: boolean;
   trialEndsAt?: string | null;
   onRetryVerify?: () => void;
@@ -43,6 +45,8 @@ export function UpgradeCelebrationDialog({
   plan,
   billingCycle,
   orgName,
+  currentPlanName = "Starter",
+  failureReason = null,
   isTrialing = false,
   trialEndsAt = null,
   onRetryVerify,
@@ -87,16 +91,20 @@ export function UpgradeCelebrationDialog({
   const lineTone =
     phase === "upgraded"
       ? "border-status-ok/45"
-      : phase === "pending"
-        ? "border-status-warn/45"
-        : "border-sf-line-strong";
+      : phase === "failed"
+        ? "border-status-alert/45"
+        : phase === "pending"
+          ? "border-status-warn/45"
+          : "border-sf-line-strong";
 
   const glowTone =
     phase === "upgraded"
       ? "bg-accent/14"
-      : phase === "pending"
-        ? "bg-status-warn/10"
-        : "bg-foreground/5";
+      : phase === "failed"
+        ? "bg-status-alert/12"
+        : phase === "pending"
+          ? "bg-status-warn/10"
+          : "bg-foreground/5";
 
   const specCells = [
     {
@@ -186,13 +194,17 @@ export function UpgradeCelebrationDialog({
                 className={`absolute -right-1.5 -bottom-1.5 flex size-5.5 items-center justify-center rounded-full border-2 border-sf-inset shadow-sm ${
                   phase === "upgraded"
                     ? "bg-status-ok text-white"
-                    : phase === "pending"
-                      ? "bg-status-warn text-white"
-                      : "bg-sf-elevated text-foreground"
+                    : phase === "failed"
+                      ? "bg-status-alert text-white"
+                      : phase === "pending"
+                        ? "bg-status-warn text-white"
+                        : "bg-sf-elevated text-foreground"
                 }`}
               >
                 {phase === "upgraded" ? (
                   <Check className="size-3" strokeWidth={2.6} aria-hidden="true" />
+                ) : phase === "failed" ? (
+                  <X className="size-3" strokeWidth={2.6} aria-hidden="true" />
                 ) : phase === "pending" ? (
                   <Clock className="size-3" strokeWidth={2.4} aria-hidden="true" />
                 ) : (
@@ -224,6 +236,19 @@ export function UpgradeCelebrationDialog({
               <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
                 Verifying payment with Dodo Payments and unlocking {tier.name} limits for{" "}
                 <span className="font-medium text-foreground">{orgName}</span>.
+              </DialogDescription>
+            </>
+          ) : phase === "failed" ? (
+            <>
+              <DialogTitle className="text-[20px]/7 font-semibold tracking-[-0.025em]">
+                Payment unsuccessful
+              </DialogTitle>
+              <DialogDescription className="mt-1.5 text-[13.5px]/relaxed">
+                {failureReason ||
+                  `We could not confirm your payment for ${tier.name}.`}{" "}
+                <span className="font-medium text-foreground">{orgName}</span> remains on{" "}
+                <span className="font-medium text-foreground">{currentPlanName}</span> with no
+                plan changes applied.
               </DialogDescription>
             </>
           ) : phase === "pending" ? (
@@ -297,6 +322,16 @@ export function UpgradeCelebrationDialog({
                 <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                 <span>Checking Dodo Payments</span>
               </span>
+            </>
+          ) : phase === "failed" ? (
+            <>
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-status-alert">
+                <span className="size-1.5 rounded-full bg-status-alert" aria-hidden="true" />
+                <span>No upgrade applied</span>
+              </span>
+              <Button variant="primary" size="sm" onClick={() => onOpenChange(false)}>
+                Back to billing
+              </Button>
             </>
           ) : phase === "pending" ? (
             <>

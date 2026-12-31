@@ -1,6 +1,7 @@
 import { Skeleton } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import Globe from "reicon-react/icons/Globe";
+import { OverviewSkeleton } from "./section-skeletons";
 
 /** Formats a workspace slug as the console host/path identifier shown in the loading pill. */
 export function formatWorkspaceTarget(slug: string): string {
@@ -82,104 +83,19 @@ export function ConsoleBackdropSkeleton() {
       <div className="flex flex-1 p-2 lg:pl-0">
         <div className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-sf-line bg-sf-canvas/70">
           {/* Top console breadcrumb bar */}
-          <div className="flex h-12 shrink-0 items-center justify-between border-b border-sf-line/70 px-5">
+          <div className="flex h-14 shrink-0 items-center justify-between border-b border-sf-line/70 px-5 lg:h-12">
             <div className="flex items-center gap-2.5">
               <Skeleton className="h-8 w-36 rounded-xl" />
-              <Skeleton className="h-3 w-20 rounded-full" delayMs={50} />
+              <Skeleton className="hidden h-3 w-20 rounded-full sm:block" delayMs={50} />
             </div>
             <div className="flex items-center gap-2">
-              <Skeleton className="h-3 w-12 rounded-full" delayMs={90} />
+              <Skeleton className="hidden h-3 w-12 rounded-full sm:block" delayMs={90} />
               <Skeleton className="h-8 w-16 rounded-xl" delayMs={130} />
             </div>
           </div>
 
-          <div className="flex flex-1 flex-col gap-4 overflow-hidden p-5 sm:p-6">
-            {/* Compact header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line/70 pb-3">
-              <div className="space-y-1.5">
-                <Skeleton className="h-5 w-40 rounded-lg" />
-                <Skeleton className="h-2.5 w-52 max-w-full rounded-full" delayMs={50} />
-              </div>
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-8 w-32 rounded-xl" delayMs={60} />
-                <Skeleton className="size-8 rounded-xl" delayMs={100} />
-                <Skeleton className="h-8 w-26 rounded-xl" delayMs={140} />
-              </div>
-            </div>
-
-            {/* 4-card KPI strip */}
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              {[0, 1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className={`rounded-xl border p-3.5 ${
-                    i === 0
-                      ? "border-accent/25 bg-accent/10"
-                      : "border-sf-line/80 bg-sf-panel/70"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <Skeleton className="h-2.5 w-18 rounded-full" delayMs={i * 65} />
-                    <Skeleton className="h-3.5 w-10 rounded-md" delayMs={i * 65 + 30} />
-                  </div>
-                  <Skeleton className="mt-3 h-6 w-16 rounded-md" delayMs={i * 65 + 55} />
-                  <Skeleton className="mt-2 h-2 w-24 rounded-full" delayMs={i * 65 + 85} />
-                </div>
-              ))}
-            </div>
-
-            {/* 8 / 4 focal chart + rail */}
-            <div className="grid gap-3 lg:grid-cols-12">
-              <div className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4 lg:col-span-8">
-                <div className="flex items-center justify-between">
-                  <Skeleton className="h-3.5 w-36 rounded-full" />
-                  <Skeleton className="h-6 w-36 rounded-lg" delayMs={70} />
-                </div>
-                <div className="mt-4 flex h-40 items-end gap-3 border-b border-sf-line/60 px-2 pb-2">
-                  {["h-14", "h-24", "h-18", "h-32", "h-22", "h-28", "h-16", "h-24"].map(
-                    (h, idx) => (
-                      <Skeleton
-                        key={idx}
-                        className={`${h} flex-1 rounded-t-md`}
-                        delayMs={idx * 50}
-                      />
-                    ),
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-3 lg:col-span-4">
-                <div className="flex-1 rounded-xl border border-sf-line-strong/80 bg-sf-elevated/80 p-4">
-                  <Skeleton className="h-3.5 w-24 rounded-full" />
-                  <div className="mt-3 space-y-2.5">
-                    <Skeleton className="h-3 w-full rounded-full" delayMs={60} />
-                    <Skeleton className="h-3 w-5/6 rounded-full" delayMs={120} />
-                    <Skeleton className="h-3 w-3/4 rounded-full" delayMs={180} />
-                  </div>
-                </div>
-                <div className="h-24 rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4">
-                  <Skeleton className="h-3 w-28 rounded-full" delayMs={80} />
-                  <Skeleton className="mt-3 h-7 w-full rounded-xl" delayMs={135} />
-                </div>
-              </div>
-            </div>
-
-            {/* 3-card bento row */}
-            <div className="grid flex-1 gap-3 lg:grid-cols-3">
-              {[0, 1, 2].map((idx) => (
-                <div
-                  key={idx}
-                  className="rounded-xl border border-sf-line/80 bg-sf-panel/70 p-4"
-                >
-                  <Skeleton className="h-3.5 w-28 rounded-full" delayMs={idx * 70} />
-                  <div className="mt-3 space-y-2.5">
-                    <Skeleton className="h-3 w-full rounded-full" delayMs={idx * 70 + 40} />
-                    <Skeleton className="h-3 w-4/5 rounded-full" delayMs={idx * 70 + 80} />
-                    <Skeleton className="h-3 w-3/5 rounded-full" delayMs={idx * 70 + 120} />
-                  </div>
-                </div>
-              ))}
-            </div>
+          <div className="flex flex-1 flex-col justify-between overflow-hidden px-5 py-4 sm:px-6">
+            <OverviewSkeleton />
           </div>
         </div>
       </div>

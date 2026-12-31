@@ -38,7 +38,7 @@ import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
 import { WorkspaceLink } from "~/components/workspace-link";
 import { api, ApiClientError } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
-import { buildWorkspacePath } from "~/lib/workspace-routes";
+import { buildProjectPath, buildWorkspacePath } from "~/lib/workspace-routes";
 
 export type ProjectAnalyticsView =
   | "overview"
@@ -69,8 +69,8 @@ function isAnalyticsView(tab: ProjectTab): tab is ProjectAnalyticsView {
   );
 }
 
-function parseInitialTab(searchStr: string): ProjectTab {
-  const raw = new URLSearchParams(searchStr).get("tab");
+function normalizeProjectTab(raw: string | null | undefined): ProjectTab | null {
+  if (!raw) return null;
   if (raw === "analytics" || raw === "overview") return "overview";
   if (
     raw === "board" ||
@@ -88,7 +88,15 @@ function parseInitialTab(searchStr: string): ProjectTab {
   ) {
     return raw;
   }
-  return "board";
+  return null;
+}
+
+function parseInitialTab(projectTab: string | undefined, searchStr: string): ProjectTab {
+  const fromPath = normalizeProjectTab(projectTab);
+  if (fromPath) return fromPath;
+  const fromQuery = normalizeProjectTab(new URLSearchParams(searchStr).get("tab"));
+  if (fromQuery) return fromQuery;
+  return "overview";
 }
 
 function parseRouteParam(searchStr: string): string {
@@ -98,9 +106,11 @@ function parseRouteParam(searchStr: string): string {
 export function ProjectDetailPage({
   orgSlug,
   projectSlug,
+  projectTab,
 }: {
   orgSlug: string;
   projectSlug: string;
+  projectTab?: string;
 }) {
   const navigate = useNavigate();
   const searchStr = useRouterState({ select: (s) => s.location.searchStr });
@@ -108,7 +118,7 @@ export function ProjectDetailPage({
   const { data: session, isPending: sessionPending } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
 
-  const tab = parseInitialTab(searchStr);
+  const tab = parseInitialTab(projectTab, searchStr);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [addServiceOpen, setAddServiceOpen] = useState(false);
 
@@ -118,7 +128,7 @@ export function ProjectDetailPage({
   }, [projectSlug]);
 
   const openBoardTab = (openAdd = false) => {
-    void navigate({ href: buildWorkspacePath(orgSlug, `projects/${projectSlug}`) });
+    void navigate({ href: buildProjectPath(orgSlug, projectSlug, "board") });
     if (openAdd) setAddServiceOpen(true);
   };
 
@@ -324,8 +334,10 @@ export function ProjectDetailPage({
           key={project.id}
           view={tab}
           onChangeView={(nextView) => {
-            const base = buildWorkspacePath(orgSlug, `projects/${projectSlug}`);
-            void navigate({ href: `${base}?tab=${nextView}`, replace: true });
+            void navigate({
+              href: buildProjectPath(orgSlug, projectSlug, nextView),
+              replace: true,
+            });
           }}
           orgId={orgId}
           orgSlug={orgSlug}
@@ -392,7 +404,7 @@ export function ProjectDetailPage({
               size="sm"
               onClick={() =>
                 void navigate({
-                  href: `${buildWorkspacePath(orgSlug, `projects/${projectSlug}`)}?tab=logs`,
+                  href: buildProjectPath(orgSlug, projectSlug, "logs"),
                 })
               }
             >
