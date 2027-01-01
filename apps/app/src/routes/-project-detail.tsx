@@ -174,6 +174,10 @@ export function ProjectDetailPage({
     queryKey: ["deployments", orgId, resolvedProjectId],
     queryFn: () => api.listDeployments(orgId, resolvedProjectId!, { limit: 25 }),
     enabled: Boolean(orgId && resolvedProjectId && (tab === "board" || isAnalyticsView(tab))),
+    refetchInterval: (q) =>
+      q.state.data?.items.some((d) => d.status === "building" || d.status === "queued")
+        ? 10_000
+        : false,
   });
 
   const servicesQuery = useQuery({

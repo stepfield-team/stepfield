@@ -42,6 +42,7 @@ import { api } from "~/lib/api";
 import { latestRelease, releaseLabels, serviceRows } from "~/lib/project-views";
 import { buildProjectPath, buildWorkspacePath } from "~/lib/workspace-routes";
 import { StatusPill, formatRelative } from "./ui";
+import { BrandMark, type BrandMarkId } from "./provider-marks";
 import { WorkspaceLink } from "./workspace-link";
 
 type Row = ReturnType<typeof serviceRows>[number];
@@ -984,6 +985,68 @@ export function ProjectOverview({
   );
   const servicesById = useMemo(() => new Map(services.map((s) => [s.id, s])), [services]);
 
+  // Group in-flight (building / queued) deployments by short commit SHA so the overview
+  // status card can surface live rollout progress across GitHub + hosting services.
+  const activeRollout = useMemo(() => {
+    const tracked = allDeployments.filter(
+      (item) =>
+        item.provider !== "inngest" &&
+        item.provider !== "trigger_dev" &&
+        item.origin !== "legacy_unscoped",
+    );
+    const inFlight = tracked.filter(
+      (item) => item.status === "building" || item.status === "queued",
+    );
+    if (inFlight.length === 0) return null;
+
+    // Focus on the newest commit SHA that currently has building/queued activity.
+    // Ignore stale orphaned GitHub-only rows older than 2h with no active host build.
+    const cutoffMs = Date.now() - 2 * 3_600_000;
+    const freshInFlight = inFlight.filter((item) => {
+      const startedMs = Date.parse(item.startedAt);
+      if (Number.isFinite(startedMs) && startedMs < cutoffMs) {
+        return item.origin !== "github_repo";
+      }
+      return true;
+    });
+    if (freshInFlight.length === 0) return null;
+
+    const lead = freshInFlight[0]!;
+    const leadShort = lead.commitSha?.slice(0, 7).toLowerCase() ?? null;
+    const siblings = leadShort
+      ? tracked.filter((d) => d.commitSha?.slice(0, 7).toLowerCase() === leadShort)
+      : freshInFlight;
+
+    // Keep newest status per (provider, serviceId)
+    const perTarget = new Map<string, Deployment>();
+    for (const d of siblings) {
+      const key = d.serviceId ?? `${d.provider}:${d.externalDeploymentId}`;
+      if (!perTarget.has(key)) perTarget.set(key, d);
+    }
+    const items = Array.from(perTarget.values());
+    const readyCount = items.filter((d) => d.status === "ready").length;
+    const buildingCount = items.filter((d) => d.status === "building").length;
+    const queuedCount = items.filter((d) => d.status === "queued").length;
+    const errorCount = items.filter((d) => d.status === "error").length;
+
+    return {
+      lead,
+      shortSha: leadShort,
+      commitMessage:
+        items.find((d) => d.commitMessage?.trim())?.commitMessage?.split("\n")[0] ??
+        lead.commitMessage?.split("\n")[0] ??
+        null,
+      branch: items.find((d) => d.branch)?.branch ?? lead.branch ?? null,
+      items,
+      total: items.length,
+      readyCount,
+      buildingCount,
+      queuedCount,
+      errorCount,
+      isBuilding: buildingCount > 0,
+    };
+  }, [allDeployments]);
+
   const path = (tab: string) => buildProjectPath(orgSlug, project.slug, tab);
   const board = path("board");
   const history = path("deployments");
@@ -1009,9 +1072,15 @@ export function ProjectOverview({
   function highlight(): {
     title: string;
     subtitle: string;
-    badge: { label: string; variant: "ok" | "warn" | "alert" | "neutral" | "outline" };
+    badge: {
+      label: string;
+      variant: "ok" | "warn" | "alert" | "neutral" | "outline";
+      spinning?: boolean;
+    };
     detail?: string;
     regression?: NonNullable<Row["regression"]>;
+    showRollout?: boolean;
+    showLatestRelease?: boolean;
     action: string;
     href?: string;
     run?: () => void;
@@ -1104,6 +1173,27 @@ export function ProjectOverview({
         action: "View incidents",
         href: path("incidents"),
       };
+    if (activeRollout)
+      return {
+        title: activeRollout.isBuilding
+          ? activeRollout.shortSha
+            ? `Deploying ${activeRollout.shortSha}`
+            : "Deployment in progress"
+          : activeRollout.shortSha
+            ? `Build queued · ${activeRollout.shortSha}`
+            : "Deployment queued",
+        subtitle:
+          activeRollout.commitMessage ||
+          [activeRollout.branch, project.name].filter(Boolean).join(" · "),
+        badge: {
+          label: activeRollout.isBuilding ? "Building" : "Queued",
+          variant: "warn",
+          spinning: activeRollout.isBuilding,
+        },
+        showRollout: true,
+        action: "View release",
+        href: history,
+      };
     if (empty)
       return {
         title: "No services mapped",
@@ -1142,6 +1232,7 @@ export function ProjectOverview({
       subtitle: project.name,
       badge: { label: healthy ? "Healthy" : "Active", variant: healthy ? "ok" : "neutral" },
       detail: `${rows.length} mapped ${rows.length === 1 ? "service" : "services"} operating within normal bounds.`,
+      showLatestRelease: Boolean(release),
       action: "View logs",
       href: inspect,
     };
@@ -1170,6 +1261,15 @@ export function ProjectOverview({
               <Badge variant="alert" size="sm" radius="md">
                 <AlertCircle className="size-3 shrink-0" strokeWidth={2} aria-hidden />
                 <span>Needs attention</span>
+              </Badge>
+            ) : activeRollout ? (
+              <Badge variant="warn" size="sm" radius="md">
+                {activeRollout.isBuilding ? (
+                  <Loader2 className="size-3 shrink-0 animate-spin" strokeWidth={2} aria-hidden />
+                ) : (
+                  <Clock className="size-3 shrink-0" strokeWidth={2} aria-hidden />
+                )}
+                <span>{activeRollout.isBuilding ? "Deploying" : "Queued"}</span>
               </Badge>
             ) : empty ? (
               <Badge variant="outline" size="sm" radius="md">
@@ -1300,7 +1400,9 @@ export function ProjectOverview({
                 </p>
               </div>
               <Badge variant={item.badge.variant} size="sm" radius="md">
-                {item.badge.variant === "ok" ? (
+                {item.badge.spinning ? (
+                  <Loader2 className="size-3 shrink-0 animate-spin" strokeWidth={2} aria-hidden />
+                ) : item.badge.variant === "ok" ? (
                   <CheckCircle2 className="size-3 shrink-0" strokeWidth={2} aria-hidden />
                 ) : item.badge.variant === "alert" ? (
                   <AlertCircle className="size-3 shrink-0" strokeWidth={2} aria-hidden />
@@ -1311,8 +1413,119 @@ export function ProjectOverview({
               </Badge>
             </div>
 
-            {/* Evidence band: fills card purposefully with real numeric comparison */}
-            {item.regression ? (() => {
+            {/* Evidence band: fills card purposefully with real rollout or numeric state */}
+            {item.showRollout && activeRollout ? (() => {
+              const total = Math.max(1, activeRollout.total);
+              const readyPct = (activeRollout.readyCount / total) * 100;
+              const buildingPct = (activeRollout.buildingCount / total) * 100;
+              const errorPct = (activeRollout.errorCount / total) * 100;
+              const shownItems = activeRollout.items.slice(0, 4);
+              const extraCount = activeRollout.items.length - shownItems.length;
+
+              return (
+                <div className="my-3.5 space-y-3 border-y border-sf-line py-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-foreground">
+                        {activeRollout.total === 1
+                          ? "Release pipeline active"
+                          : `${activeRollout.readyCount}/${activeRollout.total} targets ready`}
+                      </span>
+                      <span className="font-mono tabular-nums text-muted-foreground">
+                        {formatRelative(activeRollout.lead.startedAt)}
+                      </span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label="Deployment progress"
+                      aria-valuemin={0}
+                      aria-valuemax={activeRollout.total}
+                      aria-valuenow={activeRollout.readyCount}
+                      className="flex h-2 w-full overflow-hidden rounded-full bg-sf-chip"
+                    >
+                      {readyPct > 0 ? (
+                        <div
+                          className="h-full bg-status-ok transition-[width] duration-300"
+                          style={{ width: `${readyPct}%` }}
+                        />
+                      ) : null}
+                      {buildingPct > 0 ? (
+                        <div
+                          className="h-full bg-status-warn transition-[width] duration-300"
+                          style={{ width: `${Math.max(12, buildingPct)}%` }}
+                        />
+                      ) : null}
+                      {errorPct > 0 ? (
+                        <div
+                          className="h-full bg-status-alert transition-[width] duration-300"
+                          style={{ width: `${errorPct}%` }}
+                        />
+                      ) : null}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {[
+                        activeRollout.readyCount > 0 ? `${activeRollout.readyCount} ready` : null,
+                        activeRollout.buildingCount > 0
+                          ? `${activeRollout.buildingCount} building`
+                          : null,
+                        activeRollout.queuedCount > 0
+                          ? `${activeRollout.queuedCount} queued`
+                          : null,
+                        activeRollout.errorCount > 0
+                          ? `${activeRollout.errorCount} failed`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {shownItems.map((dep) => {
+                      const svcName =
+                        (dep.serviceId ? servicesById.get(dep.serviceId)?.name : null) ??
+                        providers.get(dep.provider) ??
+                        dep.provider;
+                      return (
+                        <span
+                          key={dep.id}
+                          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-sf-line bg-sf-control px-2 py-1 text-xs"
+                        >
+                          <BrandMark
+                            id={dep.provider as BrandMarkId}
+                            className="size-3.5 shrink-0 text-foreground"
+                          />
+                          <span className="truncate font-medium text-foreground">{svcName}</span>
+                          {dep.status === "building" ? (
+                            <Loader2
+                              className="size-3 shrink-0 animate-spin text-status-warn"
+                              aria-hidden
+                            />
+                          ) : dep.status === "ready" ? (
+                            <CheckCircle2
+                              className="size-3 shrink-0 text-status-ok"
+                              aria-hidden
+                            />
+                          ) : dep.status === "error" ? (
+                            <AlertCircle
+                              className="size-3 shrink-0 text-status-alert"
+                              aria-hidden
+                            />
+                          ) : (
+                            <Clock className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                          )}
+                        </span>
+                      );
+                    })}
+                    {extraCount > 0 ? (
+                      <span className="inline-flex items-center rounded-lg border border-sf-line bg-sf-inset px-2 py-1 font-mono text-xs text-muted-foreground">
+                        +{extraCount}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })() : item.regression ? (() => {
               const reg = item.regression;
               const current = reg.p95Ms ?? 0;
               const baseline = reg.baselineP95Ms ?? 0;
@@ -1431,8 +1644,52 @@ export function ProjectOverview({
                     </div>
                   </dl>
                 ) : null}
+                {item.showLatestRelease && release ? (
+                  <WorkspaceLink
+                    href={history}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-sf-line bg-sf-inset/50 px-2.5 py-1.5 text-xs transition-colors hover:border-sf-line-strong hover:bg-sf-hover focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <GitCommitHorizontal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="font-mono text-foreground">
+                        {release.commitSha?.slice(0, 7) ?? "release"}
+                      </span>
+                      <span className="truncate text-muted-foreground">
+                        {release.branch ? `${release.branch}` : release.environment}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+                      {formatRelative(release.startedAt)}
+                    </span>
+                  </WorkspaceLink>
+                ) : null}
               </div>
             )}
+
+            {/* Inline active rollout strip when an outage/incident/regression is primary */}
+            {!item.showRollout && activeRollout ? (
+              <WorkspaceLink
+                href={history}
+                className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-sf-line bg-sf-control px-2.5 py-1.5 text-xs transition-colors hover:border-sf-line-strong hover:bg-sf-hover focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  {activeRollout.isBuilding ? (
+                    <Loader2 className="size-3.5 shrink-0 animate-spin text-status-warn" aria-hidden />
+                  ) : (
+                    <Clock className="size-3.5 shrink-0 text-status-warn" aria-hidden />
+                  )}
+                  <span className="truncate font-medium text-foreground">
+                    {activeRollout.isBuilding ? "Deploying" : "Queued"}{" "}
+                    {activeRollout.shortSha ?? ""}
+                  </span>
+                </span>
+                <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+                  {activeRollout.buildingCount > 0
+                    ? `${activeRollout.buildingCount} building`
+                    : `${activeRollout.queuedCount} queued`}
+                </span>
+              </WorkspaceLink>
+            ) : null}
 
             {/* Balanced full-width footer action bar */}
             <div

@@ -57,7 +57,17 @@ export async function upsertScopedDeployment(
   const durationMs = computeDurationMs(dep.startedAt, dep.finishedAt);
 
   const [existingDep] = await api.db
-    .select({ id: deployments.id })
+    .select({
+      id: deployments.id,
+      status: deployments.status,
+      commitSha: deployments.commitSha,
+      commitMessage: deployments.commitMessage,
+      branch: deployments.branch,
+      environment: deployments.environment,
+      preview: deployments.preview,
+      url: deployments.url,
+      startedAt: deployments.startedAt,
+    })
     .from(deployments)
     .where(
       and(
@@ -68,71 +78,98 @@ export async function upsertScopedDeployment(
     )
     .limit(1);
 
+  let resolvedDepId: string;
+  let isNewlyInserted = false;
+  let statusChanged = false;
+
   if (existingDep) {
+    resolvedDepId = existingDep.id;
+    statusChanged = existingDep.status !== dep.status;
+    const effectiveStartedAt = existingDep.startedAt ?? dep.startedAt;
+    const effectiveDurationMs = computeDurationMs(effectiveStartedAt, dep.finishedAt);
+
     await api.db
       .update(deployments)
       .set({
         projectId,
         serviceId,
         origin,
+        commitSha: dep.commitSha ?? existingDep.commitSha,
+        commitMessage: dep.commitMessage ?? existingDep.commitMessage,
+        branch: dep.branch ?? existingDep.branch,
+        environment: dep.environment || existingDep.environment,
+        preview: dep.preview,
         status: dep.status,
-        url: dep.url,
+        url: dep.url ?? existingDep.url,
         finishedAt: dep.finishedAt,
-        durationMs,
+        durationMs: effectiveDurationMs,
         metadata: dep.metadata,
       })
       .where(eq(deployments.id, existingDep.id));
-    return;
-  }
-
-  const depId = randomUUID();
-  const [upserted] = await api.db
-    .insert(deployments)
-    .values({
-      id: depId,
-      organizationId,
-      projectId,
-      serviceId,
-      provider,
-      externalDeploymentId: dep.externalDeploymentId,
-      origin,
-      commitSha: dep.commitSha,
-      commitMessage: dep.commitMessage,
-      branch: dep.branch,
-      environment: dep.environment,
-      status: dep.status,
-      url: dep.url,
-      preview: dep.preview,
-      durationMs,
-      startedAt: dep.startedAt,
-      finishedAt: dep.finishedAt,
-      metadata: dep.metadata,
-    })
-    .onConflictDoUpdate({
-      target: [
-        deployments.organizationId,
-        deployments.provider,
-        deployments.externalDeploymentId,
-      ],
-      set: {
+  } else {
+    const depId = randomUUID();
+    const [upserted] = await api.db
+      .insert(deployments)
+      .values({
+        id: depId,
+        organizationId,
         projectId,
         serviceId,
+        provider,
+        externalDeploymentId: dep.externalDeploymentId,
         origin,
+        commitSha: dep.commitSha,
+        commitMessage: dep.commitMessage,
+        branch: dep.branch,
+        environment: dep.environment,
         status: dep.status,
         url: dep.url,
-        finishedAt: dep.finishedAt,
+        preview: dep.preview,
         durationMs,
+        startedAt: dep.startedAt,
+        finishedAt: dep.finishedAt,
         metadata: dep.metadata,
-      },
-    })
-    .returning({ id: deployments.id });
+      })
+      .onConflictDoUpdate({
+        target: [
+          deployments.organizationId,
+          deployments.provider,
+          deployments.externalDeploymentId,
+        ],
+        set: {
+          projectId,
+          serviceId,
+          origin,
+          status: dep.status,
+          url: dep.url,
+          finishedAt: dep.finishedAt,
+          durationMs,
+          metadata: dep.metadata,
+        },
+      })
+      .returning({ id: deployments.id });
 
-  const isNewlyInserted = upserted?.id === depId;
+    resolvedDepId = upserted?.id ?? depId;
+    isNewlyInserted = resolvedDepId === depId;
+  }
+
+  if (isNewlyInserted || statusChanged) {
+    api.events.publish(
+      makeStreamEvent(organizationId, "deployment.updated", {
+        projectId,
+        serviceId,
+        provider,
+        status: dep.status,
+        previousStatus: existingDep?.status ?? null,
+        commitSha: dep.commitSha ?? existingDep?.commitSha ?? null,
+      }),
+    );
+  }
 
   // Manage production deployment incidents:
   // - For GitHub deployments, only flag an incident when the *latest* deployment failed.
   // - When a newer production deployment succeeds, auto-resolve older open deploy incidents.
-  if (dep.environment === "production" && serviceId) {
+  if (dep.environment === "production" && serviceId && (isNewlyInserted || statusChanged)) {
     if (dep.status === "ready") {
       const [latestProd] = await api.db
         .select({ id: deployments.id })
@@ -148,7 +185,7 @@ export async function upsertScopedDeployment(
         .orderBy(desc(deployments.startedAt))
         .limit(1);
 
-      if (latestProd?.id === (upserted?.id ?? depId)) {
+      if (latestProd?.id === resolvedDepId) {
         const now = new Date();
         await api.db
           .update(incidents)
@@ -163,7 +200,7 @@ export async function upsertScopedDeployment(
             ),
           );
       }
-    } else if (isNewlyInserted && dep.status === "error") {
+    } else if (dep.status === "error") {
       const isGithub = origin === "github_repo" || provider === "github";
       let shouldFlag = true;
       if (isGithub) {
@@ -181,26 +218,40 @@ export async function upsertScopedDeployment(
           )
           .orderBy(desc(deployments.startedAt))
           .limit(1);
-        shouldFlag = latestGh?.id === depId;
+        shouldFlag = latestGh?.id === resolvedDepId;
       }
 
       if (shouldFlag) {
-        await api.db.insert(incidents).values({
-          id: randomUUID(),
-          organizationId,
-          projectId,
-          serviceId,
-          deploymentId: depId,
-          severity: "critical",
-          status: "open",
-          title: `Failed ${provider} production deployment`,
-          summary: dep.commitMessage
-            ? `Deployment ${dep.externalDeploymentId} failed after "${dep.commitMessage}".`
-            : `Deployment ${dep.externalDeploymentId} entered error state.`,
-          rootCauseCommitSha: dep.commitSha,
-          source: "deploy",
-          metadata: { provider, externalDeploymentId: dep.externalDeploymentId },
-        });
+        const [existingInc] = await api.db
+          .select({ id: incidents.id })
+          .from(incidents)
+          .where(
+            and(
+              eq(incidents.organizationId, organizationId),
+              eq(incidents.deploymentId, resolvedDepId),
+              eq(incidents.source, "deploy"),
+              ne(incidents.status, "resolved"),
+            ),
+          )
+          .limit(1);
+        if (!existingInc) {
+          await api.db.insert(incidents).values({
+            id: randomUUID(),
+            organizationId,
+            projectId,
+            serviceId,
+            deploymentId: resolvedDepId,
+            severity: "critical",
+            status: "open",
+            title: `Failed ${provider} production deployment`,
+            summary: dep.commitMessage
+              ? `Deployment ${dep.externalDeploymentId} failed after "${dep.commitMessage}".`
+              : `Deployment ${dep.externalDeploymentId} entered error state.`,
+            rootCauseCommitSha: dep.commitSha ?? existingDep?.commitSha ?? null,
+            source: "deploy",
+            metadata: { provider, externalDeploymentId: dep.externalDeploymentId },
+          });
+        }
       }
     }
   }

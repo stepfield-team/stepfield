@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildReleaseGroups,
   parseGithubWebhookRelease,
+  parseVercelWebhookDeployment,
   type RawDeploymentLike,
 } from "./lib/release-groups";
 
@@ -185,8 +186,82 @@ describe("commit-grouped release correlation", () => {
       deployment_status: { state: "success", environment_url: "https://stepfield.dev" },
     });
     assert.ok(ds);
+    assert.equal(ds.externalDeploymentId, "gh-dep-42");
     assert.equal(ds.status, "ready");
     assert.equal(ds.url, "https://stepfield.dev");
+
+    const run = parseGithubWebhookRelease("workflow_run", {
+      repository: { full_name: "stepfield-team/stepfield" },
+      workflow_run: {
+        id: 777,
+        head_sha: "5767309abcdef",
+        head_branch: "main",
+        status: "in_progress",
+        conclusion: null,
+        html_url: "https://github.com/stepfield-team/stepfield/actions/runs/777",
+        head_commit: { message: "fix: webhook routing\n\nbody" },
+      },
+    });
+    assert.ok(run);
+    assert.equal(run.externalDeploymentId, "gh-run:777");
+    assert.equal(run.status, "building");
+    assert.equal(run.commitMessage, "fix: webhook routing");
+  });
+
+  it("parses Vercel deployment webhook events across building and terminal states", () => {
+    const created = parseVercelWebhookDeployment({
+      id: "evt_1",
+      type: "deployment.created",
+      createdAt: 1767286800000,
+      payload: {
+        team: { id: "team_123" },
+        project: { id: "prj_abc" },
+        target: "production",
+        deployment: {
+          id: "dpl_999",
+          name: "stepfield-web-test",
+          url: "stepfield-web-test.vercel.app",
+          meta: {
+            githubCommitSha: "5767309abcdef",
+            githubCommitMessage: "feat: build state\n\nextra",
+            githubCommitRef: "main",
+          },
+        },
+      },
+    });
+    assert.ok(created);
+    assert.equal(created.teamId, "team_123");
+    assert.equal(created.projectId, "prj_abc");
+    assert.equal(created.externalDeploymentId, "dpl_999");
+    assert.equal(created.status, "building");
+    assert.equal(created.environment, "production");
+    assert.equal(created.commitSha, "5767309abcdef");
+    assert.equal(created.commitMessage, "feat: build state");
+    assert.equal(created.url, "https://stepfield-web-test.vercel.app");
+    assert.equal(created.finishedAt, null);
+
+    const ready = parseVercelWebhookDeployment({
+      id: "evt_2",
+      type: "deployment.ready",
+      createdAt: 1767286860000,
+      payload: {
+        projectId: "prj_abc",
+        deployment: { id: "dpl_999", target: "production" },
+      },
+    });
+    assert.ok(ready);
+    assert.equal(ready.status, "ready");
+    assert.ok(ready.finishedAt instanceof Date);
+
+    const canceled = parseVercelWebhookDeployment({
+      id: "evt_3",
+      type: "deployment.canceled",
+      createdAt: 1767286860000,
+      payload: { deployment: { id: "dpl_999" } },
+    });
+    assert.equal(canceled?.status, "canceled");
+
+    assert.equal(parseVercelWebhookDeployment({ type: "project.created" }), null);
   });
 
   it("stops flagging older or superseded GitHub-only commits as awaiting host", () => {

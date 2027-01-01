@@ -10,7 +10,7 @@
     "start": "node --env-file-if-exists=../../.env.local dist/index.js",
     "bench:overview": "node --env-file=../../.env.local --import tsx scripts/benchmark-overview.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/releases.test.ts src/overview.test.ts src/monitoring.test.ts src/posthog.test.ts ../agent/src/stats.test.ts ../../packages/telemetry/src/ingest.test.ts src/billing.test.ts src/email.test.ts ../../packages/ai/src/ai.test.ts ../../packages/auth/src/auth.test.ts ../../packages/crypto/src/crypto.test.ts ../../packages/telemetry/src/telemetry.test.ts ../../packages/connectors/src/connectors.test.ts ../../packages/connectors/src/repo-detector.test.ts ../../packages/db/src/migrations.test.ts"
+    "test": "tsx --test src/releases.test.ts src/webhooks.test.ts src/overview.test.ts src/monitoring.test.ts src/posthog.test.ts ../agent/src/stats.test.ts ../../packages/telemetry/src/ingest.test.ts src/billing.test.ts src/email.test.ts ../../packages/ai/src/ai.test.ts ../../packages/auth/src/auth.test.ts ../../packages/crypto/src/crypto.test.ts ../../packages/telemetry/src/telemetry.test.ts ../../packages/connectors/src/connectors.test.ts ../../packages/connectors/src/repo-detector.test.ts ../../packages/db/src/migrations.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.13",

@@ -474,6 +474,10 @@ export function PaginatedDeploymentsTable({
       }),
     enabled: Boolean(orgId && viewMode === "releases"),
     placeholderData: keepPreviousData,
+    refetchInterval: (q) =>
+      q.state.data?.items.some((g) => g.status === "building" || g.status === "queued")
+        ? 10_000
+        : false,
   });
 
   const depsQuery = useQuery({
@@ -501,6 +505,10 @@ export function PaginatedDeploymentsTable({
       }),
     enabled: Boolean(orgId && viewMode === "events"),
     placeholderData: keepPreviousData,
+    refetchInterval: (q) =>
+      q.state.data?.items.some((d) => d.status === "building" || d.status === "queued")
+        ? 10_000
+        : false,
   });
 
   const projectsQuery = useQuery({

@@ -95,6 +95,71 @@ describe("GitHub connector", () => {
     assert.equal(deps[0]?.status, "ready");
     assert.equal(deps[0]?.url, "https://stepfield.dev");
   });
+
+  it("supplements deployments with active GitHub Actions runs missing a Deployment object", async () => {
+    const gh = createGitHubConnector(async (url) => {
+      const target = String(url);
+      if (target.includes("/repos/stepfield/web/deployments")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 501,
+              sha: "d9c2354000000000",
+              ref: "main",
+              environment: "production",
+              description: "old deploy",
+              created_at: "2026-12-20T10:00:00Z",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/deployments/501/statuses")) {
+        return new Response(
+          JSON.stringify([{ state: "success", updated_at: "2026-12-20T10:01:00Z" }]),
+          { status: 200 },
+        );
+      }
+      if (target.includes("/repos/stepfield/web/actions/runs")) {
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 999,
+                name: "CI",
+                head_sha: "5767309abcdef000",
+                head_branch: "main",
+                head_commit: { message: "fix: live builds\n\ndetails" },
+                status: "in_progress",
+                conclusion: null,
+                html_url: "https://github.com/stepfield/web/actions/runs/999",
+                created_at: "2027-01-01T17:00:00Z",
+              },
+              {
+                id: 998,
+                name: "CI",
+                head_sha: "d9c2354000000000",
+                head_branch: "main",
+                status: "completed",
+                conclusion: "success",
+                created_at: "2026-12-20T10:00:00Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const deps = await gh.listDeployments({ token: "ghp_test" }, { resourceId: "stepfield/web" });
+    assert.equal(deps.length, 2);
+    assert.equal(deps[0]?.externalDeploymentId, "gh-run:999");
+    assert.equal(deps[0]?.commitSha, "5767309abcdef000");
+    assert.equal(deps[0]?.status, "building");
+    assert.equal(deps[0]?.commitMessage, "fix: live builds");
+    assert.equal(deps[1]?.externalDeploymentId, "gh-dep-501");
+  });
 });
 
 describe("Vercel connector", () => {

@@ -10,7 +10,7 @@ import {
   services,
   spendSnapshots,
 } from "@stepfield/db/schema";
-import { and, desc, eq, gte, ne } from "@stepfield/db/operators";
+import { and, desc, eq, gte, inArray, ne } from "@stepfield/db/operators";
 import {
   detectTelemetrySpikes,
   normalizeConnectorSamples,
@@ -31,7 +31,7 @@ import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials } from "../lib/credentials";
 import { enforceLogIngestionQuota } from "../lib/log-quota";
 import { syncConnectionSpend } from "../lib/spend-sync";
-import { reconcileServiceHealthIncident } from "./processor";
+import { reconcileServiceHealthIncident, upsertScopedDeployment } from "./processor";
 import { runOrganizationSyntheticProbes } from "./synthetic-probes";
 
 const MANUAL_COOLDOWN_SEC = 10;
@@ -42,6 +42,15 @@ const LOG_COLLECT_PROVIDERS = new Set<ProviderId>([
   "railway",
   "fly",
   "supabase",
+]);
+const DEPLOY_POLL_PROVIDERS = new Set<ProviderId>([
+  "github",
+  "vercel",
+  "render",
+  "railway",
+  "fly",
+  "coolify",
+  "netlify",
 ]);
 
 function readPollIntervalSeconds(rawSettings: unknown): number {
@@ -467,7 +476,7 @@ export async function syncOrganizationAnalytics(
   const until = new Date();
   const since = new Date(until.getTime() - days * 24 * 60 * 60 * 1000);
 
-  const [conns, orgSvcs, mappedLinks] = await Promise.all([
+  const [conns, orgSvcs, mappedLinks, inFlightRows] = await Promise.all([
     api.db
       .select()
       .from(providerConnections)
@@ -485,7 +494,21 @@ export async function syncOrganizationAnalytics(
       .select({ serviceId: projectServices.serviceId, projectId: projectServices.projectId })
       .from(projectServices)
       .where(eq(projectServices.organizationId, organizationId)),
+    api.db
+      .select({
+        serviceId: deployments.serviceId,
+        provider: deployments.provider,
+      })
+      .from(deployments)
+      .where(
+        and(
+          eq(deployments.organizationId, organizationId),
+          inArray(deployments.status, ["building", "queued"]),
+        ),
+      )
+      .limit(50),
   ]);
+  const inFlightProviders = new Set(inFlightRows.map((r) => r.provider as ProviderId));
 
   const primaryProjectByService = new Map<string, string>();
   const projectLinkedSvcIds = new Set<string>();
@@ -555,7 +578,11 @@ export async function syncOrganizationAnalytics(
             logEligibleKinds.has(s.kind),
         );
 
-      if (!connector.fetchAnalytics && !connector.fetchSpend && !shouldCollectLogs) {
+      const shouldPollDeployments =
+        DEPLOY_POLL_PROVIDERS.has(provider) &&
+        providerSvcs.some((s) => Boolean(s.projectId || primaryProjectByService.has(s.id)));
+
+      if (!connector.fetchAnalytics && !connector.fetchSpend && !shouldCollectLogs && !shouldPollDeployments) {
         return;
       }
 
@@ -677,6 +704,57 @@ export async function syncOrganizationAnalytics(
               message:
                 "Coolify v4 API provides logs and deployments; container CPU/RAM requires the Stepfield host agent or OTLP.",
             });
+          }
+        }
+
+        // Lightweight active deployment/build sync (ensures latest GitHub commits and
+        // building/queued -> ready/error transitions never stall if a webhook is dropped).
+        if (shouldPollDeployments) {
+          const deployPollKey = `telemetry:deploy-poll:${conn.id}`;
+          const deployCooldownSec = inFlightProviders.has(provider) ? 45 : 180;
+          const canPollDeploys = options?.force
+            ? true
+            : await api.redis
+                .set(deployPollKey, "1", "EX", deployCooldownSec, "NX")
+                .then((r) => r === "OK")
+                .catch(() => false);
+          if (canPollDeploys) {
+            const depEligible = providerSvcs
+              .filter((s) => {
+                const pid = s.projectId ?? primaryProjectByService.get(s.id);
+                if (!pid) return false;
+                if (provider === "github") return s.kind === "repo";
+                return (
+                  s.kind === "frontend" ||
+                  s.kind === "fullstack" ||
+                  s.kind === "api" ||
+                  s.kind === "worker" ||
+                  s.kind === "proxy"
+                );
+              })
+              .slice(0, 12);
+            for (const svc of depEligible) {
+              const pid = svc.projectId ?? primaryProjectByService.get(svc.id);
+              if (!pid) continue;
+              try {
+                const deps = await connector.listDeployments(creds, {
+                  resourceId: svc.externalId,
+                  limit: 10,
+                });
+                for (const dep of deps) {
+                  await upsertScopedDeployment(api, {
+                    organizationId,
+                    projectId: pid,
+                    serviceId: svc.id,
+                    provider,
+                    origin: provider === "github" ? "github_repo" : "provider_sync",
+                    dep,
+                  });
+                }
+              } catch {
+                // Non-fatal: keep other services and telemetry syncing cleanly.
+              }
+            }
           }
         }
 

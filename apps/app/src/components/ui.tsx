@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Loader2,
   Minus,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -67,22 +68,29 @@ export function StatusPill({
     normalized === "check failed";
 
   const variant = isOk ? "ok" : isWarn ? "warn" : isAlert ? "alert" : "neutral";
+  const isBuilding = normalized === "building";
   const Icon = isOk
     ? CheckCircle2
-    : isWarn
-      ? normalized === "building" || normalized === "queued" || normalized === "pending"
-        ? Clock
-        : AlertTriangle
-      : isAlert
-        ? AlertCircle
-        : Minus;
+    : isBuilding
+      ? Loader2
+      : isWarn
+        ? normalized === "queued" || normalized === "pending"
+          ? Clock
+          : AlertTriangle
+        : isAlert
+          ? AlertCircle
+          : Minus;
 
   const text = label ?? status.replaceAll("_", " ");
   const display = text.charAt(0).toUpperCase() + text.slice(1);
 
   return (
     <Badge variant={variant} size="sm" radius="md">
-      <Icon className="size-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+      <Icon
+        className={`size-3 shrink-0${isBuilding ? " animate-spin" : ""}`}
+        strokeWidth={2}
+        aria-hidden="true"
+      />
       <span>{display}</span>
     </Badge>
   );

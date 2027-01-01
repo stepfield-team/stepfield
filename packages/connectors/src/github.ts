@@ -158,10 +158,16 @@ export function createGitHubConnector(
         return [];
       }
 
-      const res = await fetchImpl(
-        `${GITHUB_API}/repos/${repoName}/deployments?per_page=${limit}`,
-        { headers: ghHeaders(creds.token) },
-      );
+      const [res, runsRes] = await Promise.all([
+        fetchImpl(
+          `${GITHUB_API}/repos/${repoName}/deployments?per_page=${limit}`,
+          { headers: ghHeaders(creds.token) },
+        ),
+        fetchImpl(
+          `${GITHUB_API}/repos/${repoName}/actions/runs?per_page=${Math.min(limit, 10)}`,
+          { headers: ghHeaders(creds.token) },
+        ).catch(() => null),
+      ]);
       if (!res.ok) {
         if (res.status === 404 || res.status === 403) return [];
         throw new Error(`GitHub listDeployments failed (${res.status})`);
@@ -179,7 +185,11 @@ export function createGitHubConnector(
       }>;
 
       const results: SyncedDeployment[] = [];
+      const seenShortShas = new Set<string>();
       for (const dep of rawDeploys.slice(0, limit)) {
+        if (dep.sha && dep.sha.length >= 7) {
+          seenShortShas.add(dep.sha.slice(0, 7).toLowerCase());
+        }
         let status: SyncedDeployment["status"] = "queued";
         let targetUrl: string | null = null;
         let finishedAt: Date | null = null;
@@ -230,7 +240,92 @@ export function createGitHubConnector(
         });
       }
 
-      return results;
+      // Supplement with recent Actions workflow runs whose commit SHA has no GitHub Deployment
+      // object yet (surfaces latest pushes and active queued/in_progress CI builds immediately).
+      if (runsRes?.ok) {
+        try {
+          const rawRunsPayload = (await runsRes.json()) as
+            | {
+                workflow_runs?: Array<{
+                  id: number;
+                  name?: string;
+                  display_title?: string;
+                  head_sha?: string;
+                  head_branch?: string;
+                  head_commit?: { message?: string };
+                  status?: string;
+                  conclusion?: string | null;
+                  html_url?: string;
+                  created_at?: string;
+                  updated_at?: string;
+                }>;
+              }
+            | Array<unknown>;
+          const workflowRuns = Array.isArray(rawRunsPayload)
+            ? []
+            : (rawRunsPayload.workflow_runs ?? []);
+          const runSeenShas = new Set<string>();
+          for (const run of workflowRuns) {
+            const sha = run.head_sha?.trim();
+            if (!sha || sha.length < 7) continue;
+            const short = sha.slice(0, 7).toLowerCase();
+            if (seenShortShas.has(short) || runSeenShas.has(short)) continue;
+            runSeenShas.add(short);
+
+            const runStatus = (run.status ?? "").toLowerCase();
+            const conclusion = (run.conclusion ?? "").toLowerCase();
+            const mappedStatus: SyncedDeployment["status"] =
+              conclusion === "success"
+                ? "ready"
+                : conclusion === "failure" || conclusion === "timed_out"
+                  ? "error"
+                  : conclusion === "cancelled"
+                    ? "canceled"
+                    : runStatus === "in_progress"
+                      ? "building"
+                      : "queued";
+            const branch = run.head_branch ?? null;
+            const isMain = !branch || branch === "main" || branch === "master";
+            const startedAt = run.created_at ? new Date(run.created_at) : new Date();
+            const isTerminal =
+              mappedStatus === "ready" ||
+              mappedStatus === "error" ||
+              mappedStatus === "canceled";
+            const finishedAt =
+              isTerminal && run.updated_at ? new Date(run.updated_at) : null;
+            const firstLine =
+              run.head_commit?.message?.split("\n")[0]?.trim() ||
+              run.display_title?.trim() ||
+              run.name?.trim() ||
+              `Workflow run ${run.id}`;
+
+            results.push({
+              externalDeploymentId: `gh-run:${run.id}`,
+              serviceExternalId: repoName,
+              commitSha: sha,
+              commitMessage: firstLine,
+              branch,
+              environment: isMain ? "production" : "preview",
+              status: mappedStatus,
+              url: run.html_url ?? null,
+              preview: !isMain,
+              startedAt,
+              finishedAt,
+              metadata: {
+                repo: repoName,
+                workflowName: run.name ?? null,
+                githubRunId: run.id,
+                source: "actions_run",
+              },
+            });
+          }
+        } catch {
+          // Ignore malformed workflow_runs payload
+        }
+      }
+
+      results.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
+      return results.slice(0, limit);
     },
 
     async tailLogs(

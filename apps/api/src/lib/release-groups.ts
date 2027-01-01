@@ -541,7 +541,7 @@ export function parseGithubWebhookRelease(
       : envRaw.includes("prev")
         ? "preview"
         : "production";
-    const depId = dep?.id != null ? String(dep.id) : sha.slice(0, 12);
+    const depId = dep?.id != null ? `gh-dep-${String(dep.id)}` : `gh-dep-${sha.slice(0, 12)}`;
     return {
       repoFullName,
       commitSha: sha,
@@ -594,6 +594,173 @@ export function parseGithubWebhookRelease(
   }
 
   return null;
+}
+
+export interface ParsedVercelWebhookDeployment {
+  eventType: string;
+  teamId: string | null;
+  userId: string | null;
+  projectId: string | null;
+  externalDeploymentId: string;
+  projectName: string | null;
+  commitSha: string | null;
+  commitMessage: string | null;
+  branch: string | null;
+  environment: string;
+  status: DeploymentStatus;
+  url: string | null;
+  startedAt: Date;
+  finishedAt: Date | null;
+}
+
+/**
+ * Extracts deployment state updates from Vercel integration/project webhooks
+ * (`deployment.created`, `deployment.building`, `deployment.ready`,
+ * `deployment.succeeded`, `deployment.promoted`, `deployment.error`,
+ * `deployment.canceled`).
+ */
+export function parseVercelWebhookDeployment(
+  payload: unknown,
+): ParsedVercelWebhookDeployment | null {
+  if (!payload || typeof payload !== "object") return null;
+  const root = payload as Record<string, unknown>;
+  const eventType = typeof root.type === "string" ? root.type.trim().toLowerCase() : "";
+  if (!eventType.startsWith("deployment.")) return null;
+
+  let status: DeploymentStatus | null = null;
+  switch (eventType) {
+    case "deployment.created":
+    case "deployment.building":
+      status = "building";
+      break;
+    case "deployment.ready":
+    case "deployment.succeeded":
+    case "deployment.promoted":
+      status = "ready";
+      break;
+    case "deployment.error":
+      status = "error";
+      break;
+    case "deployment.canceled":
+    case "deployment.cancelled":
+      status = "canceled";
+      break;
+    default:
+      return null;
+  }
+
+  const inner =
+    root.payload && typeof root.payload === "object"
+      ? (root.payload as Record<string, unknown>)
+      : root;
+  const dep =
+    inner.deployment && typeof inner.deployment === "object"
+      ? (inner.deployment as Record<string, unknown>)
+      : inner;
+  const team =
+    inner.team && typeof inner.team === "object"
+      ? (inner.team as Record<string, unknown>)
+      : null;
+  const user =
+    inner.user && typeof inner.user === "object"
+      ? (inner.user as Record<string, unknown>)
+      : null;
+  const project =
+    inner.project && typeof inner.project === "object"
+      ? (inner.project as Record<string, unknown>)
+      : null;
+  const meta =
+    dep.meta && typeof dep.meta === "object"
+      ? (dep.meta as Record<string, unknown>)
+      : inner.meta && typeof inner.meta === "object"
+        ? (inner.meta as Record<string, unknown>)
+        : {};
+
+  const deploymentId =
+    (typeof dep.id === "string" && dep.id) ||
+    (typeof dep.uid === "string" && dep.uid) ||
+    (typeof inner.deploymentId === "string" && inner.deploymentId) ||
+    "";
+  if (!deploymentId) return null;
+
+  const teamId =
+    (typeof team?.id === "string" && team.id) ||
+    (typeof inner.teamId === "string" && inner.teamId) ||
+    (typeof root.teamId === "string" && root.teamId) ||
+    null;
+  const userId =
+    (typeof user?.id === "string" && user.id) ||
+    (typeof inner.userId === "string" && inner.userId) ||
+    null;
+  const projectId =
+    (typeof project?.id === "string" && project.id) ||
+    (typeof inner.projectId === "string" && inner.projectId) ||
+    (typeof dep.projectId === "string" && dep.projectId) ||
+    null;
+
+  const rawTarget =
+    (typeof inner.target === "string" && inner.target) ||
+    (typeof dep.target === "string" && dep.target) ||
+    null;
+  const environment =
+    rawTarget && rawTarget.toLowerCase() === "production" ? "production" : "preview";
+
+  const rawUrl =
+    (typeof dep.url === "string" && dep.url) ||
+    (typeof inner.url === "string" && inner.url) ||
+    null;
+  const url = rawUrl
+    ? rawUrl.startsWith("http")
+      ? rawUrl
+      : `https://${rawUrl}`
+    : null;
+
+  const createdRaw =
+    typeof dep.createdAt === "number"
+      ? dep.createdAt
+      : typeof root.createdAt === "number"
+        ? root.createdAt
+        : Date.now();
+  const startedAt = new Date(createdRaw);
+  const isTerminal = status === "ready" || status === "error" || status === "canceled";
+  const finishedAt = isTerminal
+    ? new Date(typeof root.createdAt === "number" ? root.createdAt : Date.now())
+    : null;
+
+  const commitSha =
+    (typeof meta.githubCommitSha === "string" && meta.githubCommitSha) ||
+    (typeof meta.gitlabCommitSha === "string" && meta.gitlabCommitSha) ||
+    (typeof meta.bitbucketCommitSha === "string" && meta.bitbucketCommitSha) ||
+    null;
+  const commitMessage =
+    (typeof meta.githubCommitMessage === "string" && meta.githubCommitMessage.split("\n")[0]) ||
+    (typeof meta.gitlabCommitMessage === "string" && meta.gitlabCommitMessage.split("\n")[0]) ||
+    null;
+  const branch =
+    (typeof meta.githubCommitRef === "string" && meta.githubCommitRef) ||
+    (typeof meta.gitlabCommitRef === "string" && meta.gitlabCommitRef) ||
+    (typeof meta.bitbucketCommitRef === "string" && meta.bitbucketCommitRef) ||
+    null;
+
+  return {
+    eventType,
+    teamId,
+    userId,
+    projectId,
+    externalDeploymentId: deploymentId,
+    projectName:
+      (typeof dep.name === "string" && dep.name) ||
+      (typeof inner.name === "string" && inner.name) ||
+      null,
+    commitSha,
+    commitMessage,
+    branch,
+    environment,
+    status,
+    url,
+    startedAt,
+    finishedAt,
+  };
 }
 
 /**
