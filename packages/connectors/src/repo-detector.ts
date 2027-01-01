@@ -766,6 +766,22 @@ async function classifyDirectory(args: {
       signals.push("workspace package");
     } else if (dir === "." && isMonorepo) {
       return null;
+    } else if (
+      !underInternalParent &&
+      /^(?:agent|host[-_]?agent|collector|exporter|daemon|sidecar|shipper|probe|cli)$|[-_](?:agent|collector|exporter|daemon|sidecar|shipper)$/i.test(
+        dirName,
+      ) &&
+      (hasStartScript || hasBuildScript || Boolean(dockerfile))
+    ) {
+      // Self-hosted host agents/collectors/CLIs without an HTTP server framework
+      // run outside cloud PaaS deploys (e.g. customer Docker hosts), so don't
+      // flag them as unmapped API services.
+      framework = dockerfile ? "docker" : "node";
+      frameworkLabel = dockerfile ? "Docker agent" : "Host utility";
+      kind = "worker";
+      isInternal = true;
+      signals.push("host-agent");
+      if (dockerfile) signals.push("Dockerfile");
     } else if (hasStartScript || hasDevScript || Boolean(dockerfile)) {
       framework = dockerfile ? "docker" : "node";
       frameworkLabel = dockerfile ? "Docker" : "Node.js";

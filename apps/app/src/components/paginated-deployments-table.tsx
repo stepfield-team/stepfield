@@ -32,7 +32,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import Search from "reicon-react/icons/Search";
 import { ProjectFilter } from "~/components/project-filter";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
-import { DataTableSkeleton } from "~/components/section-skeletons";
+import { DataTableSkeleton, DeploymentsListSkeleton } from "~/components/section-skeletons";
 import { TablePagination } from "~/components/table-pagination";
 import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
@@ -721,7 +721,7 @@ export function PaginatedDeploymentsTable({
       {/* Main content: Grouped Releases OR Raw Events Table */}
       {viewMode === "releases" ? (
         releasesQuery.isLoading ? (
-          <DataTableSkeleton rows={5} cols={5} />
+          <DeploymentsListSkeleton rows={5} />
         ) : (releasesQuery.data?.items ?? []).length === 0 ? (
           <EmptyState
             title="No release groups found"

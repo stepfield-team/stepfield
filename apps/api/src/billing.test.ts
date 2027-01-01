@@ -10,7 +10,11 @@ import {
   mapDodoSubscriptionStatus,
   resolveChangePlanProrationMode,
 } from "./lib/dodo-payments";
-import { computeEligibleRefund } from "./lib/billing";
+import {
+  computeEligibleRefund,
+  resolveEffectivePlan,
+  resolveWebhookTargetPlan,
+} from "./lib/billing";
 import { classifyPlanTransition, type BillingInvoice } from "@stepfield/contracts/billing";
 
 function signStandardWebhook(secret: string, id: string, timestamp: string, body: string): string {
@@ -312,5 +316,99 @@ describe("Dodo Payments catalog & helpers", () => {
 
     // No active paid subscription -> ineligible
     assert.equal(computeEligibleRefund([makeInv({})], false, nowMs), null);
+  });
+
+  it("never promotes starter to pro/team on unpaid or failed checkouts", () => {
+    assert.equal(resolveEffectivePlan("pro", "past_due", false), "starter");
+    assert.equal(resolveEffectivePlan("team", "past_due", false), "starter");
+    assert.equal(resolveEffectivePlan("pro", "past_due", true), "pro");
+    assert.equal(resolveEffectivePlan("pro", "canceled", true), "starter");
+    assert.equal(resolveEffectivePlan("pro", "trialing", false), "pro");
+    assert.equal(resolveEffectivePlan("team", "active", false), "team");
+
+    // Initial failed / pending / on_hold checkout stays on starter/active
+    assert.deepEqual(
+      resolveWebhookTargetPlan({
+        mappedStatus: "past_due",
+        currentPlan: "starter",
+        currentSubscriptionId: null,
+        webhookSubscriptionId: "sub_failed_1",
+        resolvedPlan: "pro",
+        hasConfirmedPaidInvoice: false,
+      }),
+      {
+        targetPlan: "starter",
+        targetStatus: "active",
+        keepCurrentSubscriptionId: true,
+      },
+    );
+
+    // Repeat failed webhook (even if subscription ID already matches) stays on starter/active
+    assert.deepEqual(
+      resolveWebhookTargetPlan({
+        mappedStatus: "past_due",
+        currentPlan: "starter",
+        currentSubscriptionId: "sub_failed_1",
+        webhookSubscriptionId: "sub_failed_1",
+        resolvedPlan: "team",
+        hasConfirmedPaidInvoice: false,
+      }),
+      {
+        targetPlan: "starter",
+        targetStatus: "active",
+        keepCurrentSubscriptionId: true,
+      },
+    );
+
+    // Existing paying Pro renewal failure retains Pro grace period without upgrading
+    assert.deepEqual(
+      resolveWebhookTargetPlan({
+        mappedStatus: "past_due",
+        currentPlan: "pro",
+        currentSubscriptionId: "sub_active_1",
+        webhookSubscriptionId: "sub_active_1",
+        resolvedPlan: "team",
+        hasConfirmedPaidInvoice: true,
+      }),
+      {
+        targetPlan: "pro",
+        targetStatus: "past_due",
+        keepCurrentSubscriptionId: false,
+      },
+    );
+
+    // Confirmed active webhook upgrades Starter -> Pro
+    assert.deepEqual(
+      resolveWebhookTargetPlan({
+        mappedStatus: "active",
+        currentPlan: "starter",
+        currentSubscriptionId: null,
+        webhookSubscriptionId: "sub_active_2",
+        resolvedPlan: "pro",
+        hasConfirmedPaidInvoice: true,
+      }),
+      {
+        targetPlan: "pro",
+        targetStatus: "active",
+        keepCurrentSubscriptionId: false,
+      },
+    );
+
+    // Canceled always resets to Starter
+    assert.deepEqual(
+      resolveWebhookTargetPlan({
+        mappedStatus: "canceled",
+        currentPlan: "pro",
+        currentSubscriptionId: "sub_active_2",
+        webhookSubscriptionId: "sub_active_2",
+        resolvedPlan: "pro",
+        hasConfirmedPaidInvoice: true,
+      }),
+      {
+        targetPlan: "starter",
+        targetStatus: "canceled",
+        keepCurrentSubscriptionId: false,
+      },
+    );
   });
 });

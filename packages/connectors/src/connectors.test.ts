@@ -1064,6 +1064,59 @@ describe("advanced quota, paused, suspended & failure health detection", () => {
     assert.equal(ok?.status, "healthy");
   });
 
+  it("keeps READY Vercel projects healthy even when /v9/projects returns live: false (e.g. *.vercel.app / SSO)", async () => {
+    const vercel = getConnector("vercel", async (url, init) => {
+      const u = String(url);
+      if (u.includes("/v9/projects")) {
+        return new Response(
+          JSON.stringify({
+            projects: [
+              {
+                id: "prj_sso_ready",
+                name: "stepfield-web-test",
+                framework: "nextjs",
+                live: false,
+                targets: { production: { url: "stepfield-web-test.vercel.app", readyState: "READY" } },
+              },
+              {
+                id: "prj_live_false_edge_paused",
+                name: "actually-paused",
+                live: false,
+                targets: { production: { url: "actually-paused.vercel.app", readyState: "READY" } },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/v2/user")) {
+        return new Response(JSON.stringify({ user: { id: "u_1", softBlock: null } }), {
+          status: 200,
+        });
+      }
+      if (u === "https://stepfield-web-test.vercel.app" && init?.method === "HEAD") {
+        // Vercel SSO Protection returns 401 without x-vercel-error pause headers
+        return new Response(null, { status: 401 });
+      }
+      if (u === "https://actually-paused.vercel.app" && init?.method === "HEAD") {
+        return new Response(null, {
+          status: 503,
+          headers: { "x-vercel-error": "DEPLOYMENT_PAUSED" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const resources = await vercel.listResources({ token: "v_tok" });
+    const ssoReady = resources.find((r) => r.externalId === "prj_sso_ready");
+    const realPaused = resources.find((r) => r.externalId === "prj_live_false_edge_paused");
+
+    assert.equal(ssoReady?.status, "healthy");
+    assert.equal(ssoReady?.metadata.healthCode, null);
+    assert.equal(realPaused?.status, "down");
+    assert.equal(realPaused?.metadata.healthCode, "paused");
+  });
+
   it("detects paused Supabase, budget-capped Upstash, billing-suspended Render, and crashed Railway services", async () => {
     const supabase = getConnector("supabase", async () =>
       new Response(

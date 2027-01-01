@@ -108,7 +108,7 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
     items: [
       "50 AI credits/month (7-day chat history)",
       "Up to 250K logs/month (7-day retention)",
-      "Read-only Remote MCP (6 tools)",
+      "Read-only Remote MCP (10 tools)",
       "AES-256-GCM credential vault & live board",
     ],
   },

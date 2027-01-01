@@ -355,12 +355,12 @@ export function createVercelConnector(
             status = "degraded";
             healthCode = "degraded";
             healthReason = `Production deployment ${prodState.toLowerCase()}`;
+          } else if (prodState === "READY") {
+            status = "healthy";
           } else if (p.live === false && prod) {
             status = "down";
             healthCode = "paused";
             healthReason = "Vercel project not serving live production traffic";
-          } else if (prodState === "READY") {
-            status = "healthy";
           }
 
           // Live read-only edge header check for READY projects: catches edge-enforced

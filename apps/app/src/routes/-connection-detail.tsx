@@ -34,9 +34,9 @@ import ShieldCheck from "reicon-react/icons/ShieldCheck";
 import Trash from "reicon-react/icons/Trash";
 import User from "reicon-react/icons/User";
 import { ConnectProviderDialog } from "~/components/connect-provider-dialog";
+import { McpWorkspacePanel } from "~/components/mcp-workspace-panel";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import {
-  CardListSkeleton,
   ConnectionDetailSkeleton,
   DataTableSkeleton,
 } from "~/components/section-skeletons";
@@ -391,7 +391,7 @@ export function ConnectionDetailPage({
       {connectionsQuery.isLoading ? (
         <ConnectionDetailSkeleton />
       ) : isConnected && activeConn ? (
-        <div className="max-w-3xl space-y-6">
+        <div className="max-w-5xl space-y-6">
           {/* Switcher when multiple connections exist for this provider */}
           {providerConnections.length > 1 ? (
             <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Connected accounts">
@@ -740,7 +740,7 @@ export function ConnectionDetailPage({
         </div>
       ) : (
         /* Not connected state */
-        <div className="max-w-3xl space-y-6">
+        <div className="max-w-5xl space-y-6">
           <section className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
             <div className="border-b border-sf-line px-4 py-3.5">
               <h2 className="text-[14px] font-semibold text-foreground">
@@ -927,25 +927,12 @@ export function McpConnectorDetailPage({
   agentId: string;
 }) {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const { data: session } = authClient.useSession();
   const orgId = session?.session?.activeOrganizationId ?? undefined;
   const [copied, setCopied] = useState(false);
 
   const agent = getMcpConnector(agentId);
   const backHref = `${buildWorkspacePath(orgSlug, "connections")}?tab=mcp`;
-
-  const policiesQuery = useQuery({
-    queryKey: ["policies", orgId],
-    queryFn: () => api.listPolicies(orgId),
-    enabled: Boolean(session?.user && orgId && agent),
-  });
-
-  const toggleReadTools = useMutation({
-    mutationFn: (args: { id: string; allowReadTools: boolean }) =>
-      api.updatePolicy(args.id, { allowReadTools: args.allowReadTools }, orgId),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["policies"] }),
-  });
 
   if (!agent) {
     return (
@@ -1041,7 +1028,7 @@ export function McpConnectorDetailPage({
         </Button>
       </div>
 
-      <div className="max-w-3xl space-y-6">
+      <div className="max-w-5xl space-y-6">
         <section className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
           <div className="border-b border-sf-line px-4 py-3.5">
             <h2 className="text-[14px] font-semibold text-foreground">Connection details</h2>
@@ -1098,49 +1085,7 @@ export function McpConnectorDetailPage({
           </ol>
         </section>
 
-        <section className="space-y-2.5">
-          <h2 className="text-[14px] font-semibold text-foreground">Workspace agent policies</h2>
-          {policiesQuery.isLoading ? (
-            <CardListSkeleton rows={2} />
-          ) : (policiesQuery.data?.items ?? []).length === 0 ? (
-            <div className="rounded-xl border border-dashed border-sf-line-strong bg-sf-panel/60 px-4 py-6 text-center text-xs text-muted-foreground">
-              Every newly created workspace automatically seeds a read-first agent policy.
-            </div>
-          ) : (
-            <div className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
-              {(policiesQuery.data?.items ?? []).map((policy) => (
-                <div
-                  key={policy.id}
-                  className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-medium text-foreground">
-                        {policy.name}
-                      </span>
-                      {policy.isDefault ? <StatusPill status="active" label="default" /> : null}
-                    </div>
-                    <p className="mt-1 font-mono text-xs text-muted-foreground">
-                      Scopes: {policy.allowedScopes.join(", ") || "none"}
-                    </p>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() =>
-                      toggleReadTools.mutate({
-                        id: policy.id,
-                        allowReadTools: !policy.allowReadTools,
-                      })
-                    }
-                  >
-                    Read tools: {policy.allowReadTools ? "Enabled" : "Paused"}
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <McpWorkspacePanel orgId={orgId} showClientTabs={false} initialClient={agent.id} />
       </div>
     </div>
   );

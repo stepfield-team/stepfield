@@ -160,4 +160,38 @@ describe("repo-detector (@vercel/fs-detectors + smart fullstack analysis)", () =
     assert.ok(needIds.has("inngest"));
     assert.ok(needIds.has("resend"));
   });
+
+  it("excludes self-hosted Docker host agents (apps/agent) from deployable cloud API services", async () => {
+    const mockFetch = makeMockGitHubFetch({
+      "package.json": JSON.stringify({ name: "stepfield", private: true }),
+      "pnpm-workspace.yaml": "packages:\n  - apps/*",
+      "dockerfiles/Dockerfile.agent": "FROM node:22",
+      "apps/api/package.json": JSON.stringify({
+        name: "@stepfield/api",
+        scripts: { start: "node dist/index.js" },
+        dependencies: { hono: "5.0.0" },
+      }),
+      "apps/agent/package.json": JSON.stringify({
+        name: "@stepfield/agent",
+        scripts: { build: "tsc", start: "node dist/agent.js" },
+        dependencies: { pg: "^8.16.0", ioredis: "6.2.0" },
+      }),
+    });
+
+    const res = await detectGitHubRepoApps(
+      { token: "ghp_test" },
+      "stepfield-team",
+      "stepfield",
+      "main",
+      mockFetch,
+    );
+
+    assert.equal(res.apps.length, 1);
+    assert.equal(res.apps[0]?.rootDirectory, "apps/api");
+    assert.equal(res.internalPackages.length, 1);
+    assert.equal(res.internalPackages[0]?.rootDirectory, "apps/agent");
+    assert.equal(res.internalPackages[0]?.kind, "worker");
+    assert.equal(res.internalPackages[0]?.frameworkLabel, "Docker agent");
+    assert.equal(res.internalPackages[0]?.isInternal, true);
+  });
 });

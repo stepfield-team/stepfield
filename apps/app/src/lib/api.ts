@@ -31,6 +31,7 @@ import type {
   Incident,
   LinkBoardServicesInput,
   LogEntry,
+  McpOverviewResponse,
   OAuthAttempt,
   OverviewSummary,
   PlanTier,
@@ -706,6 +707,8 @@ export const api = {
       orgId,
     ),
 
+  getMcpOverview: (orgId?: string) =>
+    apiRequest<McpOverviewResponse>("/api/v1/mcp/overview", {}, orgId),
   listPolicies: (orgId?: string) =>
     apiRequest<{ items: AgentPolicy[] }>("/api/v1/policies", {}, orgId),
   updatePolicy: (id: string, input: UpdateAgentPolicyInput, orgId?: string) =>

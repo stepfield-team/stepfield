@@ -114,7 +114,7 @@ export function ProjectOverviewSkeleton() {
       </div>
 
       {/* Recent Deployments */}
-      <DataTableSkeleton rows={3} cols={5} />
+      <DeploymentsListSkeleton rows={3} />
     </div>
   );
 }
@@ -135,17 +135,17 @@ export function WorkspaceRouteSkeleton({ pathname }: { pathname?: string }) {
       case "jobs":
         return <ProjectDetailSkeleton />;
       case "deployments":
-        return <DataTableSkeleton rows={8} cols={5} />;
+        return <DeploymentsListSkeleton rows={5} />;
       case "logs":
         return <LogsStreamSkeleton rows={12} />;
       case "incidents":
-        return <CardListSkeleton rows={4} />;
+        return <IncidentsListSkeleton rows={4} />;
       case "connections":
         return <ConnectionsGridSkeleton />;
       case "spend":
         return <SpendChartSkeleton />;
       case "settings":
-        return <ConnectionDetailSkeleton />;
+        return <ProjectSettingsSkeleton />;
       default:
         return <ProjectOverviewSkeleton />;
     }
@@ -157,10 +157,11 @@ export function WorkspaceRouteSkeleton({ pathname }: { pathname?: string }) {
     case "board":
       return <TopologySkeleton fullBleed />;
     case "deployments":
+      return <DeploymentsListSkeleton rows={5} />;
     case "audit":
       return <DataTableSkeleton rows={8} cols={5} />;
     case "incidents":
-      return <CardListSkeleton rows={4} />;
+      return <IncidentsListSkeleton rows={4} />;
     case "logs":
       return <LogsStreamSkeleton rows={12} />;
     case "connections":
@@ -170,7 +171,7 @@ export function WorkspaceRouteSkeleton({ pathname }: { pathname?: string }) {
     case "billing":
       return <BillingSkeleton />;
     case "mcp":
-      return <ConnectionDetailSkeleton />;
+      return <McpWorkspaceSkeleton />;
     default:
       return <OverviewSkeleton />;
   }
@@ -525,7 +526,91 @@ export function DataTableSkeleton({ rows = 6, cols = 5 }: { rows?: number; cols?
   );
 }
 
-/** Skeleton matching stacked Incident / Approval cards. */
+/** Skeleton matching separate ReleaseGroupCard deployment entries. */
+export function DeploymentsListSkeleton({ rows = 5 }: { rows?: number }) {
+  return (
+    <div
+      role="status"
+      aria-label="Loading deployments"
+      className="space-y-2.5"
+    >
+      {Array.from({ length: rows }).map((_, i) => (
+        <div
+          key={i}
+          className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel"
+        >
+          <div className="space-y-3 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="flex items-center gap-2">
+                  <Bar className="h-5.5 w-18 rounded-md" delayMs={i * 55} />
+                  <Bar className="h-4 w-64 max-w-full rounded-full" delayMs={i * 55 + 25} />
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <Bar className="h-3 w-20 rounded-full" delayMs={i * 55 + 45} />
+                  <Bar className="h-3 w-16 rounded-full" delayMs={i * 55 + 65} />
+                  <Bar className="h-3 w-18 rounded-full" delayMs={i * 55 + 85} />
+                </div>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Bar className="h-5.5 w-16 rounded-md" delayMs={i * 55 + 55} />
+                <Bar className="hidden h-3 w-10 rounded-full sm:block" delayMs={i * 55 + 75} />
+                <Bar className="h-3 w-12 rounded-full" delayMs={i * 55 + 95} />
+                <Bar className="size-4 rounded-sm" delayMs={i * 55 + 110} />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-sf-line pt-2.5">
+              <Bar className="h-7 w-28 rounded-lg" delayMs={i * 55 + 85} />
+              <Bar className="h-7 w-26 rounded-lg" delayMs={i * 55 + 110} />
+              {i % 2 === 0 ? (
+                <Bar className="h-7 w-24 rounded-lg" delayMs={i * 55 + 135} />
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Skeleton matching separate IncidentListCard entries. */
+export function IncidentsListSkeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <div role="status" aria-label="Loading incidents" className="space-y-2.5">
+      {Array.from({ length: rows }).map((_, i) => (
+        <div
+          key={i}
+          className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel"
+        >
+          <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Bar className="h-5.5 w-18 rounded-md" delayMs={i * 55} />
+                <Bar className="h-5.5 w-22 rounded-md" delayMs={i * 55 + 25} />
+                <Bar className="h-3 w-16 rounded-full" delayMs={i * 55 + 45} />
+              </div>
+              <Bar className="h-4 w-72 max-w-full rounded-full" delayMs={i * 55 + 60} />
+              <Bar className="h-3.5 w-96 max-w-full rounded-full" delayMs={i * 55 + 85} />
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Bar className="h-7 w-20 rounded-md" delayMs={i * 55 + 75} />
+              <Bar className="h-7 w-16 rounded-md" delayMs={i * 55 + 100} />
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-sf-line bg-sf-inset/35 px-4 py-2">
+            <div className="flex items-center gap-2.5">
+              <Bar className="h-5 w-24 rounded-md" delayMs={i * 55 + 95} />
+              <Bar className="h-3 w-20 rounded-full" delayMs={i * 55 + 120} />
+            </div>
+            <Bar className="h-3 w-20 rounded-full" delayMs={i * 55 + 135} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Skeleton matching separate card-list entries (policies, connections, approvals). */
 export function CardListSkeleton({
   rows = 4,
   withPayload = false,
@@ -537,30 +622,177 @@ export function CardListSkeleton({
     <div
       role="status"
       aria-label="Loading items"
-      className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel"
+      className="space-y-2.5"
     >
       {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="space-y-2.5 p-4">
+        <div
+          key={i}
+          className="space-y-2.5 rounded-xl border border-sf-line bg-sf-panel p-4"
+        >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex items-center gap-2">
-                <Bar className="h-5 w-16 rounded-full" delayMs={i * 65} />
-                <Bar className="h-5 w-20 rounded-full" delayMs={i * 65 + 30} />
-                <Bar className="h-3 w-14 rounded-full" delayMs={i * 65 + 55} />
+                <Bar className="h-5.5 w-16 rounded-md" delayMs={i * 60} />
+                <Bar className="h-5.5 w-20 rounded-md" delayMs={i * 60 + 25} />
+                <Bar className="h-3 w-14 rounded-full" delayMs={i * 60 + 50} />
               </div>
-              <Bar className="h-4 w-72 max-w-full rounded-full" delayMs={i * 65 + 60} />
+              <Bar className="h-4 w-72 max-w-full rounded-full" delayMs={i * 60 + 60} />
               {!withPayload ? (
-                <Bar className="h-3 w-96 max-w-full rounded-full" delayMs={i * 65 + 85} />
+                <Bar className="h-3 w-96 max-w-full rounded-full" delayMs={i * 60 + 85} />
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              <Bar className="h-7 w-18 rounded-lg" delayMs={i * 65 + 75} />
-              <Bar className="h-7 w-18 rounded-lg" delayMs={i * 65 + 100} />
+              <Bar className="h-7 w-18 rounded-md" delayMs={i * 60 + 75} />
+              <Bar className="h-7 w-18 rounded-md" delayMs={i * 60 + 100} />
             </div>
           </div>
-          {withPayload ? <Bar className="h-18 w-full rounded-lg" delayMs={i * 65 + 90} /> : null}
+          {withPayload ? <Bar className="h-18 w-full rounded-lg" delayMs={i * 60 + 90} /> : null}
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Skeleton matching ProjectSettingsPanel (header, mobile tabs, left section nav + general card). */
+export function ProjectSettingsSkeleton() {
+  const navWidths = ["w-16", "w-20", "w-24", "w-24"];
+  return (
+    <div role="status" aria-label="Loading project settings" className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-4">
+        <div className="space-y-1.5">
+          <Bar className="h-6 w-36 rounded-lg" />
+          <Bar className="h-3.5 w-96 max-w-full rounded-full" delayMs={45} />
+        </div>
+      </div>
+
+      {/* Mobile section navigation */}
+      <div className="lg:hidden">
+        <Bar className="h-9 w-84 max-w-full rounded-lg" delayMs={60} />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[12.5rem_minmax(0,1fr)]">
+        {/* Desktop left section nav (General, Telemetry, Notifications, Danger zone) */}
+        <div aria-hidden="true" className="hidden space-y-1 lg:block">
+          {navWidths.map((w, i) => (
+            <div
+              key={i}
+              className={`flex h-9 items-center rounded-lg px-3 ${
+                i === 0 ? "bg-sf-hover" : ""
+              }`}
+            >
+              <Bar className={`h-3.5 rounded-full ${w}`} delayMs={i * 40 + 30} />
+            </div>
+          ))}
+        </div>
+
+        {/* Active section content (General card) */}
+        <div className="min-w-0 space-y-5">
+          <div className="space-y-4 rounded-xl border border-sf-line bg-sf-panel p-5">
+            <div className="space-y-1.5">
+              <Bar className="h-4.5 w-32 rounded-full" />
+              <Bar className="h-3 w-80 max-w-full rounded-full" delayMs={45} />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
+              <div className="space-y-1.5">
+                <Bar className="h-3 w-12 rounded-full" delayMs={60} />
+                <Bar className="h-9 w-full rounded-lg" delayMs={85} />
+              </div>
+              <div className="space-y-1.5">
+                <Bar className="h-3 w-20 rounded-full" delayMs={75} />
+                <Bar className="h-9 w-full rounded-lg" delayMs={100} />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Bar className="h-3 w-44 rounded-full" delayMs={110} />
+              <div className="divide-y divide-sf-line overflow-hidden rounded-lg border border-sf-line bg-sf-inset">
+                {[0, 1].map((i) => (
+                  <div key={i} className="flex items-center justify-between gap-2 px-3 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Bar className="size-3.5 shrink-0 rounded-sm" delayMs={i * 45 + 120} />
+                      <Bar className="h-3 w-48 max-w-full rounded-full" delayMs={i * 45 + 145} />
+                    </div>
+                    <Bar className="size-5 shrink-0 rounded-md" delayMs={i * 45 + 165} />
+                  </div>
+                ))}
+              </div>
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_6.5rem_auto]">
+                <Bar className="h-9 w-full rounded-lg" delayMs={180} />
+                <Bar className="h-9 w-full rounded-lg" delayMs={200} />
+                <Bar className="h-9 w-24 rounded-lg" delayMs={220} />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Bar className="h-3 w-20 rounded-full" delayMs={210} />
+              <Bar className="h-9 w-full rounded-lg" delayMs={235} />
+            </div>
+
+            <div className="pt-1">
+              <Bar className="h-9 w-28 rounded-lg" delayMs={260} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Skeleton matching the MCP authorization, client setup, tools availability, and activity view. */
+export function McpWorkspaceSkeleton() {
+  return (
+    <div role="status" aria-label="Loading MCP workspace" className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sf-line pb-4">
+        <div className="space-y-1.5">
+          <Bar className="h-6 w-52 rounded-lg" />
+          <Bar className="h-3.5 w-80 max-w-full rounded-full" delayMs={45} />
+        </div>
+        <Bar className="h-8 w-32 rounded-lg" delayMs={80} />
+      </div>
+
+      <div className="rounded-xl border border-sf-line bg-sf-panel p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1.5">
+            <Bar className="h-4 w-40 rounded-full" />
+            <Bar className="h-3.5 w-64 max-w-full rounded-full" delayMs={45} />
+          </div>
+          <div className="flex items-center gap-2">
+            <Bar className="h-6 w-24 rounded-md" delayMs={70} />
+            <Bar className="h-8 w-32 rounded-lg" delayMs={100} />
+          </div>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="space-y-2 rounded-lg border border-sf-line bg-sf-inset/45 p-3.5">
+              <div className="flex items-center justify-between">
+                <Bar className="h-3.5 w-24 rounded-full" delayMs={i * 50 + 60} />
+                <Bar className="h-5 w-16 rounded-md" delayMs={i * 50 + 85} />
+              </div>
+              <Bar className="h-3 w-full rounded-full" delayMs={i * 50 + 100} />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <Bar className="h-4 w-36 rounded-full" />
+          <Bar className="h-7 w-48 rounded-lg" delayMs={50} />
+        </div>
+        <div className="grid gap-2.5 md:grid-cols-2">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="space-y-2 rounded-xl border border-sf-line bg-sf-panel p-4">
+              <div className="flex items-center justify-between gap-2">
+                <Bar className="h-3.5 w-44 rounded-full" delayMs={i * 45} />
+                <Bar className="h-5.5 w-18 rounded-md" delayMs={i * 45 + 30} />
+              </div>
+              <Bar className="h-3 w-full rounded-full" delayMs={i * 45 + 50} />
+              <Bar className="h-5 w-24 rounded-md" delayMs={i * 45 + 75} />
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

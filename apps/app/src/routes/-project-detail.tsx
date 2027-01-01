@@ -21,19 +21,20 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { IncidentListCard } from "~/components/incident-list-card";
 import { notifyBoardAction } from "~/components/infra-board/notify";
 import {
-  CardListSkeleton,
-  ConnectionDetailSkeleton,
   ConnectionsGridSkeleton,
-  DataTableSkeleton,
+  DeploymentsListSkeleton,
+  IncidentsListSkeleton,
   LogsStreamSkeleton,
   ProjectDetailSkeleton,
   ProjectOverviewSkeleton,
+  ProjectSettingsSkeleton,
   SpendChartSkeleton,
   TopologySkeleton,
 } from "~/components/section-skeletons";
-import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
+import { EmptyState } from "~/components/ui";
 import { WorkspaceLink } from "~/components/workspace-link";
 import { api, ApiClientError } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
@@ -309,17 +310,17 @@ export function ProjectDetailPage({
       case "board":
         return <TopologySkeleton fullBleed />;
       case "deployments":
-        return <DataTableSkeleton rows={8} cols={5} />;
+        return <DeploymentsListSkeleton rows={5} />;
       case "logs":
         return <LogsStreamSkeleton rows={12} />;
       case "incidents":
-        return <CardListSkeleton rows={4} />;
+        return <IncidentsListSkeleton rows={4} />;
       case "connections":
         return <ConnectionsGridSkeleton />;
       case "spend":
         return <SpendChartSkeleton />;
       case "settings":
-        return <ConnectionDetailSkeleton />;
+        return <ProjectSettingsSkeleton />;
       default:
         return <ProjectDetailSkeleton />;
     }
@@ -407,7 +408,7 @@ export function ProjectDetailPage({
 
       {/* Scoped Project Deployments (Server-Side Paginated) */}
       {tab === "deployments" && orgId ? (
-        <Suspense fallback={<DataTableSkeleton rows={8} cols={5} />}>
+        <Suspense fallback={<DeploymentsListSkeleton rows={5} />}>
           <PaginatedDeploymentsTable
             key={`deps:${project.id}`}
             orgId={orgId}
@@ -472,59 +473,33 @@ export function ProjectDetailPage({
           </div>
 
           {incidentsQuery.isLoading ? (
-            <CardListSkeleton rows={4} />
+            <IncidentsListSkeleton rows={4} />
           ) : projectIncs.length === 0 ? (
             <EmptyState
               title="No incidents in this project"
               description="Failed production deployments and detected telemetry spikes for this project appear here automatically."
             />
           ) : (
-            <div className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
+            <div className="space-y-2.5">
               {projectIncs.map((inc) => (
-                <div
+                <IncidentListCard
                   key={inc.id}
-                  className="flex flex-wrap items-start justify-between gap-4 p-4"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusPill status={inc.severity} />
-                      <StatusPill status={inc.status} />
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {formatRelative(inc.detectedAt)}
-                      </span>
-                    </div>
-                    <h2 className="mt-2 text-[13px] font-medium text-foreground">
-                      {inc.title}
-                    </h2>
-                    <p className="mt-1 text-xs/relaxed text-muted-foreground">
-                      {inc.summary}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {inc.status === "open" ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() =>
-                          updateIncident.mutate({ id: inc.id, status: "investigating" })
-                        }
-                      >
-                        Investigate
-                      </Button>
-                    ) : null}
-                    {inc.status !== "resolved" ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() =>
-                          updateIncident.mutate({ id: inc.id, status: "resolved" })
-                        }
-                      >
-                        Resolve
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
+                  incident={inc}
+                  isUpdating={
+                    updateIncident.isPending && updateIncident.variables?.id === inc.id
+                  }
+                  onUpdateStatus={(status) =>
+                    updateIncident.mutate({ id: inc.id, status })
+                  }
+                  onInspectLogs={() => {
+                    const params = new URLSearchParams();
+                    if (inc.serviceId) params.set("service", inc.serviceId);
+                    const suffix = params.toString() ? `?${params.toString()}` : "";
+                    void navigate({
+                      href: `${buildProjectPath(orgSlug, projectSlug, "logs")}${suffix}`,
+                    });
+                  }}
+                />
               ))}
             </div>
           )}
@@ -547,7 +522,7 @@ export function ProjectDetailPage({
 
       {/* Tab 5: Project Settings */}
       {tab === "settings" && orgId ? (
-        <Suspense fallback={<ConnectionDetailSkeleton />}>
+        <Suspense fallback={<ProjectSettingsSkeleton />}>
           <ProjectSettingsPanel
             key={project.id}
             orgId={orgId}

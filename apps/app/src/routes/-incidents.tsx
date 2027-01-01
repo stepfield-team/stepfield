@@ -1,14 +1,11 @@
-import { Button, Input, SegmentedTabs, toast } from "@stepfield/ui";
+import { Input, SegmentedTabs, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import Search from "reicon-react/icons/Search";
+import { IncidentListCard } from "~/components/incident-list-card";
 import { ProjectFilter } from "~/components/project-filter";
-import { CardListSkeleton } from "~/components/section-skeletons";
-import {
-  EmptyState,
-  StatusPill,
-  formatRelative,
-} from "~/components/ui";
+import { IncidentsListSkeleton } from "~/components/section-skeletons";
+import { EmptyState } from "~/components/ui";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 
@@ -27,6 +24,20 @@ export function IncidentsPage() {
     queryFn: () => api.listIncidents(orgId, projectId || null),
     enabled: Boolean(session?.user && orgId),
   });
+
+  const projectsQuery = useQuery({
+    queryKey: ["projects", orgId],
+    queryFn: () => api.listProjects(orgId),
+    enabled: Boolean(session?.user && orgId),
+  });
+
+  const projectNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const proj of projectsQuery.data?.items ?? []) {
+      map.set(proj.id, proj.name);
+    }
+    return map;
+  }, [projectsQuery.data?.items]);
 
   const updateStatus = useMutation({
     mutationFn: (args: { id: string; status: "open" | "investigating" | "resolved" }) =>
@@ -124,7 +135,7 @@ export function IncidentsPage() {
       </p>
 
       {incidents.isLoading ? (
-        <CardListSkeleton rows={5} />
+        <IncidentsListSkeleton rows={5} />
       ) : visibleItems.length === 0 ? (
         <EmptyState
           title="No incidents recorded"
@@ -135,56 +146,19 @@ export function IncidentsPage() {
           }
         />
       ) : (
-        <div className="divide-y divide-sf-line overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
+        <div className="space-y-2.5">
           {visibleItems.map((inc) => (
-            <div
+            <IncidentListCard
               key={inc.id}
-              className="flex flex-wrap items-start justify-between gap-4 p-4"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusPill status={inc.severity} />
-                  <StatusPill status={inc.status} />
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {formatRelative(inc.detectedAt)}
-                  </span>
-                </div>
-                <h2 className="mt-2 text-[13px] font-medium text-foreground">{inc.title}</h2>
-                <p className="mt-1 max-w-[70ch] text-xs/relaxed text-muted-foreground">
-                  {inc.summary}
-                </p>
-                {inc.rootCauseCommitSha ? (
-                  <p className="mt-2 font-mono text-xs text-accent-ink">
-                    Root-cause commit: {inc.rootCauseCommitSha.slice(0, 12)}
-                  </p>
-                ) : null}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-2">
-                {inc.status !== "investigating" && inc.status !== "resolved" ? (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() =>
-                      updateStatus.mutate({ id: inc.id, status: "investigating" })
-                    }
-                  >
-                    Investigate
-                  </Button>
-                ) : null}
-                {inc.status !== "resolved" ? (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() =>
-                      updateStatus.mutate({ id: inc.id, status: "resolved" })
-                    }
-                  >
-                    Resolve
-                  </Button>
-                ) : null}
-              </div>
-            </div>
+              incident={inc}
+              projectName={inc.projectId ? (projectNames.get(inc.projectId) ?? null) : null}
+              isUpdating={
+                updateStatus.isPending && updateStatus.variables?.id === inc.id
+              }
+              onUpdateStatus={(status) =>
+                updateStatus.mutate({ id: inc.id, status })
+              }
+            />
           ))}
         </div>
       )}

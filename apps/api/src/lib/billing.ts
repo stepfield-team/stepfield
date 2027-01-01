@@ -153,6 +153,70 @@ function deriveTrialStateFromDodoSub(
   };
 }
 
+export function resolveEffectivePlan(
+  storedPlan: string | null | undefined,
+  status: SubscriptionStatus,
+  hasConfirmedPaidInvoice: boolean,
+): PlanTier {
+  if (status === "canceled") return "starter";
+  if (status === "past_due" && !hasConfirmedPaidInvoice) return "starter";
+  return getHighestPlan([storedPlan]);
+}
+
+export function resolveWebhookTargetPlan(params: {
+  mappedStatus: SubscriptionStatus;
+  currentPlan: PlanTier;
+  currentSubscriptionId: string | null | undefined;
+  webhookSubscriptionId: string;
+  resolvedPlan: PlanTier | null | undefined;
+  hasConfirmedPaidInvoice: boolean;
+}): {
+  targetPlan: PlanTier;
+  targetStatus: SubscriptionStatus;
+  keepCurrentSubscriptionId: boolean;
+} {
+  if (params.mappedStatus === "canceled") {
+    return {
+      targetPlan: "starter",
+      targetStatus: "canceled",
+      keepCurrentSubscriptionId: false,
+    };
+  }
+
+  const isUnpaidNonActive = params.mappedStatus === "past_due" && !params.hasConfirmedPaidInvoice;
+  const isDifferentUnpaidSub =
+    params.mappedStatus === "past_due" &&
+    (!params.currentSubscriptionId ||
+      params.currentSubscriptionId !== params.webhookSubscriptionId);
+
+  // Failed / pending / on_hold initial checkouts (including repeat webhooks or
+  // `subscription.updated` with non-active status) must never promote Starter -> Pro/Team
+  // or leave a Starter workspace stuck in `past_due`.
+  if (isUnpaidNonActive || isDifferentUnpaidSub) {
+    return {
+      targetPlan: params.currentPlan,
+      targetStatus: params.currentPlan === "starter" ? "active" : params.mappedStatus,
+      keepCurrentSubscriptionId: true,
+    };
+  }
+
+  if (params.mappedStatus === "past_due") {
+    // Existing paying subscriber whose renewal failed: retain current plan grace period
+    // without upgrading to a higher tier from an unpaid change.
+    return {
+      targetPlan: params.currentPlan,
+      targetStatus: "past_due",
+      keepCurrentSubscriptionId: false,
+    };
+  }
+
+  return {
+    targetPlan: params.resolvedPlan ?? params.currentPlan,
+    targetStatus: params.mappedStatus,
+    keepCurrentSubscriptionId: false,
+  };
+}
+
 export async function getOrgPlanContext(
   db: StepfieldDb,
   organizationId: string,
@@ -185,7 +249,23 @@ export async function getOrgPlanContext(
     rawStatus === "trialing" || rawStatus === "past_due" || rawStatus === "canceled"
       ? rawStatus
       : "active";
-  const plan: PlanTier = status === "canceled" ? "starter" : getHighestPlan([sub?.plan]);
+  const storedPlan = getHighestPlan([sub?.plan]);
+  let hasConfirmedPaidInvoice = true;
+  if (status === "past_due" && storedPlan !== "starter") {
+    const paidRows = await db
+      .select({ amountCents: billingInvoices.amountCents })
+      .from(billingInvoices)
+      .where(
+        and(
+          eq(billingInvoices.organizationId, organizationId),
+          eq(billingInvoices.status, "succeeded"),
+        ),
+      )
+      .limit(5)
+      .catch(() => []);
+    hasConfirmedPaidInvoice = paidRows.some((r) => r.amountCents > 0);
+  }
+  const plan: PlanTier = resolveEffectivePlan(sub?.plan, status, hasConfirmedPaidInvoice);
   const rawScheduledPlan = sub?.scheduledPlan;
   const scheduledPlan: PaidPlanTier | null =
     rawScheduledPlan === "pro" || rawScheduledPlan === "team" ? rawScheduledPlan : null;
@@ -286,7 +366,9 @@ export async function getOrgBillingSummary(
   const effectiveOwnerPlan = userId
     ? getHighestPlan([
         planCtx.plan,
-        ...ownerOrgs.map((r) => (r.status === "canceled" ? "starter" : r.plan)),
+        ...ownerOrgs.map((r) =>
+          r.status === "active" || r.status === "trialing" ? r.plan : "starter",
+        ),
       ])
     : planCtx.plan;
   const ownerEntitlements = getPlanEntitlements(effectiveOwnerPlan);
@@ -313,7 +395,9 @@ export async function getOrgBillingSummary(
   const hasActiveSubscription = Boolean(
     planCtx.dodoSubscriptionId &&
       planCtx.plan !== "starter" &&
-      planCtx.status !== "canceled",
+      (planCtx.status === "active" ||
+        planCtx.status === "trialing" ||
+        planCtx.status === "past_due"),
   );
   const trialEligible = Boolean(
     !planCtx.trialUsedAt && !planCtx.dodoSubscriptionId && invoiceRows.length === 0,
@@ -619,12 +703,33 @@ export async function applyDodoSubscriptionState(
     .where(eq(organizationSubscriptions.organizationId, params.organizationId))
     .limit(1);
 
-  const previousPlan =
-    existing?.status === "canceled" ? "starter" : getHighestPlan([existing?.plan]);
+  const rawStoredStatus = (existing?.status as SubscriptionStatus | undefined) ?? "active";
+  const hasConfirmedPaidInvoiceForOrg =
+    rawStoredStatus === "past_due" && getHighestPlan([existing?.plan]) !== "starter"
+      ? await api.db
+          .select({ id: billingInvoices.id, amountCents: billingInvoices.amountCents })
+          .from(billingInvoices)
+          .where(
+            and(
+              eq(billingInvoices.organizationId, params.organizationId),
+              eq(billingInvoices.status, "succeeded"),
+            ),
+          )
+          .limit(5)
+          .then((rows) => rows.some((r) => r.amountCents > 0))
+          .catch(() => false)
+      : false;
+  const previousPlan = existing
+    ? resolveEffectivePlan(existing.plan, rawStoredStatus, hasConfirmedPaidInvoiceForOrg)
+    : "starter";
   const previousCycle =
     previousPlan === "starter" ? null : normalizeBillingCycle(existing?.billingCycle);
   const nextPlan: PlanTier =
-    params.status === "canceled" ? "starter" : params.plan;
+    params.status === "canceled"
+      ? "starter"
+      : params.status === "past_due" && previousPlan === "starter"
+        ? "starter"
+        : params.plan;
   const nextCycle: BillingCycle | null =
     nextPlan === "starter"
       ? null
@@ -860,8 +965,25 @@ export async function reconcileDodoCheckoutReturn(
     .where(eq(organizationSubscriptions.organizationId, organizationId))
     .limit(1);
 
-  const previousPlan =
-    existing?.status === "canceled" ? "starter" : getHighestPlan([existing?.plan]);
+  const rawStoredStatus = (existing?.status as SubscriptionStatus | undefined) ?? "active";
+  const hasConfirmedPaidInvoiceForOrg =
+    rawStoredStatus === "past_due" && getHighestPlan([existing?.plan]) !== "starter"
+      ? await api.db
+          .select({ id: billingInvoices.id, amountCents: billingInvoices.amountCents })
+          .from(billingInvoices)
+          .where(
+            and(
+              eq(billingInvoices.organizationId, organizationId),
+              eq(billingInvoices.status, "succeeded"),
+            ),
+          )
+          .limit(5)
+          .then((rows) => rows.some((r) => r.amountCents > 0))
+          .catch(() => false)
+      : false;
+  const previousPlan = existing
+    ? resolveEffectivePlan(existing.plan, rawStoredStatus, hasConfirmedPaidInvoiceForOrg)
+    : "starter";
 
   if (!api.dodoBilling.isConfigured()) {
     return {
@@ -1254,18 +1376,20 @@ export async function processDodoWebhookEvent(
           );
 
           const currentPlan = getHighestPlan([currentRow?.plan]);
-          const isFailedInitialCheckout =
-            isDeactivatingEvent &&
-            (!currentRow?.dodoSubscriptionId ||
-              currentRow.dodoSubscriptionId !== sub.subscription_id);
-          const targetPlan: PlanTier =
-            mappedStatus === "canceled"
-              ? "starter"
-              : isFailedInitialCheckout
-                ? currentPlan
-                : resolved?.plan ?? currentPlan;
+          const planDecision = resolveWebhookTargetPlan({
+            mappedStatus,
+            currentPlan,
+            currentSubscriptionId: currentRow?.dodoSubscriptionId,
+            webhookSubscriptionId: sub.subscription_id,
+            resolvedPlan: resolved?.plan,
+            hasConfirmedPaidInvoice: hasPaidRow,
+          });
+          const targetPlan = planDecision.targetPlan;
+          const effectiveStatus = planDecision.targetStatus;
           const targetCycle =
-            resolved?.billingCycle ?? normalizeBillingCycle(currentRow?.billingCycle);
+            targetPlan === "starter"
+              ? null
+              : resolved?.billingCycle ?? normalizeBillingCycle(currentRow?.billingCycle);
           const scheduledChange = extractScheduledChange(api.dodoBilling, sub);
 
           if (event.type === "subscription.active") {
@@ -1287,7 +1411,7 @@ export async function processDodoWebhookEvent(
                       "Your workspace subscription is now active and all expanded limits are unlocked immediately.",
                     periodLabel: targetCycle === "annual" ? "Annual" : "Monthly",
                   }
-              : event.type === "subscription.plan_changed"
+              : event.type === "subscription.plan_changed" && effectiveStatus === "active"
                 ? {
                     headline: `Plan updated to ${getPlanEntitlements(targetPlan).name}`,
                     summary:
@@ -1313,10 +1437,14 @@ export async function processDodoWebhookEvent(
           await applyDodoSubscriptionState(api, {
             organizationId: resolvedOrgId,
             plan: targetPlan,
-            status: mappedStatus,
+            status: effectiveStatus,
             dodoCustomerId: sub.customer.customer_id,
-            dodoSubscriptionId: sub.subscription_id,
-            dodoProductId: sub.product_id,
+            dodoSubscriptionId: planDecision.keepCurrentSubscriptionId
+              ? currentRow?.dodoSubscriptionId ?? undefined
+              : sub.subscription_id,
+            dodoProductId: planDecision.keepCurrentSubscriptionId
+              ? undefined
+              : sub.product_id,
             billingCycle: targetCycle,
             cancelAtPeriodEnd: Boolean(sub.cancel_at_next_billing_date),
             currentPeriodEnd: safeDate(sub.next_billing_date),
