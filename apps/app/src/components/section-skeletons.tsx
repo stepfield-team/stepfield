@@ -1,7 +1,179 @@
 import { Skeleton } from "@stepfield/ui";
+import { parseConsolePath } from "~/lib/workspace-routes";
 
 function Bar({ className, delayMs }: { className: string; delayMs?: number }) {
   return <Skeleton className={className} delayMs={delayMs} />;
+}
+
+/** Skeleton matching the Project Overview page (header + 4 KPI cards + trend/health row + signal strip + service cards + deployments). */
+export function ProjectOverviewSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading project overview"
+      className="@container mx-auto w-full max-w-280 space-y-4 pb-3"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <Bar className="h-6 w-36 rounded-lg" />
+          <Bar className="h-5.5 w-20 rounded-md" delayMs={40} />
+          <Bar className="h-5.5 w-24 rounded-md" delayMs={70} />
+        </div>
+        <div className="flex items-center gap-2">
+          <Bar className="hidden h-3.5 w-24 rounded-full sm:block" delayMs={60} />
+          <Bar className="size-8 rounded-lg" delayMs={90} />
+          <Bar className="h-8 w-22 rounded-lg" delayMs={120} />
+        </div>
+      </div>
+
+      {/* 4 KPI cards (first card matches accent Services Online hero) */}
+      <div className="grid grid-cols-2 gap-2.5 @2xl:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div
+            key={i}
+            className={`flex min-h-26 flex-col justify-between rounded-xl border p-3.5 ${
+              i === 0 ? "border-accent/25 bg-accent/12" : "border-sf-line bg-sf-panel"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Bar className="size-5 rounded-md" delayMs={i * 55} />
+                <Bar className="h-3 w-20 rounded-full" delayMs={i * 55 + 25} />
+              </div>
+              <Bar className="size-3.5 rounded-sm" delayMs={i * 55 + 40} />
+            </div>
+            <Bar className="h-6 w-16 rounded-md" delayMs={i * 55 + 55} />
+            <Bar className="h-3.5 w-24 rounded-full" delayMs={i * 55 + 80} />
+          </div>
+        ))}
+      </div>
+
+      {/* 7:5 Telemetry + Health Row */}
+      <div className="grid gap-2.5 @3xl:grid-cols-12">
+        <div className="flex h-56 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 @3xl:col-span-7">
+          <div className="flex items-center justify-between gap-2">
+            <Bar className="h-4 w-44 rounded-full" />
+            <Bar className="h-7 w-32 rounded-lg" delayMs={60} />
+          </div>
+          <div className="mt-3 flex flex-1 items-end gap-2 border-b border-sf-line px-1 pb-2">
+            {["h-12", "h-22", "h-16", "h-28", "h-20", "h-24", "h-14", "h-20"].map((h, idx) => (
+              <Bar key={idx} className={`${h} flex-1 rounded-t-md`} delayMs={idx * 45} />
+            ))}
+          </div>
+        </div>
+        <div className="flex h-56 flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 @3xl:col-span-5">
+          <div className="space-y-2.5">
+            <Bar className="h-4 w-28 rounded-md" />
+            <Bar className="h-5 w-4/5 rounded-md" delayMs={50} />
+            <Bar className="h-3.5 w-2/3 rounded-full" delayMs={85} />
+            <div className="flex items-center gap-2 pt-2">
+              <Bar className="h-8 w-28 rounded-lg" delayMs={120} />
+              <Bar className="h-4 w-20 rounded-full" delayMs={150} />
+            </div>
+          </div>
+          <div className="flex items-center gap-4 border-t border-sf-line pt-3">
+            <Bar className="h-3 w-20 rounded-full" delayMs={160} />
+            <Bar className="h-3 w-20 rounded-full" delayMs={190} />
+          </div>
+        </div>
+      </div>
+
+      {/* Service Cards Grid (card-only) */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <Bar className="h-4 w-24 rounded-full" />
+          <Bar className="h-3.5 w-20 rounded-full" delayMs={40} />
+        </div>
+        <div className="grid gap-3 @lg:grid-cols-2 @3xl:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="space-y-3 rounded-xl border border-sf-line bg-sf-panel p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <Bar className="size-8 rounded-lg" delayMs={i * 60} />
+                  <div className="space-y-1.5">
+                    <Bar className="h-3.5 w-24 rounded-full" delayMs={i * 60 + 25} />
+                    <Bar className="h-3 w-20 rounded-full" delayMs={i * 60 + 45} />
+                  </div>
+                </div>
+                <Bar className="h-5.5 w-18 rounded-md" delayMs={i * 60 + 60} />
+              </div>
+              <div className="grid grid-cols-2 gap-3 border-t border-sf-line pt-3">
+                <div className="space-y-1.5">
+                  <Bar className="h-3 w-14 rounded-full" delayMs={i * 60 + 80} />
+                  <Bar className="h-3.5 w-20 rounded-full" delayMs={i * 60 + 95} />
+                </div>
+                <div className="space-y-1.5">
+                  <Bar className="h-3 w-10 rounded-full" delayMs={i * 60 + 80} />
+                  <Bar className="h-3.5 w-16 rounded-full" delayMs={i * 60 + 95} />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Recent Deployments */}
+      <DataTableSkeleton rows={3} cols={5} />
+    </div>
+  );
+}
+
+/** Picks the exact matching skeleton for any console pathname so reloads never flash the wrong layout. */
+export function WorkspaceRouteSkeleton({ pathname }: { pathname?: string }) {
+  const cleanPath = (pathname ?? "").split("?")[0] ?? "";
+  const { section, projectSlug, projectTab } = parseConsolePath(cleanPath);
+
+  if (section === "projects" && projectSlug) {
+    switch (projectTab) {
+      case "board":
+        return <TopologySkeleton fullBleed />;
+      case "api":
+      case "frontend":
+      case "database":
+      case "cache":
+      case "jobs":
+        return <ProjectDetailSkeleton />;
+      case "deployments":
+        return <DataTableSkeleton rows={8} cols={5} />;
+      case "logs":
+        return <LogsStreamSkeleton rows={12} />;
+      case "incidents":
+        return <CardListSkeleton rows={4} />;
+      case "connections":
+        return <ConnectionsGridSkeleton />;
+      case "spend":
+        return <SpendChartSkeleton />;
+      case "settings":
+        return <ConnectionDetailSkeleton />;
+      default:
+        return <ProjectOverviewSkeleton />;
+    }
+  }
+
+  switch (section) {
+    case "projects":
+      return <ProjectsGridSkeleton />;
+    case "board":
+      return <TopologySkeleton fullBleed />;
+    case "deployments":
+    case "audit":
+      return <DataTableSkeleton rows={8} cols={5} />;
+    case "incidents":
+      return <CardListSkeleton rows={4} />;
+    case "logs":
+      return <LogsStreamSkeleton rows={12} />;
+    case "connections":
+      return <ConnectionsGridSkeleton />;
+    case "spend":
+      return <SpendChartSkeleton />;
+    case "billing":
+      return <BillingSkeleton />;
+    case "mcp":
+      return <ConnectionDetailSkeleton />;
+    default:
+      return <OverviewSkeleton />;
+  }
 }
 
 /** Skeleton matching the AI Workspace Overview (heading, 2:1 pulse, presets, and bottom composer). */

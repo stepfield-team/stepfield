@@ -1,7 +1,8 @@
 import { Skeleton } from "@stepfield/ui";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import Globe from "reicon-react/icons/Globe";
-import { OverviewSkeleton } from "./section-skeletons";
+import { parseConsolePath } from "~/lib/workspace-routes";
+import { WorkspaceRouteSkeleton } from "./section-skeletons";
 
 /** Formats a workspace slug as the console host/path identifier shown in the loading pill. */
 export function formatWorkspaceTarget(slug: string): string {
@@ -10,16 +11,21 @@ export function formatWorkspaceTarget(slug: string): string {
 }
 
 /**
- * Theme-aware console silhouette backdrop mirroring the new All-Projects Overview
- * dashboard, used behind `/workspace-setup` and workspace transition screens.
+ * Theme-aware console silhouette backdrop matching the active route's real layout
+ * (never flashing the old overview skeleton on project, logs, board, or settings pages).
  */
-export function ConsoleBackdropSkeleton() {
+export function ConsoleBackdropSkeleton({ pathname }: { pathname?: string }) {
+  const resolvedPath =
+    pathname ?? (typeof window !== "undefined" ? window.location.pathname : "");
+  const { section, projectSlug, projectTab } = parseConsolePath(resolvedPath);
+  const isFullBleed = section === "projects" && Boolean(projectSlug) && projectTab === "board";
+
   return (
     <div
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 flex overflow-hidden bg-background"
     >
-      {/* Skeleton sidebar matching AppShell navigation groups with CodeRabbit-style matrix shimmer */}
+      {/* Skeleton sidebar matching AppShell navigation groups with matrix shimmer */}
       <div className="hidden w-60 shrink-0 flex-col gap-3 p-3.5 lg:flex">
         {/* Workspace switcher */}
         <div className="flex items-center justify-between rounded-xl border border-sf-line/70 bg-sf-panel/60 px-2.5 py-2">
@@ -33,7 +39,7 @@ export function ConsoleBackdropSkeleton() {
         {/* Search shortcut bar */}
         <Skeleton className="h-8 w-full rounded-xl" delayMs={60} />
 
-        {/* Nav rows matching CodeRabbit's crisp icon dot + pill bar rhythm */}
+        {/* Nav rows */}
         <div className="mt-1 space-y-2.5">
           <div className="space-y-2">
             <Skeleton className="h-2.5 w-16 rounded-full" delayMs={80} />
@@ -45,7 +51,7 @@ export function ConsoleBackdropSkeleton() {
             ))}
           </div>
 
-          <div className="pt-2 space-y-2">
+          <div className="space-y-2 pt-2">
             <Skeleton className="h-2.5 w-18 rounded-full" delayMs={140} />
             {["w-30", "w-24", "w-28"].map((w, i) => (
               <div key={w} className="flex h-7 items-center gap-2.5 px-1">
@@ -55,7 +61,7 @@ export function ConsoleBackdropSkeleton() {
             ))}
           </div>
 
-          <div className="pt-2 space-y-2">
+          <div className="space-y-2 pt-2">
             <Skeleton className="h-2.5 w-14 rounded-full" delayMs={320} />
             {["w-28", "w-26", "w-22"].map((w, i) => (
               <div key={w} className="flex h-7 items-center gap-2.5 px-1">
@@ -79,7 +85,7 @@ export function ConsoleBackdropSkeleton() {
         </div>
       </div>
 
-      {/* Skeleton inset main canvas mirroring OverviewSkeleton */}
+      {/* Skeleton inset main canvas matching the actual target route */}
       <div className="flex flex-1 p-2 lg:pl-0">
         <div className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-sf-line bg-sf-canvas/70">
           {/* Top console breadcrumb bar */}
@@ -94,8 +100,14 @@ export function ConsoleBackdropSkeleton() {
             </div>
           </div>
 
-          <div className="flex flex-1 flex-col justify-between overflow-hidden px-5 py-4 sm:px-6">
-            <OverviewSkeleton />
+          <div
+            className={
+              isFullBleed
+                ? "flex flex-1 overflow-hidden"
+                : "flex flex-1 flex-col overflow-hidden px-4 py-4 sm:px-5 lg:px-6 lg:py-5"
+            }
+          >
+            <WorkspaceRouteSkeleton pathname={resolvedPath} />
           </div>
         </div>
       </div>
@@ -112,11 +124,14 @@ export function WorkspaceTransitionLoader({
   title = "Opening your workspace",
   description = "This takes a few seconds",
   workspaceTarget,
+  pathname,
 }: {
   title?: string;
   description?: string;
   /** Optional host/workspace identifier (e.g. `console.stepfield.dev/acme-prod`). */
   workspaceTarget?: string | null;
+  /** Route pathname used to render the matching backdrop skeleton without layout flash. */
+  pathname?: string;
 }) {
   return (
     <div
@@ -124,7 +139,7 @@ export function WorkspaceTransitionLoader({
       aria-live="polite"
       className="fixed inset-0 z-100 flex items-center justify-center bg-background text-foreground"
     >
-      <ConsoleBackdropSkeleton />
+      <ConsoleBackdropSkeleton pathname={pathname} />
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 bg-background/70 backdrop-blur-[1px]"

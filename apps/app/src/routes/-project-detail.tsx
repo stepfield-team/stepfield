@@ -9,9 +9,9 @@ import {
   toast,
 } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { lazyRouteComponent, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -21,16 +21,15 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { InfraCanvas } from "~/components/infra-board/infra-canvas";
 import { notifyBoardAction } from "~/components/infra-board/notify";
-import { PaginatedDeploymentsTable } from "~/components/paginated-deployments-table";
-import { PaginatedLogsTable } from "~/components/paginated-logs-table";
-import { ProjectAnalyticsPanel } from "~/components/project-analytics-panel";
-import { ProjectConnectionsPanel } from "~/components/project-connections-panel";
-import { ProjectSettingsPanel } from "~/components/project-settings-panel";
 import {
   CardListSkeleton,
+  ConnectionDetailSkeleton,
+  ConnectionsGridSkeleton,
+  DataTableSkeleton,
+  LogsStreamSkeleton,
   ProjectDetailSkeleton,
+  ProjectOverviewSkeleton,
   SpendChartSkeleton,
   TopologySkeleton,
 } from "~/components/section-skeletons";
@@ -40,13 +39,33 @@ import { api, ApiClientError } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildProjectPath, buildWorkspacePath } from "~/lib/workspace-routes";
 
-export type ProjectAnalyticsView =
-  | "overview"
-  | "api"
-  | "frontend"
-  | "database"
-  | "cache"
-  | "jobs";
+const InfraCanvas = lazyRouteComponent(
+  () => import("~/components/infra-board/infra-canvas"),
+  "InfraCanvas",
+);
+const ProjectOverview = lazyRouteComponent(() => import("~/components/project-overview"), "ProjectOverview");
+const ProjectAnalyticsPanel = lazyRouteComponent(
+  () => import("~/components/project-analytics-panel"),
+  "ProjectAnalyticsPanel",
+);
+const ProjectConnectionsPanel = lazyRouteComponent(
+  () => import("~/components/project-connections-panel"),
+  "ProjectConnectionsPanel",
+);
+const ProjectSettingsPanel = lazyRouteComponent(
+  () => import("~/components/project-settings-panel"),
+  "ProjectSettingsPanel",
+);
+const PaginatedLogsTable = lazyRouteComponent(
+  () => import("~/components/paginated-logs-table"),
+  "PaginatedLogsTable",
+);
+const PaginatedDeploymentsTable = lazyRouteComponent(
+  () => import("~/components/paginated-deployments-table"),
+  "PaginatedDeploymentsTable",
+);
+
+type ProjectAnalyticsView = import("~/lib/project-views").ProjectView;
 
 type ProjectTab =
   | "board"
@@ -157,13 +176,13 @@ export function ProjectDetailPage({
   const servicesQuery = useQuery({
     queryKey: ["services", orgId, resolvedProjectId],
     queryFn: () => api.listServices(orgId, resolvedProjectId!),
-    enabled: Boolean(orgId && resolvedProjectId && tab !== "board"),
+    enabled: Boolean(orgId && resolvedProjectId && (isAnalyticsView(tab) || tab === "logs" || tab === "settings")),
   });
 
   const incidentsQuery = useQuery({
     queryKey: ["incidents", orgId, resolvedProjectId],
     queryFn: () => api.listIncidents(orgId, resolvedProjectId!),
-    enabled: Boolean(orgId && resolvedProjectId && (tab === "incidents" || isAnalyticsView(tab))),
+    enabled: Boolean(orgId && resolvedProjectId && tab === "incidents"),
   });
 
   const spendQuery = useQuery({
@@ -263,24 +282,49 @@ export function ProjectDetailPage({
 
     const projectDeps = deploymentsQuery.data?.items ?? [];
     return (
-      <InfraCanvas
-        key={`${orgId}:${boardQuery.data.projectId}`}
-        fullBleed
-        orgId={orgId}
-        orgSlug={orgSlug}
-        projectId={boardQuery.data.projectId}
-        boardQueryKeyId={projectSlug}
-        board={boardQuery.data}
-        projectDeployments={projectDeps}
-        addDialogOpen={addServiceOpen}
-        onAddDialogOpenChange={setAddServiceOpen}
-        onNotice={notifyBoardAction}
-      />
+      <Suspense fallback={<TopologySkeleton fullBleed />}>
+        <InfraCanvas
+          key={`${orgId}:${boardQuery.data.projectId}`}
+          fullBleed
+          orgId={orgId}
+          orgSlug={orgSlug}
+          projectId={boardQuery.data.projectId}
+          boardQueryKeyId={projectSlug}
+          board={boardQuery.data}
+          projectDeployments={projectDeps}
+          addDialogOpen={addServiceOpen}
+          onAddDialogOpenChange={setAddServiceOpen}
+          onNotice={notifyBoardAction}
+        />
+      </Suspense>
     );
   }
 
+  function tabSkeleton(activeTab: ProjectTab) {
+    switch (activeTab) {
+      case "overview":
+        return <ProjectOverviewSkeleton />;
+      case "board":
+        return <TopologySkeleton fullBleed />;
+      case "deployments":
+        return <DataTableSkeleton rows={8} cols={5} />;
+      case "logs":
+        return <LogsStreamSkeleton rows={12} />;
+      case "incidents":
+        return <CardListSkeleton rows={4} />;
+      case "connections":
+        return <ConnectionsGridSkeleton />;
+      case "spend":
+        return <SpendChartSkeleton />;
+      case "settings":
+        return <ConnectionDetailSkeleton />;
+      default:
+        return <ProjectDetailSkeleton />;
+    }
+  }
+
   if (waitingForAuth || (projectQuery.isPending && !projectQuery.isError)) {
-    return <ProjectDetailSkeleton />;
+    return tabSkeleton(tab);
   }
 
   if (projectQuery.isError && projectErrStatus !== 404) {
@@ -325,66 +369,79 @@ export function ProjectDetailPage({
   const projectSvcs = servicesQuery.data?.items ?? [];
   const projectIncs = incidentsQuery.data?.items ?? [];
   const initialRouteFilter = parseRouteParam(searchStr);
+  const initialServiceId = new URLSearchParams(searchStr).get("service") || "all";
 
   return (
     <div className="space-y-5">
-      {/* Project Overview & Inline Detected-Stack Tabs */}
-      {isAnalyticsView(tab) && orgId ? (
-        <ProjectAnalyticsPanel
-          key={project.id}
-          view={tab}
-          onChangeView={(nextView) => {
-            void navigate({
-              href: buildProjectPath(orgSlug, projectSlug, nextView),
-              replace: true,
-            });
-          }}
-          orgId={orgId}
-          orgSlug={orgSlug}
-          projectSlug={projectSlug}
-          projectId={project.id}
-          projectName={project.name}
-          services={projectSvcs}
-          deployments={projectDeps}
-          pollIntervalSeconds={project.settings?.pollIntervalSeconds ?? 30}
-          onOpenAddService={() => openBoardTab(true)}
-        />
+      {tab === "overview" && orgId ? (
+        <Suspense fallback={<ProjectOverviewSkeleton />}>
+          <ProjectOverview
+            key={project.id}
+            orgId={orgId}
+            orgSlug={orgSlug}
+            project={project}
+            servicesQuery={servicesQuery}
+            deploymentsQuery={deploymentsQuery}
+            onAddService={() => openBoardTab(true)}
+          />
+        </Suspense>
+      ) : isAnalyticsView(tab) && orgId ? (
+        <Suspense fallback={<ProjectDetailSkeleton />}>
+          <ProjectAnalyticsPanel
+            key={project.id}
+            view={tab}
+            orgId={orgId}
+            orgSlug={orgSlug}
+            projectSlug={projectSlug}
+            projectId={project.id}
+            projectName={project.name}
+            services={projectSvcs}
+            deployments={projectDeps}
+            pollIntervalSeconds={project.settings?.pollIntervalSeconds ?? 30}
+            onOpenAddService={() => openBoardTab(true)}
+          />
+        </Suspense>
       ) : null}
 
       {/* Scoped Project Deployments (Server-Side Paginated) */}
       {tab === "deployments" && orgId ? (
-        <PaginatedDeploymentsTable
-          key={`deps:${project.id}`}
-          orgId={orgId}
-          projectId={project.id}
-          title="Deployments"
-          subtitle={`Tracked releases for ${project.name}`}
-          headerAction={
-            <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
-              <Plus className="size-3.5" aria-hidden />
-              Map service
-            </Button>
-          }
-          emptyAction={
-            <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
-              <Plus className="size-3.5" aria-hidden />
-              Map services on Infra Board
-            </Button>
-          }
-        />
+        <Suspense fallback={<DataTableSkeleton rows={8} cols={5} />}>
+          <PaginatedDeploymentsTable
+            key={`deps:${project.id}`}
+            orgId={orgId}
+            projectId={project.id}
+            title="Deployments"
+            subtitle={`Tracked releases for ${project.name}`}
+            headerAction={
+              <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
+                <Plus className="size-3.5" aria-hidden />
+                Map service
+              </Button>
+            }
+            emptyAction={
+              <Button variant="primary" size="sm" onClick={() => openBoardTab(true)}>
+                <Plus className="size-3.5" aria-hidden />
+                Map services on Infra Board
+              </Button>
+            }
+          />
+        </Suspense>
       ) : null}
 
       {/* Scoped Project Logs (ClickHouse-Backed & Paginated) */}
       {tab === "logs" && orgId ? (
-        <PaginatedLogsTable
-          key={`logs:${project.id}:${initialRouteFilter}`}
-          orgId={orgId}
-          projectId={project.id}
-          initialRoutePattern={initialRouteFilter}
-          services={projectSvcs}
-          title="Logs"
-          subtitle={`Redacted runtime and build logs indexed for ${project.name}`}
-        />
+        <Suspense fallback={<LogsStreamSkeleton rows={12} />}>
+          <PaginatedLogsTable
+            key={`logs:${project.id}:${initialServiceId}:${initialRouteFilter}`}
+            orgId={orgId}
+            projectId={project.id}
+            initialRoutePattern={initialRouteFilter}
+            initialServiceId={initialServiceId}
+            services={projectSvcs}
+            title="Logs"
+            subtitle={`Redacted runtime and build logs indexed for ${project.name}`}
+          />
+        </Suspense>
       ) : null}
 
       {/* Scoped Project Incidents */}
@@ -474,27 +531,31 @@ export function ProjectDetailPage({
 
       {/* Scoped Project Connections */}
       {tab === "connections" && orgId ? (
-        <ProjectConnectionsPanel
-          key={`conns:${project.id}`}
-          orgId={orgId}
-          orgSlug={orgSlug}
-          projectId={project.id}
-          projectName={project.name}
-          onOpenBoardAdd={() => openBoardTab(true)}
-        />
+        <Suspense fallback={<ConnectionsGridSkeleton />}>
+          <ProjectConnectionsPanel
+            key={`conns:${project.id}`}
+            orgId={orgId}
+            orgSlug={orgSlug}
+            projectId={project.id}
+            projectName={project.name}
+            onOpenBoardAdd={() => openBoardTab(true)}
+          />
+        </Suspense>
       ) : null}
 
       {/* Tab 5: Project Settings */}
       {tab === "settings" && orgId ? (
-        <ProjectSettingsPanel
-          key={project.id}
-          orgId={orgId}
-          project={project}
-          projectSlug={projectSlug}
-          services={projectSvcs}
-          onOpenBoardAdd={() => openBoardTab(true)}
-          onRequestDelete={() => setDeleteOpen(true)}
-        />
+        <Suspense fallback={<ConnectionDetailSkeleton />}>
+          <ProjectSettingsPanel
+            key={project.id}
+            orgId={orgId}
+            project={project}
+            projectSlug={projectSlug}
+            services={projectSvcs}
+            onOpenBoardAdd={() => openBoardTab(true)}
+            onRequestDelete={() => setDeleteOpen(true)}
+          />
+        </Suspense>
       ) : null}
 
       {/* Project-Scoped Spend */}

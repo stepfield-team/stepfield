@@ -512,6 +512,10 @@ if (env.STEPFIELD_AUTO_MIGRATE) {
         baselined: result.baselined,
       });
     } catch (err) {
+      if (!isProduction && err instanceof Error && err.message.includes("ECONNREFUSED") &&
+          ["127.0.0.1", "localhost", "[::1]"].includes(new URL(env.DATABASE_URL).hostname)) {
+        console.error("Local PostgreSQL is unavailable. Start Docker, run pnpm dev:infra, then restart pnpm dev.");
+      }
       logJson("error", {
         msg: "db_migrations_failed",
         migrationsFolder,

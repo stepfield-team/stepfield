@@ -184,6 +184,90 @@ export const DeploymentSchema = z.object({
 });
 export type Deployment = z.infer<typeof DeploymentSchema>;
 
+export const ReleaseScopeSchema = z.enum([
+  "fullstack",
+  "frontend",
+  "backend",
+  "multi_service",
+  "repo_only",
+  "manual",
+]);
+export type ReleaseScope = z.infer<typeof ReleaseScopeSchema>;
+
+export const ReleaseServiceStateSchema = z.object({
+  serviceId: z.string(),
+  serviceName: z.string(),
+  serviceKind: ServiceKindSchema,
+  provider: ProviderIdSchema,
+  status: DeploymentStatusSchema,
+  role: z.enum(["deployed", "unchanged"]),
+  deploymentId: z.string().nullable(),
+  commitSha: z.string().nullable(),
+  shortSha: z.string().nullable(),
+  durationMs: z.number().int().nullable(),
+  url: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+});
+export type ReleaseServiceState = z.infer<typeof ReleaseServiceStateSchema>;
+
+export const ActiveServiceVersionSchema = z.object({
+  serviceId: z.string(),
+  serviceName: z.string(),
+  serviceKind: ServiceKindSchema,
+  provider: ProviderIdSchema,
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  commitSha: z.string().nullable(),
+  shortSha: z.string().nullable(),
+  branch: z.string().nullable(),
+  status: DeploymentStatusSchema,
+  url: z.string().nullable(),
+  startedAt: z.string(),
+});
+export type ActiveServiceVersion = z.infer<typeof ActiveServiceVersionSchema>;
+
+export const ReleaseGroupSchema = z.object({
+  groupKey: z.string(),
+  commitSha: z.string().nullable(),
+  shortSha: z.string().nullable(),
+  commitMessage: z.string().nullable(),
+  branch: z.string().nullable(),
+  environment: z.string(),
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  scope: ReleaseScopeSchema,
+  status: DeploymentStatusSchema,
+  isPartial: z.boolean(),
+  deployedCount: z.number().int(),
+  totalComputeCount: z.number().int(),
+  failedCount: z.number().int(),
+  buildingCount: z.number().int(),
+  totalDurationMs: z.number().int().nullable(),
+  hasGithubEvent: z.boolean(),
+  githubUrl: z.string().nullable(),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+  services: z.array(ReleaseServiceStateSchema),
+});
+export type ReleaseGroup = z.infer<typeof ReleaseGroupSchema>;
+
+export const ReleaseGroupsResponseSchema = z.object({
+  items: z.array(ReleaseGroupSchema),
+  activeVersions: z.array(ActiveServiceVersionSchema),
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1),
+  total: z.number().int().min(0),
+  totalPages: z.number().int().min(1),
+  countsByStatus: z.object({
+    all: z.number().int(),
+    ready: z.number().int(),
+    building: z.number().int(),
+    error: z.number().int(),
+  }),
+});
+export type ReleaseGroupsResponse = z.infer<typeof ReleaseGroupsResponseSchema>;
+
 export const IncidentSeveritySchema = z.enum(["critical", "warning", "info"]);
 export const IncidentStatusSchema = z.enum(["open", "investigating", "resolved"]);
 

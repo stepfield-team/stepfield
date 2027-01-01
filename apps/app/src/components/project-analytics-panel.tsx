@@ -7,7 +7,6 @@ import type {
 } from "@stepfield/contracts";
 import {
   Button,
-  SegmentedTabs,
   Skeleton,
   Tooltip,
   TooltipContent,
@@ -77,46 +76,13 @@ import {
 import { api } from "~/lib/api";
 import { CONSOLE_CONFIG } from "~/lib/config";
 import { buildProjectPath, buildWorkspacePath } from "~/lib/workspace-routes";
-import type { ProjectAnalyticsView } from "~/routes/-project-detail";
+import { matchesView, type ProjectView as ProjectAnalyticsView } from "~/lib/project-views";
 
 function filterServicesForView(
   view: ProjectAnalyticsView,
   services: readonly Service[],
 ): Service[] {
-  const runtime = services.filter((s) => s.kind !== "repo");
-  switch (view) {
-    case "api":
-      return runtime.filter((s) => s.kind === "api" || s.kind === "fullstack");
-    case "frontend":
-      return runtime.filter(
-        (s) => s.kind === "frontend" || s.kind === "fullstack" || s.kind === "dns",
-      );
-    case "database":
-      return runtime.filter((s) => s.kind === "database");
-    case "cache":
-      return runtime.filter((s) => s.kind === "cache");
-    case "jobs":
-      return runtime.filter((s) => s.kind === "queue" || s.kind === "worker");
-    default:
-      return runtime;
-  }
-}
-
-function viewHeading(view: ProjectAnalyticsView, projectName: string): string {
-  switch (view) {
-    case "api":
-      return "API";
-    case "frontend":
-      return "Frontend";
-    case "database":
-      return "Database";
-    case "cache":
-      return "Cache";
-    case "jobs":
-      return "Jobs";
-    default:
-      return projectName;
-  }
+  return services.filter((service) => matchesView(view, service.kind));
 }
 
 function rangePhrase(sel: DateRangeSelection): string {
@@ -390,7 +356,6 @@ function computePrimaryTrend(
 
 export function ProjectAnalyticsPanel({
   view,
-  onChangeView,
   orgId,
   orgSlug,
   projectSlug,
@@ -402,7 +367,6 @@ export function ProjectAnalyticsPanel({
   onOpenAddService,
 }: {
   view: ProjectAnalyticsView;
-  onChangeView: (next: ProjectAnalyticsView) => void;
   orgId: string;
   orgSlug: string;
   projectSlug: string;
@@ -530,28 +494,6 @@ export function ProjectAnalyticsPanel({
     () => new Set(scopedServices.map((s) => s.id)),
     [scopedServices],
   );
-
-  // Build inline horizontal tabs directly from detected services on this project's board
-  const stackTabs = useMemo(() => {
-    const runtime = services.filter((s) => s.kind !== "repo");
-    const tabs: Array<{ id: ProjectAnalyticsView; label: string; count?: number }> = [
-      { id: "overview", label: "Overview", count: runtime.length || undefined },
-    ];
-    const apiCount = runtime.filter((s) => s.kind === "api" || s.kind === "fullstack").length;
-    const feCount = runtime.filter(
-      (s) => s.kind === "frontend" || s.kind === "fullstack" || s.kind === "dns",
-    ).length;
-    const dbCount = runtime.filter((s) => s.kind === "database").length;
-    const cacheCount = runtime.filter((s) => s.kind === "cache").length;
-    const jobsCount = runtime.filter((s) => s.kind === "queue" || s.kind === "worker").length;
-
-    if (apiCount > 0) tabs.push({ id: "api", label: "API", count: apiCount });
-    if (feCount > 0) tabs.push({ id: "frontend", label: "Frontend", count: feCount });
-    if (dbCount > 0) tabs.push({ id: "database", label: "Database", count: dbCount });
-    if (cacheCount > 0) tabs.push({ id: "cache", label: "Cache", count: cacheCount });
-    if (jobsCount > 0) tabs.push({ id: "jobs", label: "Jobs", count: jobsCount });
-    return tabs;
-  }, [services]);
 
   const scopedContainers = useMemo(() => {
     const allContainers = summary?.containers ?? [];
@@ -1195,7 +1137,6 @@ export function ProjectAnalyticsPanel({
 
   return (
     <div className="@container space-y-4">
-      {/* Single-Row Header: Static Heading Left, Tabs + Date Range + Rectangular Actions Right */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line pb-3">
         <div className="min-w-0">
           <h1 className="truncate text-[18px]/tight font-semibold tracking-[-0.02em] text-foreground">
@@ -1207,16 +1148,6 @@ export function ProjectAnalyticsPanel({
         </div>
 
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-          {stackTabs.length > 1 ? (
-            <SegmentedTabs
-              ariaLabel="Detected stack layers"
-              size="sm"
-              items={stackTabs}
-              value={view}
-              onValueChange={onChangeView}
-            />
-          ) : null}
-
           <DateRangePicker
             value={dateSelection}
             onChange={handleDateSelectionChange}

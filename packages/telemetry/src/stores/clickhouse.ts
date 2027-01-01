@@ -795,6 +795,9 @@ export function createClickHouseStore(options: {
       const safeNum = (v: unknown): number | null =>
         typeof v === "number" && Number.isFinite(v) ? Number(v.toFixed(1)) : null;
 
+      const LONG_LIVED_ROUTE_RE =
+        /(?:^|\/)(?:inngest|stream|sse|events|ws|websocket|mcp)(?:$|\/)/i;
+
       return rows.map((r) => {
         const p95 = safeNum(r.p95_ms);
         const baseP95 = safeNum(r.baseline_p95_ms);
@@ -802,10 +805,17 @@ export function createClickHouseStore(options: {
           p95 !== null && baseP95 !== null && baseP95 > 5
             ? Math.round(((p95 - baseP95) / baseP95) * 100)
             : null;
+        const highErrorRate = Boolean(
+          r.request_count >= 5 && r.count_5xx / r.request_count >= 0.05,
+        );
+        const isLongLived = LONG_LIVED_ROUTE_RE.test(r.route_pattern);
+        const latencyRegressed = Boolean(
+          !isLongLived &&
+            ((p95 !== null && p95 >= 500 && deltaPct !== null && deltaPct >= 150) ||
+              (p95 !== null && p95 >= 1500)),
+        );
         const isRegressed = Boolean(
-          (p95 !== null && p95 >= 500 && deltaPct !== null && deltaPct >= 150) ||
-          (p95 !== null && p95 >= 1500) ||
-          (r.request_count >= 5 && r.count_5xx / r.request_count >= 0.05),
+          latencyRegressed || highErrorRate || (isLongLived && r.count_5xx >= 3),
         );
 
         return {

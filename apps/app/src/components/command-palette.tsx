@@ -2,15 +2,7 @@ import { McpAgent } from "@stepfield/icons/McpAgent";
 import type { Project } from "@stepfield/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  Database,
-  Globe,
-  Layers,
-  MonitorSmartphone,
-  Search as LucideSearch,
-  Timer,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
 import Add from "reicon-react/icons/Add";
 import Coins from "reicon-react/icons/Coins";
 import CreditCard from "reicon-react/icons/CreditCard";
@@ -25,6 +17,7 @@ import Settings from "reicon-react/icons/Settings";
 import Warning from "reicon-react/icons/Warning";
 import { api } from "~/lib/api";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
+import { HorizontalScrollRail } from "./horizontal-scroll-rail";
 
 type IconComponent = ComponentType<{
   size?: number | string;
@@ -101,168 +94,174 @@ interface PaletteItem {
 }
 
 function CommandEmptyGridArt() {
+  const uid = useId().replace(/:/g, "");
+  const gridCols = [46, 92, 138, 184, 230, 276, 322, 368];
+  const gridRows = [46, 92, 138, 184];
+
   return (
     <div
-      className="relative flex h-full w-full items-center justify-center overflow-hidden select-none"
+      className="flex h-full w-full items-center justify-center overflow-hidden px-3 py-2 select-none"
       aria-label="Type to search projects, deployments, incidents, and connections"
     >
-      {/* Fading architectural 9x5 grid canvas */}
-      <div className="relative h-[230px] w-[414px] max-w-full">
-        {/* Background grid lines with radial edge fade */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            backgroundImage:
-              "linear-gradient(to right, var(--sf-line) 1px, transparent 1px), linear-gradient(to bottom, var(--sf-line) 1px, transparent 1px)",
-            backgroundSize: "46px 46px",
-            maskImage:
-              "radial-gradient(ellipse 76% 78% at 50% 50%, black 42%, transparent 98%)",
-            WebkitMaskImage:
-              "radial-gradient(ellipse 76% 78% at 50% 50%, black 42%, transparent 98%)",
-          }}
+      {/* Pure fluid SVG renders at the exact fitted scale on frame 0 — zero resize jump */}
+      <svg
+        viewBox="0 0 414 230"
+        preserveAspectRatio="xMidYMid meet"
+        className="block h-full max-h-[230px] w-full max-w-[414px]"
+        aria-hidden="true"
+      >
+        <defs>
+          <radialGradient id={`cmd-mask-grad-${uid}`} cx="50%" cy="50%" r="52%">
+            <stop offset="48%" stopColor="white" stopOpacity="1" />
+            <stop offset="100%" stopColor="white" stopOpacity="0" />
+          </radialGradient>
+          <mask id={`cmd-grid-mask-${uid}`}>
+            <rect width="414" height="230" fill={`url(#cmd-mask-grad-${uid})`} />
+          </mask>
+          <radialGradient id={`cmd-glow-${uid}`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        {/* Fading architectural 9x5 grid lines */}
+        <g mask={`url(#cmd-grid-mask-${uid})`} stroke="var(--sf-line)" strokeWidth="1">
+          {gridCols.map((x) => (
+            <line key={`v-${x}`} x1={x} y1={0} x2={x} y2={230} />
+          ))}
+          {gridRows.map((y) => (
+            <line key={`h-${y}`} x1={0} y1={y} x2={414} y2={y} />
+          ))}
+        </g>
+
+        {/* Center 3x3 clearing */}
+        <rect
+          x="138"
+          y="46"
+          width="138"
+          height="138"
+          fill="var(--sf-popover)"
+          stroke="var(--sf-line)"
+          strokeWidth="1"
         />
 
-        {/* Center 3x3 clearing covering interior grid lines */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[46px] left-[138px] flex h-[138px] w-[138px] items-center justify-center border border-sf-line bg-sf-popover"
+        {/* Soft center accent glow */}
+        <circle cx="207" cy="115" r="64" fill={`url(#cmd-glow-${uid})`} />
+
+        {/* Prominent central accent search tile */}
+        <rect
+          x="165"
+          y="73"
+          width="84"
+          height="84"
+          fill="var(--sf-control)"
+          stroke="var(--accent)"
+          strokeOpacity="0.6"
+          strokeWidth="1"
+        />
+        <g
+          transform="translate(191, 99)"
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         >
-          {/* Prominent central accent search tile */}
-          <div className="flex size-[84px] items-center justify-center border border-accent/55 bg-sf-control/90 shadow-[0_0_30px_-12px_color-mix(in_srgb,var(--accent)_45%,transparent)]">
-            <LucideSearch
-              className="size-8 text-accent"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </div>
-        </div>
+          <circle cx="14" cy="14" r="10.5" />
+          <line x1="21.5" y1="21.5" x2="29" y2="29" />
+        </g>
 
         {/* Left 5 icon tiles */}
-        {/* Col 2, Row 1: Diamond */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[5px] left-[51px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <svg
-            viewBox="0 0 20 20"
-            className="size-4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          >
-            <rect x="6" y="6" width="8" height="8" transform="rotate(45 10 10)" />
-          </svg>
-        </div>
-
-        {/* Col 3, Row 2: List + key */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[51px] left-[97px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <svg
-            viewBox="0 0 20 20"
-            className="size-4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M3.5 5.5h8.5M3.5 9.5h6M3.5 13.5h4.5" />
-            <circle cx="13.5" cy="12" r="2.2" />
-            <path d="M12 13.6 9.8 15.8M10.7 14.9l1.1 1.1" />
-          </svg>
-        </div>
-
-        {/* Col 1, Row 3: Dashed hexagon */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[97px] left-[28px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <svg
-            viewBox="0 0 20 20"
-            className="size-4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray="2.5 2.5"
-          >
-            <polygon points="10,2.5 16.5,6.25 16.5,13.75 10,17.5 3.5,13.75 3.5,6.25" />
-          </svg>
-        </div>
-
-        {/* Col 3, Row 4: Stacked layers */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[143px] left-[97px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <Layers className="size-4" strokeWidth={1.6} />
-        </div>
-
-        {/* Col 2, Row 5: Devices */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[189px] left-[51px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <MonitorSmartphone className="size-4" strokeWidth={1.6} />
-        </div>
-
+        <g fill="var(--sf-control)" stroke="var(--sf-line-strong)" strokeWidth="1">
+          <rect x="51" y="5" width="36" height="36" />
+          <rect x="97" y="51" width="36" height="36" />
+          <rect x="28" y="97" width="36" height="36" />
+          <rect x="97" y="143" width="36" height="36" />
+          <rect x="51" y="189" width="36" height="36" />
+        </g>
         {/* Right 5 icon tiles */}
-        {/* Col 7, Row 2: Stopwatch */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[51px] left-[281px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <Timer className="size-4" strokeWidth={1.6} />
-        </div>
+        <g fill="var(--sf-control)" stroke="var(--sf-line-strong)" strokeWidth="1">
+          <rect x="281" y="51" width="36" height="36" />
+          <rect x="327" y="5" width="36" height="36" />
+          <rect x="350" y="97" width="36" height="36" />
+          <rect x="281" y="143" width="36" height="36" />
+          <rect x="327" y="189" width="36" height="36" />
+        </g>
 
-        {/* Col 8, Row 1: 3-hexagon cluster */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[5px] left-[327px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
+        {/* Tile glyphs */}
+        <g
+          fill="none"
+          stroke="var(--foreground)"
+          strokeOpacity="0.82"
+          strokeWidth="1.45"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         >
-          <svg
-            viewBox="0 0 20 20"
-            className="size-4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            strokeLinejoin="round"
-          >
-            <polygon points="10,3 12.6,4.5 12.6,7.5 10,9 7.4,7.5 7.4,4.5" />
-            <polygon points="6.6,9.5 9.2,11 9.2,14 6.6,15.5 4,14 4,11" />
-            <polygon points="13.4,9.5 16,11 16,14 13.4,15.5 10.8,14 10.8,11" />
-          </svg>
-        </div>
+          {/* Diamond (51,5) */}
+          <rect x="65" y="19" width="8" height="8" transform="rotate(45 69 23)" />
 
-        {/* Col 9, Row 3: Globe */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[97px] left-[350px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <Globe className="size-4" strokeWidth={1.6} />
-        </div>
+          {/* List + key (97,51) */}
+          <g transform="translate(107, 61)">
+            <path d="M1.5 3.5h8.5M1.5 7.5h6M1.5 11.5h4.5" />
+            <circle cx="11.5" cy="10" r="2.2" />
+            <path d="M10 11.6 7.8 13.8M8.7 12.9l1.1 1.1" />
+          </g>
 
-        {/* Col 7, Row 4: Globe */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[143px] left-[281px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <Globe className="size-4" strokeWidth={1.6} />
-        </div>
+          {/* Dashed hexagon (28,97) */}
+          <polygon
+            points="46,107.5 52.5,111.25 52.5,118.75 46,122.5 39.5,118.75 39.5,111.25"
+            strokeDasharray="2.4 2.4"
+          />
 
-        {/* Col 8, Row 5: Database */}
-        <div
-          aria-hidden="true"
-          className="absolute top-[189px] left-[327px] flex size-[36px] items-center justify-center border border-sf-line-strong bg-sf-control text-foreground/85"
-        >
-          <Database className="size-4" strokeWidth={1.6} />
-        </div>
-      </div>
+          {/* Stacked layers (97,143) */}
+          <g transform="translate(107, 153)">
+            <polygon points="8,1.5 14.5,5 8,8.5 1.5,5" />
+            <polyline points="1.5,8.5 8,12 14.5,8.5" />
+            <polyline points="1.5,12 8,15.5 14.5,12" />
+          </g>
+
+          {/* Devices (51,189) */}
+          <g transform="translate(61, 199)">
+            <rect x="1" y="2.5" width="11" height="8" rx="1.2" />
+            <path d="M4.5 13.5h4" />
+            <rect x="10.5" y="7" width="4.5" height="7" rx="1" fill="var(--sf-control)" />
+          </g>
+
+          {/* Stopwatch (281,51) */}
+          <g transform="translate(291, 61)">
+            <circle cx="8" cy="9.5" r="5.5" />
+            <path d="M8 9.5V6.8M6 2h4M12.5 4.5l1.2-1.2" />
+          </g>
+
+          {/* 3-hexagon cluster (327,5) */}
+          <g transform="translate(337, 15)">
+            <polygon points="8,1 10.6,2.5 10.6,5.5 8,7 5.4,5.5 5.4,2.5" />
+            <polygon points="4.6,7.5 7.2,9 7.2,12 4.6,13.5 2,12 2,9" />
+            <polygon points="11.4,7.5 14,9 14,12 11.4,13.5 8.8,12 8.8,9" />
+          </g>
+
+          {/* Globe 1 (350,97) */}
+          <g transform="translate(360, 107)">
+            <circle cx="8" cy="8" r="6" />
+            <ellipse cx="8" cy="8" rx="2.6" ry="6" />
+            <line x1="2" y1="8" x2="14" y2="8" />
+          </g>
+
+          {/* Globe 2 (281,143) */}
+          <g transform="translate(291, 153)">
+            <circle cx="8" cy="8" r="6" />
+            <ellipse cx="8" cy="8" rx="2.6" ry="6" />
+            <line x1="2" y1="8" x2="14" y2="8" />
+          </g>
+
+          {/* Database (327,189) */}
+          <g transform="translate(337, 199)">
+            <ellipse cx="8" cy="3.5" rx="5.5" ry="2.2" />
+            <path d="M2.5 3.5v9c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2v-9" />
+            <path d="M2.5 8c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2" />
+          </g>
+        </g>
+      </svg>
     </div>
   );
 }
@@ -522,7 +521,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-[13vh] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-3 pt-[8vh] backdrop-blur-xs sm:px-4 sm:pt-[13vh]"
       onClick={() => onOpenChange(false)}
     >
       <div
@@ -561,36 +560,40 @@ export function CommandPalette({
         </div>
 
         {/* Filter pills row */}
-        <div
-          role="group"
-          aria-label="Filter search results"
-          className="flex items-center gap-1.5 overflow-x-auto border-b border-sf-line px-4 pb-3"
-        >
-          {FILTERS.map((filter) => {
-            const active = activeFilter === filter.id;
-            return (
-              <button
-                key={filter.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setActiveFilter(filter.id);
-                  inputRef.current?.focus();
-                }}
-                className={`h-7 shrink-0 cursor-pointer rounded-lg px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? "bg-foreground text-background"
-                    : "border border-sf-line bg-transparent text-foreground/85 hover:border-sf-line-strong hover:bg-sf-hover"
-                }`}
-              >
-                {filter.label}
-              </button>
-            );
-          })}
+        <div className="border-b border-sf-line pb-3">
+          <HorizontalScrollRail
+            role="group"
+            ariaLabel="Filter search results"
+            prevLabel="Previous filters"
+            nextLabel="More filters"
+            railClassName="scroll-px-9 gap-1.5 px-4 py-0.5"
+          >
+            {FILTERS.map((filter) => {
+              const active = activeFilter === filter.id;
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setActiveFilter(filter.id);
+                    inputRef.current?.focus();
+                  }}
+                  className={`h-7 shrink-0 cursor-pointer rounded-lg px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? "bg-foreground text-background"
+                      : "border border-sf-line bg-transparent text-foreground/85 hover:border-sf-line-strong hover:bg-sf-hover"
+                  }`}
+                >
+                  {filter.label}
+                </button>
+              );
+            })}
+          </HorizontalScrollRail>
         </div>
 
         {/* Results / empty state viewport */}
-        <div className="h-76 overflow-y-auto p-2">
+        <div className="h-56 overflow-y-auto p-2 sm:h-76">
           {showEmptyPrompt ? (
             <CommandEmptyGridArt />
           ) : results.length === 0 && isFetching ? (

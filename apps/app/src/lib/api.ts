@@ -15,6 +15,7 @@ import type {
   AnalyticsGranularity,
   AnalyticsRange,
   AnalyticsSummary,
+  OverviewPulse,
   AuditEvent,
   BillingCycle,
   BillingSummary,
@@ -373,6 +374,34 @@ export const api = {
 
   getTopology: (orgId?: string, projectId?: string | null) =>
     apiRequest<TopologyResponse>(withProject("/api/v1/topology", projectId), {}, orgId),
+  listReleases: (
+    orgId?: string,
+    projectId?: string | null,
+    opts: {
+      status?: string | null;
+      scope?: string | null;
+      provider?: string | null;
+      environment?: string | null;
+      search?: string | null;
+      page?: number;
+      pageSize?: number;
+    } = {},
+  ) => {
+    const extra: Record<string, string | number> = {};
+    if (opts.page !== undefined) extra.page = opts.page;
+    if (opts.pageSize !== undefined) extra.pageSize = opts.pageSize;
+    if (opts.status && opts.status !== "all") extra.status = opts.status;
+    if (opts.scope && opts.scope !== "all") extra.scope = opts.scope;
+    if (opts.provider && opts.provider !== "all") extra.provider = opts.provider;
+    if (opts.environment && opts.environment !== "all") extra.environment = opts.environment;
+    if (opts.search && opts.search.trim()) extra.search = opts.search.trim();
+    return apiRequest<import("@stepfield/contracts").ReleaseGroupsResponse>(
+      withProject("/api/v1/releases", projectId, extra),
+      {},
+      orgId,
+    );
+  },
+
   listDeployments: (
     orgId?: string,
     projectId?: string | null,
@@ -517,6 +546,12 @@ export const api = {
     ),
 
   // Unified Analytics (All Projects Combined & Project-Wise)
+  getOverviewPulse: (projectId?: string | null, orgId?: string) =>
+    apiRequest<OverviewPulse>(
+      withProject("/api/v1/analytics/summary", projectId, { range: "7d", view: "overview" }),
+      {},
+      orgId,
+    ),
   getAnalyticsSummary: (
     range: AnalyticsRange | "auto" = "auto",
     projectId?: string | null,

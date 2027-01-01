@@ -15,6 +15,8 @@ import {
   detectTelemetrySpikes,
   normalizeConnectorSamples,
   normalizeLogBatch,
+  queryMetricRanges,
+  type VmSeriesResult,
   type DetectedSpike,
   type NormalizedLogEvent,
   type NormalizedMetricPoint,
@@ -242,15 +244,8 @@ async function runSpikeDetectionForOrg(
   const lookbackStartMs = nowMs - 6 * 3_600_000;
   const serviceIds = orgSvcs.map((s) => s.id);
 
-  const fetchRangeBySvc = async (
-    metric: Parameters<typeof api.telemetry.vm.buildScopedSelector>[0],
-  ): Promise<Map<string, number[]>> => {
+  function valuesByService(res: VmSeriesResult[]) {
     const map = new Map<string, number[]>();
-    if (!vmConfigured) return map;
-    const selector = api.telemetry.vm.buildScopedSelector(metric, organizationId, serviceIds);
-    const res = await api.telemetry.vm
-      .queryRange(selector, lookbackStartMs, nowMs, 300)
-      .catch(() => []);
     for (const s of res) {
       const sid = s.metric.service_id;
       if (!sid) continue;
@@ -260,41 +255,30 @@ async function runSpikeDetectionForOrg(
       );
     }
     return map;
-  };
+  }
 
-  const [
-    cpuMap,
-    memPctMap,
-    diskPctMap,
-    dbCpuMap,
-    dbConnMap,
-    dbConnMaxMap,
-    dbHitMap,
-    dbDeadlockMap,
-    dbTxidMap,
-    cacheHitMap,
-    cacheOpsMap,
-    cacheP99Map,
-    cacheMemMap,
-    cacheLimitMap,
-    http5xxMap,
-    routeStats,
-  ] = await Promise.all([
-    fetchRangeBySvc("sf_compute_cpu_pct"),
-    fetchRangeBySvc("sf_compute_memory_pct"),
-    fetchRangeBySvc("sf_compute_disk_pct"),
-    fetchRangeBySvc("sf_db_cpu_pct"),
-    fetchRangeBySvc("sf_db_connections_active"),
-    fetchRangeBySvc("sf_db_connections_max"),
-    fetchRangeBySvc("sf_db_cache_hit_pct"),
-    fetchRangeBySvc("sf_db_deadlocks"),
-    fetchRangeBySvc("sf_db_txid_exhaustion_pct"),
-    fetchRangeBySvc("sf_cache_hit_pct"),
-    fetchRangeBySvc("sf_cache_ops"),
-    fetchRangeBySvc("sf_cache_latency_p99_ms"),
-    fetchRangeBySvc("sf_cache_memory_bytes"),
-    fetchRangeBySvc("sf_cache_memory_limit_bytes"),
-    fetchRangeBySvc("sf_http_5xx"),
+  const [ranges, routeStats] = await Promise.all([
+    queryMetricRanges(
+      vmConfigured ? api.telemetry.vm : null,
+      { orgId: organizationId, serviceIds, startMs: lookbackStartMs, endMs: nowMs, stepSeconds: 300 },
+      {
+        cpu: "sf_compute_cpu_pct",
+        memPct: "sf_compute_memory_pct",
+        diskPct: "sf_compute_disk_pct",
+        dbCpu: "sf_db_cpu_pct",
+        dbConn: "sf_db_connections_active",
+        dbConnMax: "sf_db_connections_max",
+        dbHit: "sf_db_cache_hit_pct",
+        dbDeadlock: "sf_db_deadlocks",
+        dbTxid: "sf_db_txid_exhaustion_pct",
+        cacheHit: "sf_cache_hit_pct",
+        cacheOps: "sf_cache_ops",
+        cacheP99: "sf_cache_latency_p99_ms",
+        cacheMem: "sf_cache_memory_bytes",
+        cacheLimit: "sf_cache_memory_limit_bytes",
+        http5xx: "sf_http_5xx",
+      },
+    ),
     chConfigured
       ? api.telemetry.clickhouse
           .queryRouteStats({
@@ -308,6 +292,22 @@ async function runSpikeDetectionForOrg(
           .catch(() => [])
       : Promise.resolve([]),
   ]);
+
+  const cpuMap = valuesByService(ranges.cpu);
+  const memPctMap = valuesByService(ranges.memPct);
+  const diskPctMap = valuesByService(ranges.diskPct);
+  const dbCpuMap = valuesByService(ranges.dbCpu);
+  const dbConnMap = valuesByService(ranges.dbConn);
+  const dbConnMaxMap = valuesByService(ranges.dbConnMax);
+  const dbHitMap = valuesByService(ranges.dbHit);
+  const dbDeadlockMap = valuesByService(ranges.dbDeadlock);
+  const dbTxidMap = valuesByService(ranges.dbTxid);
+  const cacheHitMap = valuesByService(ranges.cacheHit);
+  const cacheOpsMap = valuesByService(ranges.cacheOps);
+  const cacheP99Map = valuesByService(ranges.cacheP99);
+  const cacheMemMap = valuesByService(ranges.cacheMem);
+  const cacheLimitMap = valuesByService(ranges.cacheLimit);
+  const http5xxMap = valuesByService(ranges.http5xx);
 
   const lastVal = (m: Map<string, number[]>, sid: string): number | null => {
     const arr = m.get(sid);

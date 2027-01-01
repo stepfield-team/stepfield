@@ -54,7 +54,12 @@ export function buildOpenApiSpec(apiOrigin: string) {
       },
       "/api/v1/me": { get: { summary: "Current authenticated user & active org" } },
       "/api/v1/overview": { get: { summary: "Workspace counts, recent deployments & open incidents" } },
-      "/api/v1/analytics/summary": { get: { summary: "Unified analytics across all projects or one project" } },
+      "/api/v1/analytics/summary": {
+        get: {
+          summary: "Unified analytics across all projects or one project",
+          description: "Use range=7d and view=overview without custom time bounds or granularity for only overview KPIs and the deployment series.",
+        },
+      },
       "/api/v1/billing": { get: { summary: "Active Dodo Payments plan tier, entitlements, live quota usage, and invoices" } },
       "/api/v1/billing/checkout": { post: { summary: "Create a hosted Dodo Payments checkout session (owner/admin only)" } },
       "/api/v1/billing/verify": { post: { summary: "Reconcile a completed Dodo checkout return with tenant ownership checks" } },

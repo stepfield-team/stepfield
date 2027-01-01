@@ -1,3 +1,4 @@
+import { pendingChatPromptKey } from "~/lib/chat-prompt";
 import {
   AI_MODEL_CATALOG,
   getPlanContextWindow,
@@ -108,10 +109,6 @@ const QUICK_INSERTS = [
   { label: "/diagnose", value: "/diagnose ", hint: "Run root-cause check" },
   { label: "/compare", value: "/compare ", hint: "Compare last two releases" },
 ] as const;
-
-export function pendingChatPromptKey(chatId: string): string {
-  return `sf-pending-chat-prompt:${chatId}`;
-}
 
 function prefersReducedMotion() {
   return (

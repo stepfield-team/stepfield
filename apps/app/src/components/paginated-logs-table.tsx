@@ -57,18 +57,15 @@ const PROVIDER_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "github", label: "GitHub" },
 ];
 
+const logTime = new Intl.DateTimeFormat([], {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
+const logDate = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
+
 function formatTimestampCompact(iso: string): { time: string; date: string } {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return { time: iso, date: "" };
-  return {
-    time: dt.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }),
-    date: dt.toLocaleDateString([], { month: "short", day: "numeric" }),
-  };
+  return { time: logTime.format(dt), date: logDate.format(dt) };
 }
 
 function formatLogMessagePreview(raw: string): string {
@@ -111,6 +108,7 @@ export function PaginatedLogsTable({
   projectId: fixedProjectId = null,
   initialProjectId = "",
   initialRoutePattern = "",
+  initialServiceId = "all",
   services: providedServices,
   title = "Logs",
   subtitle,
@@ -120,6 +118,7 @@ export function PaginatedLogsTable({
   projectId?: string | null;
   initialProjectId?: string;
   initialRoutePattern?: string;
+  initialServiceId?: string;
   services?: Service[];
   title?: string;
   subtitle?: string;
@@ -131,7 +130,7 @@ export function PaginatedLogsTable({
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [level, setLevel] = useState<LogLevelFilter>("all");
-  const [serviceId, setServiceId] = useState("all");
+  const [serviceId, setServiceId] = useState(initialServiceId);
   const [provider, setProvider] = useState("all");
   const [statusClass, setStatusClass] = useState<LogStatusClassFilter>("all");
   const [range, setRange] = useState<LogRangeFilter>("24h");
@@ -165,8 +164,8 @@ export function PaginatedLogsTable({
 
   // Reset selected service when switching project scope
   useEffect(() => {
-    setServiceId("all");
-  }, [effectiveProjectId]);
+    setServiceId(initialServiceId);
+  }, [effectiveProjectId, initialServiceId]);
 
   const servicesQuery = useQuery({
     queryKey: ["services", orgId, effectiveProjectId ?? "all"],

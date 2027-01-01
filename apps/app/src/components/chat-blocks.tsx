@@ -12,7 +12,7 @@ import {
   Server,
   Wrench,
 } from "lucide-react";
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useState, type CSSProperties, type ReactNode } from "react";
 
 type MatrixDot = {
   cx: number;
@@ -883,7 +883,7 @@ function ChatTable({
  * lists, blockquotes, Markdown tables, and copyable fenced code blocks.
  * When `isStreaming` is true, newly appended words glide in smoothly with a live cursor.
  */
-export function ChatMarkdown({
+export const ChatMarkdown = memo(function ChatMarkdown({
   content,
   isStreaming = false,
 }: {
@@ -1088,4 +1088,4 @@ export function ChatMarkdown({
   }
 
   return <div className="min-w-0">{blocks.map((b) => b.node)}</div>;
-}
+});

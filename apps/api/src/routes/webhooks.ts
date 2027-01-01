@@ -1,12 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getConnector } from "@stepfield/connectors";
 import type { ProviderId } from "@stepfield/contracts";
-import { connectorWebhooks, providerConnections } from "@stepfield/db/schema";
+import { connectorWebhooks, providerConnections, services } from "@stepfield/db/schema";
 import { and, eq } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import { makeStreamEvent } from "../events";
 import { processDodoWebhookEvent } from "../lib/billing";
-import { loadDecryptedCredentials, syncConnection } from "../jobs/processor";
+import {
+  correlateCommitAcrossProjectServices,
+  findProjectsForRepo,
+  parseGithubWebhookRelease,
+} from "../lib/release-groups";
+import { loadDecryptedCredentials, syncConnection, upsertScopedDeployment } from "../jobs/processor";
 
 export function createWebhooksRouter(api: ApiServices) {
   const router = new Hono<{ Variables: ApiEnvVariables }>();
@@ -116,6 +122,124 @@ export function createWebhooksRouter(api: ApiServices) {
       payloadHash,
       status: "received",
     });
+
+    // Smart commit-centric flow: when GitHub sends push/deployment/workflow_run,
+    // immediately record the release anchor and correlate ONLY the hosting services
+    // attached to matching projects (avoiding blind full-connection polling).
+    if (provider === "github") {
+      let parsedBody: unknown = null;
+      try {
+        parsedBody = JSON.parse(rawBody);
+      } catch {
+        parsedBody = null;
+      }
+
+      const ghRelease = parseGithubWebhookRelease(eventType, parsedBody);
+      if (ghRelease) {
+        const matchedProjects = await findProjectsForRepo(
+          api,
+          conn.organizationId,
+          ghRelease.repoFullName,
+        );
+
+        if (matchedProjects.length === 0) {
+          await api.db
+            .update(connectorWebhooks)
+            .set({ status: "ignored", processedAt: new Date() })
+            .where(eq(connectorWebhooks.id, rowId));
+          return c.json({ ok: true, ignored: true, reason: "repo_not_attached_to_project" }, 202);
+        }
+
+        const [repoSvc] = await api.db
+          .select({ id: services.id })
+          .from(services)
+          .where(
+            and(
+              eq(services.organizationId, conn.organizationId),
+              eq(services.provider, "github"),
+              eq(services.externalId, ghRelease.repoFullName),
+            ),
+          )
+          .limit(1);
+
+        for (const proj of matchedProjects) {
+          await upsertScopedDeployment(api, {
+            organizationId: conn.organizationId,
+            projectId: proj.id,
+            serviceId: repoSvc?.id ?? null,
+            provider: "github",
+            origin: "github_repo",
+            dep: {
+              externalDeploymentId: ghRelease.externalDeploymentId,
+              commitSha: ghRelease.commitSha,
+              commitMessage: ghRelease.commitMessage,
+              branch: ghRelease.branch,
+              environment: ghRelease.environment,
+              status: ghRelease.status,
+              url: ghRelease.url,
+              preview: ghRelease.environment !== "production",
+              startedAt: ghRelease.startedAt,
+              finishedAt:
+                ghRelease.status === "ready" ||
+                ghRelease.status === "error" ||
+                ghRelease.status === "canceled"
+                  ? new Date()
+                  : null,
+              metadata: {
+                repo: ghRelease.repoFullName,
+                webhookEvent: eventType,
+                deliveryId,
+              },
+            },
+          });
+        }
+
+        api.events.publish(
+          makeStreamEvent(conn.organizationId, "deployment.updated", {
+            commitSha: ghRelease.commitSha,
+            repo: ghRelease.repoFullName,
+            eventType,
+          }),
+        );
+
+        const projectIds = matchedProjects.map((p) => p.id);
+        void correlateCommitAcrossProjectServices(api, conn.organizationId, {
+          projectIds,
+          commitSha: ghRelease.commitSha,
+        })
+          .then(async (res) => {
+            await api.db
+              .update(connectorWebhooks)
+              .set({ status: "processed", processedAt: new Date() })
+              .where(eq(connectorWebhooks.id, rowId));
+            // Schedule a gentle follow-up check if any hosting service hasn't finished yet
+            if (res.stillInFlight || res.matchedDeployments === 0) {
+              setTimeout(() => {
+                void correlateCommitAcrossProjectServices(api, conn.organizationId, {
+                  projectIds,
+                  commitSha: ghRelease.commitSha,
+                }).catch(() => undefined);
+              }, 20_000);
+            }
+          })
+          .catch(async () => {
+            await api.db
+              .update(connectorWebhooks)
+              .set({ status: "failed", processedAt: new Date() })
+              .where(eq(connectorWebhooks.id, rowId));
+          });
+
+        return c.json(
+          {
+            ok: true,
+            accepted: true,
+            correlatedProjects: projectIds.length,
+            commitSha: ghRelease.commitSha,
+          },
+          202,
+        );
+      }
+    }
 
     void syncConnection(api, conn.organizationId, conn.id).then(async (res) => {
       await api.db

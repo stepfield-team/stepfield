@@ -32,6 +32,71 @@ export function escapePromRegex(val: string): string {
   return val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+class MetricsQueryError extends Error {
+  constructor(readonly status: number) {
+    super("Metrics query failed");
+  }
+}
+
+function scopeLabels(orgId: string, serviceIds?: readonly string[]): string {
+  const parts = [`org_id="${escapePromLabel(orgId)}"`];
+  if (serviceIds && serviceIds.length > 0) {
+    const regex = serviceIds.map((id) => escapePromRegex(id)).join("|");
+    parts.push(`service_id=~"${escapePromLabel(regex)}"`);
+  }
+  return parts.join(",");
+}
+
+// Group only series with identical tenant, service, time and resolution scopes.
+// Bound each response and keep the single-metric path for stores with lower limits.
+export async function queryMetricRanges<K extends string>(
+  vm: VictoriaMetricsStore | null,
+  scope: {
+    orgId: string;
+    serviceIds?: readonly string[];
+    startMs: number;
+    endMs: number;
+    stepSeconds: number;
+  },
+  metrics: Record<K, TelemetryMetricName>,
+): Promise<Record<K, VmSeriesResult[]>> {
+  const { orgId, serviceIds, startMs, endMs, stepSeconds } = scope;
+  const keys = Object.keys(metrics) as K[];
+  const byName = new Map<string, VmSeriesResult[]>();
+  for (const key of keys) byName.set(metrics[key], []);
+  const names = [...new Set(keys.map((key) => metrics[key]))];
+
+  async function read(batch: TelemetryMetricName[]) {
+    if (!vm || serviceIds?.length === 0) return;
+    const pattern = escapePromLabel(batch.map(escapePromRegex).join("|"));
+    const selector = `{__name__=~"${pattern}",${scopeLabels(orgId, serviceIds)}}`;
+    try {
+      const result = await vm.queryRange(selector, startMs, endMs, stepSeconds, true);
+      const requested = new Set<string>(batch);
+      if (result.every((row) => requested.has(row.metric.__name__))) {
+        for (const row of result) byName.get(row.metric.__name__)!.push(row);
+        return;
+      }
+    } catch (error) {
+      // Only retry selector errors. Never amplify a timeout, outage or rate limit.
+      if (!(error instanceof MetricsQueryError) || ![400, 422].includes(error.status)) return;
+    }
+    await Promise.all(
+      batch.map(async (name) => {
+        const single = vm.buildScopedSelector(name, orgId, serviceIds);
+        byName.set(name, await vm.queryRange(single, startMs, endMs, stepSeconds).catch(() => []));
+      }),
+    );
+  }
+
+  const batches = [];
+  for (let i = 0; i < names.length; i += 12) batches.push(read(names.slice(i, i + 12)));
+  await Promise.all(batches);
+  const output = {} as Record<K, VmSeriesResult[]>;
+  for (const key of keys) output[key] = byName.get(metrics[key])!;
+  return output;
+}
+
 /**
  * Formats canonical points into VictoriaMetrics native JSON-lines import payload
  * (`/api/v1/import`), grouping points with identical labelsets into compact arrays.
@@ -85,12 +150,7 @@ export function createVictoriaMetricsStore(options: {
     orgId: string,
     serviceIds?: readonly string[],
   ): string {
-    const parts = [`org_id="${escapePromLabel(orgId)}"`];
-    if (serviceIds && serviceIds.length > 0) {
-      const regex = serviceIds.map((id) => escapePromRegex(id)).join("|");
-      parts.push(`service_id=~"${escapePromLabel(regex)}"`);
-    }
-    return `${metric}{${parts.join(",")}}`;
+    return `${metric}{${scopeLabels(orgId, serviceIds)}}`;
   }
 
   return {
@@ -174,7 +234,7 @@ export function createVictoriaMetricsStore(options: {
       const res = await fetchImpl(`${baseUrl}/api/v1/query_range?${params.toString()}`, {
         signal: AbortSignal.timeout(6000),
       });
-      if (!res.ok && strict) throw new Error("Metrics query failed");
+      if (!res.ok && strict) throw new MetricsQueryError(res.status);
       if (!res.ok) return [];
       const payload = (await res.json().catch(() => null)) as {
         status?: string;

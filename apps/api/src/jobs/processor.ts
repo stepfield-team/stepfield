@@ -42,7 +42,7 @@ function computeDurationMs(startedAt: Date, finishedAt: Date | null): number | n
   return Number.isFinite(diff) && diff >= 0 ? Math.round(diff) : null;
 }
 
-async function upsertScopedDeployment(
+export async function upsertScopedDeployment(
   api: ApiServices,
   args: {
     organizationId: string;

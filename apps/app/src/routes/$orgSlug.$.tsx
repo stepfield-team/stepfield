@@ -1,19 +1,30 @@
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, lazyRouteComponent } from "@tanstack/react-router";
 import { EmptyState, primaryButtonClass } from "~/components/ui";
-import { AuditPage } from "./audit";
-import { BillingPage } from "./-billing";
-import { BoardPage } from "./board";
-import { ChatDetailPage } from "./-chat-detail";
-import { ConnectionsPage } from "./connections";
-import { DeploymentsPage } from "./deployments";
-import { OverviewPage } from "./index";
-import { IncidentsPage } from "./incidents";
-import { LogsPage } from "./logs";
-import { McpPage } from "./mcp";
-import { ProjectDetailPage } from "./-project-detail";
-import { ProjectsPage } from "./-projects";
-import { ConnectionDetailPage, McpConnectorDetailPage } from "./-connection-detail";
-import { SpendPage } from "./spend";
+
+const AuditPage = lazyRouteComponent(() => import("./-audit"), "AuditPage");
+const BillingPage = lazyRouteComponent(() => import("./-billing"), "BillingPage");
+const BoardPage = lazyRouteComponent(() => import("./-board"), "BoardPage");
+const ChatDetailPage = lazyRouteComponent(() => import("./-chat-detail"), "ChatDetailPage");
+const ConnectionsPage = lazyRouteComponent(() => import("./-connections"), "ConnectionsPage");
+const DeploymentsPage = lazyRouteComponent(() => import("./-deployments"), "DeploymentsPage");
+const OverviewPage = lazyRouteComponent(() => import("./-overview"), "OverviewPage");
+const IncidentsPage = lazyRouteComponent(() => import("./-incidents"), "IncidentsPage");
+const LogsPage = lazyRouteComponent(() => import("./-logs"), "LogsPage");
+const McpPage = lazyRouteComponent(() => import("./-mcp"), "McpPage");
+const ProjectDetailPage = lazyRouteComponent(
+  () => import("./-project-detail"),
+  "ProjectDetailPage",
+);
+const ProjectsPage = lazyRouteComponent(() => import("./-projects"), "ProjectsPage");
+const ConnectionDetailPage = lazyRouteComponent(
+  () => import("./-connection-detail"),
+  "ConnectionDetailPage",
+);
+const McpConnectorDetailPage = lazyRouteComponent(
+  () => import("./-connection-detail"),
+  "McpConnectorDetailPage",
+);
+const SpendPage = lazyRouteComponent(() => import("./-spend"), "SpendPage");
 
 export const Route = createFileRoute("/$orgSlug/$")({
   component: WorkspaceSectionRouter,
@@ -37,11 +48,7 @@ function WorkspaceSectionRouter() {
   if (section === "projects") {
     if (sub) {
       return (
-        <ProjectDetailPage
-          orgSlug={orgSlug}
-          projectSlug={sub}
-          projectTab={sub2 || undefined}
-        />
+        <ProjectDetailPage orgSlug={orgSlug} projectSlug={sub} projectTab={sub2 || undefined} />
       );
     }
     return <ProjectsPage />;
@@ -68,8 +75,6 @@ function WorkspaceSectionRouter() {
       return <LogsPage />;
     case "spend":
       return <SpendPage />;
-    case "connections":
-      return <ConnectionsPage />;
     case "mcp":
       return <McpPage />;
     case "audit":

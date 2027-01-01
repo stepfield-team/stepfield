@@ -1,4 +1,11 @@
-import { Skeleton } from "@stepfield/ui";
+import { Badge, Skeleton } from "@stepfield/ui";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Minus,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
 export function PageHeader({
@@ -35,36 +42,49 @@ export function StatusPill({
   label?: string;
 }) {
   const normalized = status.toLowerCase();
-  const tone =
+  const isOk =
     normalized === "healthy" ||
     normalized === "ready" ||
+    normalized === "deployed" ||
     normalized === "active" ||
     normalized === "executed" ||
     normalized === "resolved" ||
-    normalized === "ok"
-      ? "border-status-ok/30 bg-status-ok/10 text-status-ok"
-      : normalized === "degraded" ||
-          normalized === "building" ||
-          normalized === "queued" ||
-          normalized === "pending" ||
-          normalized === "investigating" ||
-          normalized === "warning"
-        ? "border-status-warn/30 bg-status-warn/10 text-status-warn"
-        : normalized === "down" ||
-            normalized === "error" ||
-            normalized === "critical" ||
-            normalized === "open" ||
-            normalized === "rejected"
-          ? "border-status-alert/35 bg-accent-soft text-accent-ink"
-          : "border-border bg-muted text-muted-foreground";
+    normalized === "ok";
+  const isWarn =
+    normalized === "degraded" ||
+    normalized === "building" ||
+    normalized === "queued" ||
+    normalized === "pending" ||
+    normalized === "investigating" ||
+    normalized === "warning";
+  const isAlert =
+    normalized === "down" ||
+    normalized === "error" ||
+    normalized === "failed" ||
+    normalized === "critical" ||
+    normalized === "open" ||
+    normalized === "rejected" ||
+    normalized === "check failed";
+
+  const variant = isOk ? "ok" : isWarn ? "warn" : isAlert ? "alert" : "neutral";
+  const Icon = isOk
+    ? CheckCircle2
+    : isWarn
+      ? normalized === "building" || normalized === "queued" || normalized === "pending"
+        ? Clock
+        : AlertTriangle
+      : isAlert
+        ? AlertCircle
+        : Minus;
+
+  const text = label ?? status.replaceAll("_", " ");
+  const display = text.charAt(0).toUpperCase() + text.slice(1);
 
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${tone}`}
-    >
-      <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-      {label ?? status.replaceAll("_", " ")}
-    </span>
+    <Badge variant={variant} size="sm" radius="md">
+      <Icon className="size-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+      <span>{display}</span>
+    </Badge>
   );
 }
 

@@ -192,6 +192,14 @@ html[data-reduce-motion="true"] *::after {
   scrollbar-width: thin;
 }
 
+.sf-prompt-rail {
+  scrollbar-width: none;
+}
+
+.sf-prompt-rail::-webkit-scrollbar {
+  display: none;
+}
+
 ::selection {
   background: color-mix(in srgb, var(--accent) 32%, transparent);
   color: var(--foreground);

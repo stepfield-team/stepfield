@@ -21,7 +21,7 @@ function parseTab(search: string): SettingsTab {
   return "organization";
 }
 
-export function SettingsPage() {
+function SettingsPage() {
   const queryClient = useQueryClient();
   const search = useRouterState({ select: (s) => s.location.searchStr });
   const { data: session } = authClient.useSession();

@@ -8,6 +8,7 @@ import {
   pollDueOrganizationsTelemetry,
   syncOrganizationAnalytics,
 } from "./analytics-sync";
+import { correlateCommitAcrossProjectServices } from "../lib/release-groups";
 import { syncConnection } from "./processor";
 
 export interface StepfieldInngestOptions {
@@ -102,6 +103,37 @@ export function createStepfieldInngest(
     { id: "sweep-stale-ai-reservations", retries: 1, triggers: [{ cron: "*/5 * * * *" }] },
     async () => sweepStaleAiReservations(api.db, 5),
   );
+  const correlateReleaseFn = client.createFunction(
+    {
+      id: "correlate-github-release",
+      retries: 3,
+      triggers: [{ event: "stepfield/release.correlate" }],
+    },
+    async ({ event, step }) => {
+      const data = event.data as {
+        organizationId: string;
+        projectIds: string[];
+        commitSha: string;
+      };
+      const first = await step.run("correlate-initial", () =>
+        correlateCommitAcrossProjectServices(api, data.organizationId, {
+          projectIds: data.projectIds,
+          commitSha: data.commitSha,
+        }),
+      );
+      if (first.stillInFlight || first.matchedDeployments === 0) {
+        await step.sleep("wait-for-provider-builds", "25s");
+        const second = await step.run("correlate-followup", () =>
+          correlateCommitAcrossProjectServices(api, data.organizationId, {
+            projectIds: data.projectIds,
+            commitSha: data.commitSha,
+          }),
+        );
+        return { first, second };
+      }
+      return { first };
+    },
+  );
   const handler = serveInngest({
     client,
     functions: [
@@ -111,6 +143,7 @@ export function createStepfieldInngest(
       alertsFn,
       historyFn,
       sweepAiReservationsFn,
+      correlateReleaseFn,
     ],
     ...(opts.signingKey ? { signingKey: opts.signingKey } : {}),
     ...(opts.serveOrigin ? { serveOrigin: opts.serveOrigin } : {}),

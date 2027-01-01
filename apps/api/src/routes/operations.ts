@@ -29,6 +29,7 @@ import {
   listProjectServiceIds,
   listProjectServices,
 } from "../lib/project-services";
+import { buildReleaseGroups } from "../lib/release-groups";
 import { requireOrgAuth } from "../middleware/auth";
 
 export function createOperationsRouter(api: ApiServices) {
@@ -458,6 +459,107 @@ export function createOperationsRouter(api: ApiServices) {
       totalPages,
       countsByStatus,
     });
+  });
+
+  // Commit-correlated grouped releases view (merges GitHub anchor + all linked hosting deploys)
+  router.get("/releases", requireOrgAuth(api, { deployment: ["read"] }), async (c) => {
+    const actor = c.get("actor");
+    const orgId = actor.organizationId;
+    const projectId = c.req.query("projectId")?.trim() || null;
+    const statusFilter = c.req.query("status")?.trim() || "all";
+    const scopeFilter = c.req.query("scope")?.trim() || "all";
+    const providerFilter = c.req.query("provider")?.trim() || "all";
+    const environmentFilter = c.req.query("environment")?.trim() || "all";
+    const searchFilter = c.req.query("search")?.trim() || null;
+
+    const rawPage = Number(c.req.query("page") ?? 1);
+    const rawPageSize = Number(c.req.query("pageSize") ?? 20);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+    const pageSize =
+      Number.isFinite(rawPageSize) && rawPageSize >= 1
+        ? Math.min(100, Math.floor(rawPageSize))
+        : 20;
+
+    const projectSvcIds = projectId ? await listProjectServiceIds(api.db, orgId, projectId) : [];
+
+    const depWhere = projectId
+      ? and(
+          eq(deployments.organizationId, orgId),
+          ne(deployments.origin, "legacy_unscoped"),
+          isNotNull(deployments.projectId),
+          projectSvcIds.length > 0
+            ? or(
+                eq(deployments.projectId, projectId),
+                inArray(deployments.serviceId, projectSvcIds),
+              )!
+            : eq(deployments.projectId, projectId),
+        )
+      : and(
+          eq(deployments.organizationId, orgId),
+          ne(deployments.origin, "legacy_unscoped"),
+          isNotNull(deployments.projectId),
+        );
+
+    const [depRows, svcRows, linkRows, projRows] = await Promise.all([
+      api.db
+        .select()
+        .from(deployments)
+        .where(depWhere)
+        .orderBy(desc(deployments.startedAt))
+        .limit(800),
+      api.db
+        .select({
+          id: services.id,
+          name: services.name,
+          kind: services.kind,
+          provider: services.provider,
+          projectId: services.projectId,
+        })
+        .from(services)
+        .where(eq(services.organizationId, orgId)),
+      api.db
+        .select({
+          projectId: projectServices.projectId,
+          serviceId: projectServices.serviceId,
+        })
+        .from(projectServices)
+        .where(eq(projectServices.organizationId, orgId)),
+      api.db
+        .select({ id: projects.id, name: projects.name })
+        .from(projects)
+        .where(eq(projects.organizationId, orgId)),
+    ]);
+
+    const projectIdsBySvc = new Map<string, string[]>();
+    for (const l of linkRows) {
+      const list = projectIdsBySvc.get(l.serviceId) ?? [];
+      list.push(l.projectId);
+      projectIdsBySvc.set(l.serviceId, list);
+    }
+
+    const enrichedServices = svcRows.map((s) => ({
+      ...s,
+      projectIds: projectIdsBySvc.get(s.id) ?? (s.projectId ? [s.projectId] : []),
+    }));
+
+    const result = buildReleaseGroups({
+      deployments: depRows,
+      services: projectId
+        ? enrichedServices.filter(
+            (s) => s.projectId === projectId || s.projectIds.includes(projectId),
+          )
+        : enrichedServices,
+      projects: projRows,
+      status: statusFilter,
+      scope: scopeFilter,
+      provider: providerFilter,
+      environment: environmentFilter,
+      search: searchFilter,
+      page,
+      pageSize,
+    });
+
+    return c.json(result);
   });
 
   router.get("/incidents", requireOrgAuth(api, { project: ["read"] }), async (c) => {

@@ -6,6 +6,7 @@ import {
   type AnalyticsModuleId,
   type AnalyticsRange,
   type AnalyticsSummary,
+  type OverviewPulse,
   type ContainerTelemetryRow,
   type ProjectStackProfile,
   type ProviderId,
@@ -24,7 +25,7 @@ import {
   syntheticProbes,
 } from "@stepfield/db/schema";
 import { and, desc, eq, gte, inArray, isNotNull, lte, ne, or, sql } from "@stepfield/db/operators";
-import type { TelemetryMetricName, VmSeriesResult } from "@stepfield/telemetry";
+import { queryMetricRanges, type VmSeriesResult } from "@stepfield/telemetry";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { evaluateAlerts } from "../jobs/alerts";
@@ -100,6 +101,8 @@ function parseIsoBoundary(raw: string | null | undefined, endOfDay: boolean): Da
   const dt = new Date(trimmed);
   return Number.isNaN(dt.getTime()) ? null : dt;
 }
+
+const utcDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
 function bucketKeyForDate(dt: Date, stepSec: number): string {
   if (stepSec === 86400) {
@@ -182,16 +185,8 @@ function resolveAnalyticsWindow(
       stepSec < 86400
         ? spanDays <= 1.5
           ? `${String(dt.getUTCHours()).padStart(2, "0")}:00`
-          : `${dt.toLocaleDateString("en-US", {
-              month: "short",
-              day: "numeric",
-              timeZone: "UTC",
-            })} ${String(dt.getUTCHours()).padStart(2, "0")}:00`
-        : dt.toLocaleDateString("en-US", {
-            month: "short",
-            day: "numeric",
-            timeZone: "UTC",
-          });
+          : `${utcDay.format(dt)} ${String(dt.getUTCHours()).padStart(2, "0")}:00`
+        : utcDay.format(dt);
     buckets.push({
       key: bucketKeyForDate(dt, stepSec),
       label,
@@ -335,16 +330,13 @@ function buildActiveSpikesFromIncidents(
   return out;
 }
 
-export async function computeAnalyticsSummary(
+async function loadAnalyticsScope(
   api: ApiServices,
   organizationId: string,
-  requestedRange: AnalyticsRange,
   projectId: string | null,
-  windowOpts?: AnalyticsWindowOptions,
-): Promise<AnalyticsSummary> {
-  const [planCtx, engineHealth, psRows] = await Promise.all([
+) {
+  const [planCtx, psRows] = await Promise.all([
     getOrgPlanContext(api.db, organizationId),
-    api.telemetry.checkHealth(),
     api.db
       .select({
         projectId: projectServices.projectId,
@@ -360,7 +352,6 @@ export async function computeAnalyticsSummary(
           : eq(projectServices.organizationId, organizationId),
       ),
   ]);
-  const entitlements = planCtx.entitlements;
 
   const projectToServiceIds = new Map<string, Set<string>>();
   const mappedServiceIdSet = new Set<string>();
@@ -383,6 +374,220 @@ export async function computeAnalyticsSummary(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return or(pEq, inArray(svcCol as any, mappedServiceIds));
   };
+
+  function filters({ since, until, nowMs }: ReturnType<typeof resolveAnalyticsWindow>) {
+    const heatmapSince = new Date(nowMs - 28 * 86_400_000);
+    const depScopedClause = projectId
+      ? and(
+          eq(deployments.organizationId, organizationId),
+          projectScopeFilter(deployments.projectId, deployments.serviceId),
+          ne(deployments.origin, "legacy_unscoped"),
+          gte(deployments.startedAt, since),
+          lte(deployments.startedAt, until),
+        )
+      : and(
+          eq(deployments.organizationId, organizationId),
+          ne(deployments.origin, "legacy_unscoped"),
+          isNotNull(deployments.projectId),
+          gte(deployments.startedAt, since),
+          lte(deployments.startedAt, until),
+        );
+
+    const incidentFilter = and(
+      eq(incidents.organizationId, organizationId),
+      projectScopeFilter(incidents.projectId, incidents.serviceId),
+      gte(incidents.detectedAt, heatmapSince),
+    );
+    const probeFilter = and(
+      eq(syntheticProbes.organizationId, organizationId),
+      projectScopeFilter(syntheticProbes.projectId, syntheticProbes.serviceId),
+      gte(syntheticProbes.checkedAt, heatmapSince),
+    );
+    return { depScopedClause, incidentFilter, probeFilter };
+  }
+  return { planCtx, projectToServiceIds, mappedServiceIds, projectScopeFilter, filters };
+}
+
+function summarizeDeployments(
+  depRows: (Pick<typeof deployments.$inferSelect, "provider" | "status" | "startedAt"> &
+    Partial<Pick<typeof deployments.$inferSelect, "durationMs" | "commitSha">>)[],
+  { buckets, stepSec }: ReturnType<typeof resolveAnalyticsWindow>,
+  includeMarkers: boolean,
+) {
+  const depBuckets = new Map(
+    buckets.map((b) => [b.key, { bucket: b.key, label: b.label, ready: 0, error: 0, building: 0 }]),
+  );
+  const deployMarkersByBucket = new Map<
+    string,
+    Array<{ sha: string | null; status: string; provider: string }>
+  >();
+
+  let nonJobDeployCount = 0;
+  let readyCount = 0;
+  let failedDepCount = 0;
+  let terminalCount = 0;
+  let durationSumMs = 0;
+  let durationSamples = 0;
+
+  for (const dep of depRows) {
+    const isJobRun = dep.provider === "inngest" || dep.provider === "trigger_dev";
+    if (!isJobRun) {
+      nonJobDeployCount++;
+      if (dep.status === "ready") {
+        readyCount++;
+        terminalCount++;
+      } else if (dep.status === "error") {
+        failedDepCount++;
+        terminalCount++;
+      }
+      if (typeof dep.durationMs === "number" && dep.durationMs >= 0) {
+        durationSumMs += dep.durationMs;
+        durationSamples++;
+      }
+      const key = bucketKeyForDate(dep.startedAt, stepSec);
+      const pt = depBuckets.get(key);
+      if (pt) {
+        if (dep.status === "ready") pt.ready++;
+        else if (dep.status === "error") pt.error++;
+        else if (dep.status === "building" || dep.status === "queued") pt.building++;
+      }
+      if (!includeMarkers) continue;
+      const list = deployMarkersByBucket.get(key) ?? [];
+      if (list.length < 3) {
+        list.push({
+          sha: dep.commitSha ? dep.commitSha.slice(0, 7) : null,
+          status: dep.status,
+          provider: dep.provider,
+        });
+        deployMarkersByBucket.set(key, list);
+      }
+    }
+  }
+
+  return {
+    depBuckets,
+    deployMarkersByBucket,
+    nonJobDeployCount,
+    readyCount,
+    terminalCount,
+    failedDepCount,
+    durationSumMs,
+    durationSamples,
+  };
+}
+
+// The overview needs only one metric and four narrow SQL reads. Keep the same
+// row limits, project membership, retention and fallback semantics as /summary.
+export async function computeOverviewPulse(
+  api: ApiServices,
+  organizationId: string,
+  projectId: string | null,
+): Promise<OverviewPulse> {
+  const scope = await loadAnalyticsScope(api, organizationId, projectId);
+  const {
+    mappedServiceIds,
+    planCtx: { entitlements },
+  } = scope;
+  const win = resolveAnalyticsWindow(
+    "7d",
+    undefined,
+    entitlements.metricRetentionDays,
+    entitlements.logRetentionDays,
+  );
+  const { depScopedClause, incidentFilter, probeFilter } = scope.filters(win);
+  const [svcs, deps, recent, probes] = await Promise.all([
+    mappedServiceIds.length
+      ? api.db
+          .select({ id: services.id, status: services.status })
+          .from(services)
+          .where(
+            and(
+              eq(services.organizationId, organizationId),
+              inArray(services.id, mappedServiceIds),
+            ),
+          )
+      : [],
+    api.db
+      .select({
+        provider: deployments.provider,
+        status: deployments.status,
+        startedAt: deployments.startedAt,
+      })
+      .from(deployments)
+      .where(depScopedClause)
+      .orderBy(desc(deployments.startedAt))
+      .limit(1000),
+    api.db
+      .select({ status: incidents.status })
+      .from(incidents)
+      .where(incidentFilter)
+      .orderBy(desc(incidents.detectedAt))
+      .limit(500),
+    api.db
+      .select({ checkedAt: syntheticProbes.checkedAt, ok: syntheticProbes.ok })
+      .from(syntheticProbes)
+      .where(probeFilter)
+      .orderBy(desc(syntheticProbes.checkedAt))
+      .limit(3000),
+  ]);
+  const { depBuckets, nonJobDeployCount, readyCount, terminalCount } = summarizeDeployments(
+    deps,
+    win,
+    false,
+  );
+  let sum = 0;
+  let count = 0;
+  if (!projectId || svcs.length) {
+    const vm = api.telemetry.vm;
+    const selector = vm.buildScopedSelector(
+      "sf_uptime_pct",
+      organizationId,
+      projectId ? svcs.map((s) => s.id) : undefined,
+    );
+    const series = await vm
+      .queryRange(selector, win.since.getTime(), win.until.getTime(), win.stepSec)
+      .catch(() => []);
+    for (const row of series) {
+      for (const [, value] of row.values) {
+        sum += value;
+        count++;
+      }
+    }
+  }
+  if (!count) {
+    for (const probe of probes) {
+      if (probe.checkedAt < win.since || probe.checkedAt > win.until) continue;
+      if (probe.ok) sum += 100;
+      count++;
+    }
+  }
+  return {
+    range: "7d",
+    kpis: {
+      totalDeployments: nonJobDeployCount,
+      deploySuccessRate: terminalCount ? Math.round((readyCount / terminalCount) * 100) : null,
+      onlineServices: svcs.filter((s) => s.status === "healthy").length,
+      totalServices: svcs.length,
+      openIncidents: recent.filter((i) => i.status !== "resolved").length,
+      uptimePct: count ? Number((sum / count).toFixed(2)) : null,
+    },
+    series: { deployments: Array.from(depBuckets.values()) },
+  };
+}
+
+export async function computeAnalyticsSummary(
+  api: ApiServices,
+  organizationId: string,
+  requestedRange: AnalyticsRange,
+  projectId: string | null,
+  windowOpts?: AnalyticsWindowOptions,
+): Promise<AnalyticsSummary> {
+  const [scope, engineHealth] = await Promise.all([
+    loadAnalyticsScope(api, organizationId, projectId),
+    api.telemetry.checkHealth(),
+  ]);
+  const { planCtx, projectToServiceIds, mappedServiceIds, projectScopeFilter } = scope;
+  const entitlements = planCtx.entitlements;
 
   // Detect actual collected data span so auto-selection matches real history instead of hardcoding 14d/day.
   const [chCoverage, earliestDepRow, earliestProbeRow] = await Promise.all([
@@ -474,23 +679,7 @@ export async function computeAnalyticsSummary(
     buckets,
   } = win;
   const untilMs = until.getTime();
-  const heatmapSince = new Date(nowMs - 28 * 86_400_000);
-
-  const depScopedClause = projectId
-    ? and(
-        eq(deployments.organizationId, organizationId),
-        projectScopeFilter(deployments.projectId, deployments.serviceId),
-        ne(deployments.origin, "legacy_unscoped"),
-        gte(deployments.startedAt, since),
-        lte(deployments.startedAt, until),
-      )
-    : and(
-        eq(deployments.organizationId, organizationId),
-        ne(deployments.origin, "legacy_unscoped"),
-        isNotNull(deployments.projectId),
-        gte(deployments.startedAt, since),
-        lte(deployments.startedAt, until),
-      );
+  const { depScopedClause, incidentFilter, probeFilter } = scope.filters(win);
 
   const [
     activeProjects,
@@ -535,18 +724,7 @@ export async function computeAnalyticsSummary(
     api.db
       .select()
       .from(incidents)
-      .where(
-        projectId
-          ? and(
-              eq(incidents.organizationId, organizationId),
-              projectScopeFilter(incidents.projectId, incidents.serviceId),
-              gte(incidents.detectedAt, heatmapSince),
-            )
-          : and(
-              eq(incidents.organizationId, organizationId),
-              gte(incidents.detectedAt, heatmapSince),
-            ),
-      )
+      .where(incidentFilter)
       .orderBy(desc(incidents.detectedAt))
       .limit(500),
     api.db
@@ -569,18 +747,7 @@ export async function computeAnalyticsSummary(
     api.db
       .select()
       .from(syntheticProbes)
-      .where(
-        projectId
-          ? and(
-              eq(syntheticProbes.organizationId, organizationId),
-              projectScopeFilter(syntheticProbes.projectId, syntheticProbes.serviceId),
-              gte(syntheticProbes.checkedAt, heatmapSince),
-            )
-          : and(
-              eq(syntheticProbes.organizationId, organizationId),
-              gte(syntheticProbes.checkedAt, heatmapSince),
-            ),
-      )
+      .where(probeFilter)
       .orderBy(desc(syntheticProbes.checkedAt))
       .limit(3000),
   ]);
@@ -592,134 +759,140 @@ export async function computeAnalyticsSummary(
   const vmServiceScope = projectId ? scopedServiceIds : undefined;
 
   // Query VictoriaMetrics + ClickHouse in parallel (gracefully returns empty when stores offline)
-  const qVm = async (
-    metric: TelemetryMetricName,
-    startMs = since.getTime(),
-    step = stepSec,
-  ): Promise<VmSeriesResult[]> => {
-    if (!engineHealth.metricsOnline) return [];
-    if (projectId && scopedServiceIds.length === 0) return [];
-    const sel = api.telemetry.vm.buildScopedSelector(metric, organizationId, vmServiceScope);
-    return api.telemetry.vm.queryRange(sel, startMs, untilMs, step).catch(() => []);
+  const vm = engineHealth.metricsOnline ? api.telemetry.vm : null;
+  const metricScope = {
+    orgId: organizationId,
+    serviceIds: vmServiceScope,
+    startMs: since.getTime(),
+    endMs: untilMs,
+    stepSeconds: stepSec,
   };
-
   const sparkStartMs = nowMs - Math.min(effectiveMetricDays, 1) * 6 * 3_600_000;
   const sparkStepSec = 1800; // 12 sparkline points across last 6h
 
   const [
-    vmCpu,
-    vmMemBytes,
-    vmMemLimit,
-    vmMemPct,
-    vmDiskPct,
-    vmNetRx,
-    vmNetTx,
-    vmLoad1m,
-    vmCpuSpark,
-    vmMemSpark,
-    vmHttpReq,
-    vmHttp2xx,
-    vmHttp4xx,
-    vmHttp5xx,
-    vmHttpP50,
-    vmHttpP95,
-    vmHttpP99,
-    vmHttpCached,
-    vmDbCpu,
-    vmDbMemPct,
-    vmDbConn,
-    vmDbConnMax,
-    vmDbCacheHit,
-    vmDbStorage,
-    vmDbComputeSec,
-    vmDbTransfer,
-    vmDbDeadlocks,
-    vmDbSeqScans,
-    vmDbTxid,
-    vmDbReplLag,
-    vmDbAdvisors,
-    vmCacheHit,
-    vmCacheOps,
-    vmCacheHits,
-    vmCacheMisses,
-    vmCacheReads,
-    vmCacheWrites,
-    vmCacheP50,
-    vmCacheP99,
-    vmCacheMem,
-    vmCacheMemLimit,
-    vmCacheConns,
-    vmCacheKeys,
-    vmJobsComp,
-    vmJobsFail,
-    vmJobsRetry,
-    vmJobsP95,
-    vmTrafficPv,
-    vmTrafficVis,
-    vmTrafficSes,
-    vmErrorsCnt,
-    vmErrorsUnres,
-    vmUptime,
-    vmEmailDel,
-    vmEmailBnc,
+    {
+      vmCpu,
+      vmMemBytes,
+      vmMemLimit,
+      vmMemPct,
+      vmDiskPct,
+      vmNetRx,
+      vmNetTx,
+      vmLoad1m,
+      vmHttpReq,
+      vmHttp2xx,
+      vmHttp4xx,
+      vmHttp5xx,
+      vmHttpP50,
+      vmHttpP95,
+      vmHttpP99,
+      vmHttpCached,
+      vmDbCpu,
+      vmDbMemPct,
+      vmDbConn,
+      vmDbConnMax,
+      vmDbCacheHit,
+      vmDbStorage,
+      vmDbComputeSec,
+      vmDbTransfer,
+      vmDbDeadlocks,
+      vmDbSeqScans,
+      vmDbTxid,
+      vmDbReplLag,
+      vmDbAdvisors,
+      vmCacheHit,
+      vmCacheOps,
+      vmCacheHits,
+      vmCacheMisses,
+      vmCacheReads,
+      vmCacheWrites,
+      vmCacheP50,
+      vmCacheP99,
+      vmCacheMem,
+      vmCacheMemLimit,
+      vmCacheConns,
+      vmCacheKeys,
+      vmJobsComp,
+      vmJobsFail,
+      vmJobsRetry,
+      vmJobsP95,
+      vmTrafficPv,
+      vmTrafficVis,
+      vmTrafficSes,
+      vmErrorsCnt,
+      vmErrorsUnres,
+      vmUptime,
+      vmEmailDel,
+      vmEmailBnc,
+    },
+    { vmCpuSpark, vmMemSpark },
     chRouteStats,
     chHttpBuckets,
   ] = await Promise.all([
-    qVm("sf_compute_cpu_pct"),
-    qVm("sf_compute_memory_bytes"),
-    qVm("sf_compute_memory_limit_bytes"),
-    qVm("sf_compute_memory_pct"),
-    qVm("sf_compute_disk_pct"),
-    qVm("sf_compute_network_rx_bps"),
-    qVm("sf_compute_network_tx_bps"),
-    qVm("sf_compute_load_1m"),
-    qVm("sf_compute_cpu_pct", sparkStartMs, sparkStepSec),
-    qVm("sf_compute_memory_pct", sparkStartMs, sparkStepSec),
-    qVm("sf_http_requests"),
-    qVm("sf_http_2xx"),
-    qVm("sf_http_4xx"),
-    qVm("sf_http_5xx"),
-    qVm("sf_http_latency_p50_ms"),
-    qVm("sf_http_latency_p95_ms"),
-    qVm("sf_http_latency_p99_ms"),
-    qVm("sf_http_cached_requests"),
-    qVm("sf_db_cpu_pct"),
-    qVm("sf_db_memory_pct"),
-    qVm("sf_db_connections_active"),
-    qVm("sf_db_connections_max"),
-    qVm("sf_db_cache_hit_pct"),
-    qVm("sf_db_storage_bytes"),
-    qVm("sf_db_compute_seconds"),
-    qVm("sf_db_transfer_bytes"),
-    qVm("sf_db_deadlocks"),
-    qVm("sf_db_seq_scans"),
-    qVm("sf_db_txid_exhaustion_pct"),
-    qVm("sf_db_replication_lag_bytes"),
-    qVm("sf_db_advisors_count"),
-    qVm("sf_cache_hit_pct"),
-    qVm("sf_cache_ops"),
-    qVm("sf_cache_hits"),
-    qVm("sf_cache_misses"),
-    qVm("sf_cache_reads"),
-    qVm("sf_cache_writes"),
-    qVm("sf_cache_latency_p50_ms"),
-    qVm("sf_cache_latency_p99_ms"),
-    qVm("sf_cache_memory_bytes"),
-    qVm("sf_cache_memory_limit_bytes"),
-    qVm("sf_cache_connections_active"),
-    qVm("sf_cache_keys_total"),
-    qVm("sf_jobs_completed"),
-    qVm("sf_jobs_failed"),
-    qVm("sf_jobs_retried"),
-    qVm("sf_jobs_p95_ms"),
-    qVm("sf_traffic_pageviews"),
-    qVm("sf_traffic_visitors"),
-    qVm("sf_traffic_sessions"),
-    qVm("sf_errors_count"),
-    qVm("sf_errors_unresolved"),
-    qVm("sf_uptime_pct"),
-    qVm("sf_email_delivered"),
-    qVm("sf_email_bounced"),
+    queryMetricRanges(vm, metricScope, {
+      vmCpu: "sf_compute_cpu_pct",
+      vmMemBytes: "sf_compute_memory_bytes",
+      vmMemLimit: "sf_compute_memory_limit_bytes",
+      vmMemPct: "sf_compute_memory_pct",
+      vmDiskPct: "sf_compute_disk_pct",
+      vmNetRx: "sf_compute_network_rx_bps",
+      vmNetTx: "sf_compute_network_tx_bps",
+      vmLoad1m: "sf_compute_load_1m",
+      vmHttpReq: "sf_http_requests",
+      vmHttp2xx: "sf_http_2xx",
+      vmHttp4xx: "sf_http_4xx",
+      vmHttp5xx: "sf_http_5xx",
+      vmHttpP50: "sf_http_latency_p50_ms",
+      vmHttpP95: "sf_http_latency_p95_ms",
+      vmHttpP99: "sf_http_latency_p99_ms",
+      vmHttpCached: "sf_http_cached_requests",
+      vmDbCpu: "sf_db_cpu_pct",
+      vmDbMemPct: "sf_db_memory_pct",
+      vmDbConn: "sf_db_connections_active",
+      vmDbConnMax: "sf_db_connections_max",
+      vmDbCacheHit: "sf_db_cache_hit_pct",
+      vmDbStorage: "sf_db_storage_bytes",
+      vmDbComputeSec: "sf_db_compute_seconds",
+      vmDbTransfer: "sf_db_transfer_bytes",
+      vmDbDeadlocks: "sf_db_deadlocks",
+      vmDbSeqScans: "sf_db_seq_scans",
+      vmDbTxid: "sf_db_txid_exhaustion_pct",
+      vmDbReplLag: "sf_db_replication_lag_bytes",
+      vmDbAdvisors: "sf_db_advisors_count",
+      vmCacheHit: "sf_cache_hit_pct",
+      vmCacheOps: "sf_cache_ops",
+      vmCacheHits: "sf_cache_hits",
+      vmCacheMisses: "sf_cache_misses",
+      vmCacheReads: "sf_cache_reads",
+      vmCacheWrites: "sf_cache_writes",
+      vmCacheP50: "sf_cache_latency_p50_ms",
+      vmCacheP99: "sf_cache_latency_p99_ms",
+      vmCacheMem: "sf_cache_memory_bytes",
+      vmCacheMemLimit: "sf_cache_memory_limit_bytes",
+      vmCacheConns: "sf_cache_connections_active",
+      vmCacheKeys: "sf_cache_keys_total",
+      vmJobsComp: "sf_jobs_completed",
+      vmJobsFail: "sf_jobs_failed",
+      vmJobsRetry: "sf_jobs_retried",
+      vmJobsP95: "sf_jobs_p95_ms",
+      vmTrafficPv: "sf_traffic_pageviews",
+      vmTrafficVis: "sf_traffic_visitors",
+      vmTrafficSes: "sf_traffic_sessions",
+      vmErrorsCnt: "sf_errors_count",
+      vmErrorsUnres: "sf_errors_unresolved",
+      vmUptime: "sf_uptime_pct",
+      vmEmailDel: "sf_email_delivered",
+      vmEmailBnc: "sf_email_bounced",
+    }),
+    queryMetricRanges(
+      vm,
+      { ...metricScope, startMs: sparkStartMs, stepSeconds: sparkStepSec },
+      {
+        vmCpuSpark: "sf_compute_cpu_pct",
+        vmMemSpark: "sf_compute_memory_pct",
+      },
+    ),
     engineHealth.logsOnline
       ? api.telemetry.clickhouse
           .queryRouteStats({
@@ -817,55 +990,10 @@ export async function computeAnalyticsSummary(
   const connectedCompute = COMPUTE_PROVIDERS.filter((p) => scopedProviders.has(p));
 
   // Deployment KPIs, DORA metrics, & bucket markers
-  const depBuckets = new Map(
-    buckets.map((b) => [
-      b.key,
-      { bucket: b.key, label: b.label, ready: 0, error: 0, building: 0 },
-    ]),
-  );
-  const deployMarkersByBucket = new Map<
-    string,
-    Array<{ sha: string | null; status: string; provider: string }>
-  >();
-
-  let readyCount = 0;
-  let failedDepCount = 0;
-  let terminalCount = 0;
-  let durationSumMs = 0;
-  let durationSamples = 0;
-
-  for (const dep of depRows) {
-    const isJobRun = dep.provider === "inngest" || dep.provider === "trigger_dev";
-    if (!isJobRun) {
-      if (dep.status === "ready") {
-        readyCount++;
-        terminalCount++;
-      } else if (dep.status === "error") {
-        failedDepCount++;
-        terminalCount++;
-      }
-      if (typeof dep.durationMs === "number" && dep.durationMs >= 0) {
-        durationSumMs += dep.durationMs;
-        durationSamples++;
-      }
-      const key = bucketKeyForDate(dep.startedAt, stepSec);
-      const pt = depBuckets.get(key);
-      if (pt) {
-        if (dep.status === "ready") pt.ready++;
-        else if (dep.status === "error") pt.error++;
-        else if (dep.status === "building" || dep.status === "queued") pt.building++;
-      }
-      const list = deployMarkersByBucket.get(key) ?? [];
-      if (list.length < 3) {
-        list.push({
-          sha: dep.commitSha ? dep.commitSha.slice(0, 7) : null,
-          status: dep.status,
-          provider: dep.provider,
-        });
-        deployMarkersByBucket.set(key, list);
-      }
-    }
-  }
+  const {
+    depBuckets, deployMarkersByBucket, nonJobDeployCount, readyCount, terminalCount,
+    failedDepCount, durationSumMs, durationSamples,
+  } = summarizeDeployments(depRows, win, true);
 
   const resolvedIncs = recentIncRows.filter(
     (i) => i.status === "resolved" && i.resolvedAt && i.detectedAt >= since,
@@ -881,9 +1009,6 @@ export async function computeAnalyticsSummary(
         )
       : null;
 
-  const nonJobDeployCount = depRows.filter(
-    (d) => d.provider !== "inngest" && d.provider !== "trigger_dev",
-  ).length;
   const dora = {
     deployFrequencyPerDay: Number((nonJobDeployCount / Math.max(1, effectiveMetricDays)).toFixed(2)),
     changeFailureRatePct:
@@ -1270,7 +1395,7 @@ export async function computeAnalyticsSummary(
     const key = dt.toISOString().slice(0, 10);
     heatmapDays.set(key, {
       date: key,
-      label: dt.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }),
+      label: utcDay.format(dt),
       checks: 0,
       failures: 0,
       incidents: 0,
@@ -2332,41 +2457,47 @@ export async function computeServiceMetricsDetail(
   const { now, since, until, logSince, granularity, stepSec, buckets } = win;
   const untilMs = until.getTime();
 
-  const qSvcVm = async (metric: TelemetryMetricName): Promise<VmSeriesResult[]> => {
-    if (!engineHealth.metricsOnline) return [];
-    const sel = api.telemetry.vm.buildScopedSelector(metric, organizationId, [serviceId]);
-    return api.telemetry.vm.queryRange(sel, since.getTime(), untilMs, stepSec).catch(() => []);
+  const vm = engineHealth.metricsOnline ? api.telemetry.vm : null;
+  const metricScope = {
+    orgId: organizationId,
+    serviceIds: [serviceId],
+    startMs: since.getTime(),
+    endMs: untilMs,
+    stepSeconds: stepSec,
   };
-
   const [
-    cpuRes,
-    dbCpuRes,
-    memBytesRes,
-    memLimitRes,
-    memPctRes,
-    dbMemPctRes,
-    diskRes,
-    netRxRes,
-    netTxRes,
-    loadRes,
-    dbConnRes,
-    dbConnMaxRes,
+    {
+      cpuRes,
+      dbCpuRes,
+      memBytesRes,
+      memLimitRes,
+      memPctRes,
+      dbMemPctRes,
+      diskRes,
+      netRxRes,
+      netTxRes,
+      loadRes,
+      dbConnRes,
+      dbConnMaxRes,
+    },
     chRoutes,
     chHttp,
     openSpikeIncs,
   ] = await Promise.all([
-    qSvcVm("sf_compute_cpu_pct"),
-    qSvcVm("sf_db_cpu_pct"),
-    qSvcVm("sf_compute_memory_bytes"),
-    qSvcVm("sf_compute_memory_limit_bytes"),
-    qSvcVm("sf_compute_memory_pct"),
-    qSvcVm("sf_db_memory_pct"),
-    qSvcVm("sf_compute_disk_pct"),
-    qSvcVm("sf_compute_network_rx_bps"),
-    qSvcVm("sf_compute_network_tx_bps"),
-    qSvcVm("sf_compute_load_1m"),
-    qSvcVm("sf_db_connections_active"),
-    qSvcVm("sf_db_connections_max"),
+    queryMetricRanges(vm, metricScope, {
+      cpuRes: "sf_compute_cpu_pct",
+      dbCpuRes: "sf_db_cpu_pct",
+      memBytesRes: "sf_compute_memory_bytes",
+      memLimitRes: "sf_compute_memory_limit_bytes",
+      memPctRes: "sf_compute_memory_pct",
+      dbMemPctRes: "sf_db_memory_pct",
+      diskRes: "sf_compute_disk_pct",
+      netRxRes: "sf_compute_network_rx_bps",
+      netTxRes: "sf_compute_network_tx_bps",
+      loadRes: "sf_compute_load_1m",
+      dbConnRes: "sf_db_connections_active",
+      dbConnMaxRes: "sf_db_connections_max",
+    }),
     engineHealth.logsOnline
       ? api.telemetry.clickhouse
           .queryRouteStats({
@@ -2573,6 +2704,14 @@ export function createAnalyticsRouter(api: ApiServices) {
 
     // Non-blocking plan-cadence background telemetry sync
     if (!api.backgroundPollingExternal) void syncOrganizationAnalytics(api, actor.organizationId, { force: false });
+
+    // Older servers ignore view and return a compatible full summary during rolling deploys.
+    if (
+      c.req.query("view") === "overview" && range === "7d" &&
+      !windowOpts.from && !windowOpts.to && !windowOpts.granularity
+    ) {
+      return c.json(await computeOverviewPulse(api, actor.organizationId, projectId));
+    }
 
     const summary = await computeAnalyticsSummary(
       api,

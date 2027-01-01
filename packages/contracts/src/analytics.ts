@@ -580,3 +580,17 @@ export const AnalyticsSummarySchema = z.object({
   projectBreakdown: z.array(ProjectAnalyticsRowSchema),
 });
 export type AnalyticsSummary = z.infer<typeof AnalyticsSummarySchema>;
+
+export const OverviewPulseSchema = z.object({
+  range: AnalyticsRangeSchema,
+  kpis: AnalyticsSummarySchema.shape.kpis.pick({
+    totalDeployments: true,
+    deploySuccessRate: true,
+    onlineServices: true,
+    totalServices: true,
+    openIncidents: true,
+    uptimePct: true,
+  }),
+  series: z.object({ deployments: z.array(DeploymentSeriesPointSchema) }),
+});
+export type OverviewPulse = z.infer<typeof OverviewPulseSchema>;

@@ -7,6 +7,7 @@ import { computeExpiryDate } from "./schema";
 import {
   createClickHouseStore,
   createVictoriaMetricsStore,
+  queryMetricRanges,
   serializeVictoriaMetricsJsonLines,
 } from "./stores/index";
 
@@ -547,5 +548,62 @@ describe("@stepfield/telemetry spike detector", () => {
       ],
     });
     assert.equal(spikes.length, 0);
+  });
+});
+
+describe("batched VictoriaMetrics ranges", () => {
+  const scope = {
+    orgId: "org",
+    serviceIds: ["one", "two"],
+    startMs: 1000,
+    endMs: 9000,
+    stepSeconds: 60,
+  };
+  const metrics = { cpu: "sf_compute_cpu_pct", mem: "sf_compute_memory_pct" } as const;
+
+  it("keeps the scope and groups out-of-order series by metric", async () => {
+    const selectors: string[] = [];
+    const vm = createVictoriaMetricsStore({
+      url: "http://localhost",
+      fetchImpl: async (input) => {
+        selectors.push(new URL(String(input)).searchParams.get("query")!);
+        return Response.json({
+          status: "success",
+          data: {
+            result: [
+              { metric: { __name__: metrics.mem }, values: [[1, "9"]] },
+              { metric: { __name__: metrics.cpu }, values: [[1, "4"]] },
+            ],
+          },
+        });
+      },
+    });
+    const rows = await queryMetricRanges(vm, scope, metrics);
+    assert.deepEqual(selectors, [
+      '{__name__=~"sf_compute_cpu_pct|sf_compute_memory_pct",org_id="org",service_id=~"one|two"}',
+    ]);
+    assert.deepEqual(rows.cpu[0]?.values, [[1000, 4]]);
+    assert.deepEqual(rows.mem[0]?.values, [[1000, 9]]);
+    assert.deepEqual(await queryMetricRanges(vm, { ...scope, serviceIds: [] }, metrics), {
+      cpu: [],
+      mem: [],
+    });
+    assert.equal(selectors.length, 1);
+  });
+
+  it("retries unsupported selectors individually without multiplying outage traffic", async () => {
+    for (const status of [422, 429, 503]) {
+      let requests = 0;
+      const vm = createVictoriaMetricsStore({
+        url: "http://localhost",
+        fetchImpl: async () => {
+          requests++;
+          return new Response(null, { status });
+        },
+      });
+      const result = await queryMetricRanges(vm, scope, metrics);
+      assert.deepEqual(result, { cpu: [], mem: [] });
+      assert.equal(requests, status === 422 ? 3 : 1);
+    }
   });
 });
