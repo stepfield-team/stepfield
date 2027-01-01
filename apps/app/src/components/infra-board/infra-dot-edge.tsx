@@ -2,10 +2,31 @@ import { memo, useMemo } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
+  Position,
   useInternalNode,
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
+
+function targetArrowGeometry(
+  x: number,
+  y: number,
+  targetPosition: Position,
+): { transform: string; path: string } {
+  // Crisp sleek solid arrow pointing flush into the target card border (no overlapping dot!).
+  const angle =
+    targetPosition === Position.Left
+      ? 0
+      : targetPosition === Position.Right
+        ? 180
+        : targetPosition === Position.Top
+          ? 90
+          : -90;
+  return {
+    transform: `translate(${x}px, ${y}px) rotate(${angle}deg)`,
+    path: "M -8.5 -3.6 L -1 0 L -8.5 3.6 L -6.8 0 Z",
+  };
+}
 import {
   buildSmartBoardEdgePath,
   getClampedFloatingEndpoints,
@@ -46,7 +67,7 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
   const sourceInternal = useInternalNode(source);
   const targetInternal = useInternalNode(target);
   const isDragging = Boolean(sourceInternal?.dragging || targetInternal?.dragging);
-  const edgeStyle = data?.edgeStyle ?? "orthogonal";
+  const edgeStyle = data?.edgeStyle ?? "curved";
 
   // When settled, use the graph-coordinated route (with parallel corridor lane nudging
   // and deduplicated cardinal sockets). While dragging a connected card, compute an instant
@@ -161,16 +182,31 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
     : hovered
       ? connectedToSelected
         ? "var(--accent)"
-        : "color-mix(in srgb, var(--foreground) 78%, transparent)"
+        : "color-mix(in srgb, var(--foreground) 85%, transparent)"
       : connectedToSelected
-        ? "color-mix(in srgb, var(--accent) 48%, var(--border))"
+        ? "color-mix(in srgb, var(--accent) 78%, var(--foreground))"
         : edgeKind === "dns_route"
-          ? "color-mix(in srgb, var(--accent) 36%, transparent)"
-          : "color-mix(in srgb, var(--foreground) 22%, transparent)";
+          ? "color-mix(in srgb, var(--accent) 56%, transparent)"
+          : edgeKind === "observes"
+            ? "color-mix(in srgb, var(--foreground) 26%, transparent)"
+            : "color-mix(in srgb, var(--foreground) 32%, transparent)";
+
+  const strokeDasharray =
+    edgeKind === "deploys"
+      ? "4 4"
+      : edgeKind === "observes"
+        ? "2 3.5"
+        : undefined;
+
+  const arrow = targetArrowGeometry(
+    resolved.endpoints.targetX,
+    resolved.endpoints.targetY,
+    resolved.endpoints.targetPosition,
+  );
 
   const haloColor = isAccent
-    ? "color-mix(in srgb, var(--accent) 22%, transparent)"
-    : "color-mix(in srgb, var(--foreground) 14%, transparent)";
+    ? "color-mix(in srgb, var(--accent) 18%, transparent)"
+    : "color-mix(in srgb, var(--foreground) 12%, transparent)";
 
   const showAmbientPulse = Boolean(
     data?.animatedFlow && !isActiveFlow && !anyNodeSelected,
@@ -178,7 +214,6 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
   const pulseDelay = `${(data?.pulseDelaySec ?? 0).toFixed(2)}s`;
   const showLabel = Boolean((data?.showLabel || hovered) && data?.label);
   const showSourceSocket = resolved.renderSourceSocket || isHighlighted || connectedToSelected;
-  const showTargetSocket = resolved.renderTargetSocket || isHighlighted || connectedToSelected;
 
   return (
     <g
@@ -211,21 +246,34 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
         />
       ) : null}
 
-      {/* Crisp hairline base wire */}
+      {/* Crisp hairline base wire with semantic edge-type styling */}
       <BaseEdge
         id={id}
         path={resolved.path}
         interactionWidth={0}
         style={{
           stroke: baseStrokeColor,
-          strokeWidth: isHighlighted ? 1.85 : connectedToSelected ? 1.55 : 1.35,
+          strokeWidth: isHighlighted ? 2.1 : connectedToSelected ? 1.75 : 1.5,
+          strokeDasharray,
           strokeLinecap: "round",
           strokeLinejoin: "round",
-          transition: "stroke 160ms ease, stroke-width 160ms ease",
+          transition: "stroke 140ms ease, stroke-width 140ms ease",
         }}
       />
 
-      {/* Travelling signal flow pulses when selected or hovered */}
+      {/* Directional target arrowhead (tapered filled chevron, never colliding with a dot socket) */}
+      <g transform={arrow.transform} className="pointer-events-none">
+        <path
+          d={arrow.path}
+          fill={baseStrokeColor}
+          stroke={baseStrokeColor}
+          strokeWidth={0.7}
+          strokeLinejoin="round"
+          style={{ transition: "fill 140ms ease, stroke 140ms ease" }}
+        />
+      </g>
+
+      {/* Single calm travelling comet pulse when selected or hovered (reverse pulse on hovered bidirectional) */}
       {isActiveFlow ? (
         <g className="pointer-events-none">
           <path
@@ -233,59 +281,29 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
             pathLength={100}
             fill="none"
             stroke={isAccent ? "var(--accent)" : "var(--foreground)"}
-            strokeWidth={4.4}
+            strokeWidth={2.3}
             strokeLinecap="round"
             strokeLinejoin="round"
-            strokeDasharray="17 100"
+            strokeDasharray="13 100"
             className="sf-edge-pulse-fwd"
             style={{
-              opacity: isAccent ? 0.26 : 0.16,
+              opacity: isAccent ? 0.92 : 0.72,
               animationDelay: pulseDelay,
             }}
           />
-          <path
-            d={resolved.path}
-            pathLength={100}
-            fill="none"
-            stroke={isAccent ? "var(--accent)" : "var(--foreground)"}
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray="15 100"
-            className="sf-edge-pulse-fwd"
-            style={{
-              opacity: isAccent ? 0.96 : 0.78,
-              animationDelay: pulseDelay,
-            }}
-          />
-
-          {isBidirectional ? (
-            <>
-              <path
-                d={resolved.path}
-                pathLength={100}
-                fill="none"
-                stroke="var(--foreground)"
-                strokeWidth={3.2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeDasharray="10 100"
-                className="sf-edge-pulse-rev"
-                style={{ opacity: 0.13 }}
-              />
-              <path
-                d={resolved.path}
-                pathLength={100}
-                fill="none"
-                stroke="var(--foreground)"
-                strokeWidth={1.45}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeDasharray="9 100"
-                className="sf-edge-pulse-rev"
-                style={{ opacity: 0.54 }}
-              />
-            </>
+          {hovered && isBidirectional ? (
+            <path
+              d={resolved.path}
+              pathLength={100}
+              fill="none"
+              stroke="var(--foreground)"
+              strokeWidth={1.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray="8 100"
+              className="sf-edge-pulse-rev"
+              style={{ opacity: 0.48 }}
+            />
           ) : null}
         </g>
       ) : showAmbientPulse ? (
@@ -307,44 +325,23 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
       ) : null}
 
       <EdgeLabelRenderer>
-        {/* Deduplicated cardinal endpoint micro-sockets aligned 1:1 with the node's drag handles */}
+        {/* Crisp output port socket (target side uses the sleek arrowhead cleanly with zero overlap!) */}
         {showSourceSocket ? (
           <span
             aria-hidden="true"
             style={{
               transform: `translate(${resolved.endpoints.sourceX}px, ${resolved.endpoints.sourceY}px) translate(-50%, -50%)`,
-              opacity: isDimmed ? 0.3 : 1,
+              opacity: isDimmed ? 0.25 : 1,
             }}
             className="nodrag nopan pointer-events-none absolute top-0 left-0 flex items-center justify-center transition-opacity duration-150"
           >
             <span
-              className={`block size-1.75 rounded-full border transition-[background-color,border-color,scale] duration-150 ${
+              className={`block size-1.5 rounded-full border transition-[background-color,border-color,scale] duration-150 ${
                 isHighlighted || connectedToSelected
                   ? isAccent
-                    ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
-                    : "scale-110 border-sf-panel bg-foreground/85"
-                  : "border-sf-panel bg-foreground/45"
-              }`}
-            />
-          </span>
-        ) : null}
-
-        {showTargetSocket ? (
-          <span
-            aria-hidden="true"
-            style={{
-              transform: `translate(${resolved.endpoints.targetX}px, ${resolved.endpoints.targetY}px) translate(-50%, -50%)`,
-              opacity: isDimmed ? 0.3 : 1,
-            }}
-            className="nodrag nopan pointer-events-none absolute top-0 left-0 flex items-center justify-center transition-opacity duration-150"
-          >
-            <span
-              className={`block size-1.75 rounded-full border transition-[background-color,border-color,scale] duration-150 ${
-                isHighlighted || connectedToSelected
-                  ? isAccent
-                    ? "scale-110 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_60%,transparent)]"
-                    : "scale-110 border-sf-panel bg-foreground/85"
-                  : "border-sf-panel bg-foreground/45"
+                    ? "scale-120 border-sf-panel bg-accent shadow-[0_0_6px_color-mix(in_srgb,var(--accent)_55%,transparent)]"
+                    : "scale-115 border-sf-panel bg-foreground/85"
+                  : "border-sf-panel bg-foreground/55"
               }`}
             />
           </span>
@@ -356,7 +353,7 @@ export const InfraDotConnectorEdge = memo(function InfraDotConnectorEdge({
             style={{
               transform: `translate(${resolved.labelX}px, ${resolved.labelY}px) translate(-50%, -50%)`,
             }}
-            className={`nodrag nopan pointer-events-none absolute top-0 left-0 max-w-36 truncate rounded-full border px-2 py-0.5 font-mono text-xs shadow-xs transition-colors duration-150 ${
+            className={`nodrag nopan pointer-events-none absolute top-0 left-0 max-w-36 truncate rounded-md border px-2 py-0.5 font-mono text-xs shadow-sm transition-colors duration-150 ${
               isHighlighted || connectedToSelected
                 ? "border-sf-line-strong bg-sf-elevated text-foreground"
                 : "border-sf-line-strong bg-sf-panel text-muted-foreground"

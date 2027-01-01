@@ -111,10 +111,14 @@ export function formatServiceKindLabel(kind: BoardNode["kind"] | string): string
       return "Fullstack";
     case "frontend":
       return "Frontend";
+    case "proxy":
+      return "API Proxy";
     case "api":
       return "API";
     case "worker":
       return "Worker";
+    case "db_proxy":
+      return "DB Pooler";
     case "database":
       return "Database";
     case "cache":

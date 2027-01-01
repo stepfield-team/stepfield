@@ -104,6 +104,11 @@ export interface NormalizedLogEvent {
   status_code: number;
   duration_ms: number | null;
   message: string;
+  trace_id?: string;
+  span_id?: string;
+  commit_sha?: string;
+  fingerprint?: string;
+  attributes?: Record<string, string>;
   ts: Date;
   /** Plan-derived per-row expiration timestamp enforced natively by ClickHouse TTL. */
   expires_at: Date;
@@ -152,6 +157,10 @@ export interface RawProviderLogEntry {
   serviceName: string;
   deploymentId: string | null;
   message: string;
+  traceId?: string | null;
+  spanId?: string | null;
+  commitSha?: string | null;
+  attributes?: Record<string, unknown>;
 }
 
 export interface DetectedSpike {

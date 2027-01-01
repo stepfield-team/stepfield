@@ -1,4 +1,5 @@
 import type { ProjectRepository } from "@stepfield/contracts";
+import { getPlanEntitlements } from "@stepfield/contracts/billing";
 import { GitBranch } from "@stepfield/icons/GitBranch";
 import {
   Badge,
@@ -86,6 +87,7 @@ export function CreateProjectDialog({
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
   const [environment, setEnvironment] = useState<ProjectEnvironment>("production");
+  const [backfillDays, setBackfillDays] = useState<number>(7);
   const [selectedRepos, setSelectedRepos] = useState<ProjectRepository[]>([]);
   const [repoSearch, setRepoSearch] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -134,6 +136,8 @@ export function CreateProjectDialog({
   const normalizedSlug = useMemo(() => toWorkspaceSlug(slug), [slug]);
   const usedProjects = billing.data?.usage.projects.used ?? 0;
   const maxProjects = billing.data?.usage.projects.limit ?? null;
+  const maxRetentionDays = getPlanEntitlements(billing.data?.plan).metricRetentionDays;
+  const effectiveBackfillDays = Math.min(backfillDays, maxRetentionDays);
   const limitReached = maxProjects !== null && usedProjects >= maxProjects;
 
   const selectedKeys = useMemo(
@@ -193,6 +197,7 @@ export function CreateProjectDialog({
           repoFullName: primary?.repoFullName,
           defaultBranch: primary?.defaultBranch || "main",
           repositories: selectedRepos,
+          backfillDays: effectiveBackfillDays,
         },
         orgId,
       );
@@ -502,6 +507,36 @@ export function CreateProjectDialog({
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+
+            {/* 2b. Initial telemetry backfill depth */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-sf-line bg-sf-inset/50 px-3 py-2.5">
+              <div className="min-w-0">
+                <Label htmlFor="proj-backfill" className="text-xs font-medium text-foreground">
+                  History backfill
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Plan retention: up to {maxRetentionDays} days. Alerts pause during backfill.
+                </p>
+              </div>
+              <Select
+                value={String(effectiveBackfillDays)}
+                onValueChange={(v) => setBackfillDays(Number(v))}
+              >
+                <SelectTrigger id="proj-backfill" size="sm" className="w-32 shrink-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1">Last 24h</SelectItem>
+                  <SelectItem value="7">Last 7 days</SelectItem>
+                  <SelectItem value="14" disabled={maxRetentionDays < 14}>
+                    Last 14 days{maxRetentionDays < 14 ? " (Pro)" : ""}
+                  </SelectItem>
+                  <SelectItem value="30" disabled={maxRetentionDays < 30}>
+                    Last 30 days{maxRetentionDays < 30 ? " (Pro)" : ""}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             {/* 3. Repositories searchable multi-select Popover combobox + added repo boxes */}

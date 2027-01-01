@@ -6,6 +6,7 @@ import {
   UpdateProjectSchema,
   type AlertRule,
   type PollIntervalSeconds,
+  type ProjectBackfillStatus,
   type ProjectSettings,
   type ProjectSettingsLastSyncStats,
   type ProjectSettingsSummary,
@@ -25,6 +26,12 @@ import {
 import { and, count, desc, eq, inArray, isNull, ne, or, sql } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
+import {
+  backfillProviderMetrics,
+  getProjectBackfillStatus,
+  setProjectBackfillStatus,
+} from "../jobs/backfill";
+import { makeStreamEvent } from "../events";
 import { syncOrgProjectConnections } from "../jobs/processor";
 import { getOrgPlanContext } from "../lib/billing";
 import { requireOrgAuth } from "../middleware/auth";
@@ -114,6 +121,7 @@ function serializeProject(
     latestDeploymentStatus: string | null;
     latestDeploymentAt: string | null;
   },
+  backfillStatus?: ProjectBackfillStatus | null,
 ) {
   const repositories = normalizeProjectRepositories(
     row.repositories,
@@ -131,6 +139,7 @@ function serializeProject(
     defaultBranch: repositories[0]?.defaultBranch ?? row.defaultBranch,
     repositories,
     settings: normalizeProjectSettings(row.settings),
+    ...(backfillStatus !== undefined ? { backfillStatus } : {}),
     status: (row.status === "archived" ? "archived" : "active") as "active" | "archived",
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -210,16 +219,24 @@ export function createProjectsRouter(api: ApiServices) {
       }
     }
 
+    const backfillStatuses = await Promise.all(
+      rows.map((r) => getProjectBackfillStatus(api, r.id)),
+    );
+
     return c.json({
-      items: rows.map((r) => {
+      items: rows.map((r, i) => {
         const latest = latestMap.get(r.id);
-        return serializeProject(r, {
-          services: svcMap.get(r.id) ?? 0,
-          deployments: depMap.get(r.id) ?? 0,
-          openIncidents: incMap.get(r.id) ?? 0,
-          latestDeploymentStatus: latest?.status ?? null,
-          latestDeploymentAt: latest?.startedAt ?? null,
-        });
+        return serializeProject(
+          r,
+          {
+            services: svcMap.get(r.id) ?? 0,
+            deployments: depMap.get(r.id) ?? 0,
+            openIncidents: incMap.get(r.id) ?? 0,
+            latestDeploymentStatus: latest?.status ?? null,
+            latestDeploymentAt: latest?.startedAt ?? null,
+          },
+          backfillStatuses[i] ?? null,
+        );
       }),
     });
   });
@@ -275,14 +292,19 @@ export function createProjectsRouter(api: ApiServices) {
         .limit(1),
     ]);
 
+    const backfillStatus = await getProjectBackfillStatus(api, row.id);
     return c.json(
-      serializeProject(row, {
-        services: Number(svcCountRow[0]?.v ?? 0),
-        deployments: Number(depCountRow[0]?.v ?? 0),
-        openIncidents: Number(incCountRow[0]?.v ?? 0),
-        latestDeploymentStatus: latestDepRows[0]?.status ?? null,
-        latestDeploymentAt: latestDepRows[0]?.startedAt.toISOString() ?? null,
-      }),
+      serializeProject(
+        row,
+        {
+          services: Number(svcCountRow[0]?.v ?? 0),
+          deployments: Number(depCountRow[0]?.v ?? 0),
+          openIncidents: Number(incCountRow[0]?.v ?? 0),
+          latestDeploymentStatus: latestDepRows[0]?.status ?? null,
+          latestDeploymentAt: latestDepRows[0]?.startedAt.toISOString() ?? null,
+        },
+        backfillStatus,
+      ),
     );
   });
 
@@ -395,6 +417,15 @@ export function createProjectsRouter(api: ApiServices) {
     const repoClean = primaryRepo.repoFullName;
     const descClean = parsed.data.description?.trim() || null;
     const branchClean = primaryRepo.defaultBranch;
+    const requestedBackfillDays = parsed.data.backfillDays ?? 7;
+    const effectiveBackfillDays = Math.max(
+      1,
+      Math.min(requestedBackfillDays, planCtx.entitlements.metricRetentionDays),
+    );
+    const initialSettings: ProjectSettings = {
+      ...normalizeProjectSettings(null),
+      backfillDays: effectiveBackfillDays,
+    };
 
     const [created] = await api.db
       .insert(projects)
@@ -408,6 +439,7 @@ export function createProjectsRouter(api: ApiServices) {
         repoFullName: repoClean,
         defaultBranch: branchClean,
         repositories: resolvedRepos,
+        settings: initialSettings,
         status: "active",
       })
       .returning();
@@ -510,8 +542,45 @@ export function createProjectsRouter(api: ApiServices) {
         );
     }
 
-    // Trigger asynchronous targeted sync so this project's repo deployments populate immediately
-    void syncOrgProjectConnections(api, actor.organizationId);
+    // Track live backfill state in Redis so the console shows "Collecting telemetry" until complete.
+    const initialBackfillStatus: ProjectBackfillStatus = {
+      state: "running",
+      days: effectiveBackfillDays,
+      startedAt: new Date().toISOString(),
+    };
+    await setProjectBackfillStatus(api, created.id, initialBackfillStatus);
+
+    // Run targeted provider sync + bounded historical backfill asynchronously without blocking response.
+    void (async () => {
+      try {
+        await syncOrgProjectConnections(api, actor.organizationId);
+        const bf = await backfillProviderMetrics(api, effectiveBackfillDays, {
+          organizationId: actor.organizationId,
+          projectId: created.id,
+        });
+        await setProjectBackfillStatus(api, created.id, {
+          state: "complete",
+          days: effectiveBackfillDays,
+          startedAt: initialBackfillStatus.startedAt,
+          finishedAt: new Date().toISOString(),
+          servicesBackfilled: bf.backfilledServices,
+          pointsWritten: bf.pointsWritten,
+        });
+        api.events.publish(
+          makeStreamEvent(actor.organizationId, "analytics.synced", {
+            projectId: created.id,
+            backfill: "complete",
+          }),
+        );
+      } catch {
+        await setProjectBackfillStatus(api, created.id, {
+          state: "failed",
+          days: effectiveBackfillDays,
+          startedAt: initialBackfillStatus.startedAt,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+    })();
 
     await recordAuditEvent(api.db, {
       organizationId: actor.organizationId,
@@ -546,13 +615,17 @@ export function createProjectsRouter(api: ApiServices) {
     });
 
     return c.json(
-      serializeProject(created, {
-        services: linkedServicesCount,
-        deployments: linkedDeploymentsCount,
-        openIncidents: 0,
-        latestDeploymentStatus: null,
-        latestDeploymentAt: null,
-      }),
+      serializeProject(
+        created,
+        {
+          services: linkedServicesCount,
+          deployments: linkedDeploymentsCount,
+          openIncidents: 0,
+          latestDeploymentStatus: null,
+          latestDeploymentAt: null,
+        },
+        initialBackfillStatus,
+      ),
       201,
     );
   });

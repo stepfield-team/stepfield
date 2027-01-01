@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
-import { explorerQuery, monitorInput, type ExplorerResult } from "@stepfield/contracts";
+import { customTelemetryQuery, explorerQuery, monitorInput, type ExplorerResult } from "@stepfield/contracts";
 import { buildVaultAad, decryptSecret, encryptSecret } from "@stepfield/crypto";
 import { and, desc, eq, gte, sql } from "@stepfield/db/operators";
 import { deployments, monitors, projects, projectServices, services } from "@stepfield/db/schema";
@@ -235,31 +235,64 @@ export function createMonitoringRouter(api: ApiServices) {
       } else if (q.tab === "logs") {
         if (!clickhouse.isConfigured()) throw new Error();
         result.histogram = [];
-        result.logs = await clickhouse.queryLogs({
-          orgId,
-          serviceId,
-          since,
-          routePattern: q.route,
-          search: q.search,
-          field: q.field,
-          value: q.value,
-          minStatus: q.minStatus,
-          minDuration: q.minDuration,
-          histogram: result.histogram,
-          bucketSeconds: step,
-          limit: 200,
-        });
+        const [logRows, clusters] = await Promise.all([
+          clickhouse.queryLogs({
+            orgId,
+            serviceId,
+            since,
+            routePattern: q.route,
+            search: q.search,
+            field: q.field,
+            value: q.value,
+            minStatus: q.minStatus,
+            minDuration: q.minDuration,
+            histogram: result.histogram,
+            bucketSeconds: step,
+            limit: 200,
+          }),
+          clickhouse
+            .queryErrorClusters({
+              orgId,
+              projectId,
+              serviceId,
+              since,
+              limit: 8,
+            })
+            .catch(() => []),
+        ]);
+        result.logs = logRows;
+        result.errorClusters = clusters;
       } else {
         if (!clickhouse.isConfigured()) throw new Error();
-        result.spans = await clickhouse.querySpans({
-          orgId,
-          projectId,
-          serviceId,
-          since,
-          traceId: q.traceId,
-          route: q.route,
-          minDuration: q.minDuration,
-        });
+        if (q.traceId) {
+          const waterfall = await clickhouse.queryTraceWaterfall({
+            orgId,
+            projectId,
+            traceId: q.traceId,
+            since,
+          });
+          result.spans = waterfall.spans;
+          result.correlatedLogs = waterfall.logs.map((l) => ({
+            id: l.id,
+            timestamp: l.timestamp,
+            level: l.level,
+            message: l.message,
+            serviceId: l.serviceId,
+            serviceName: l.serviceName,
+            spanId: l.spanId ?? null,
+            statusCode: l.statusCode,
+            durationMs: l.durationMs,
+          }));
+        } else {
+          result.spans = await clickhouse.querySpans({
+            orgId,
+            projectId,
+            serviceId,
+            since,
+            route: q.route,
+            minDuration: q.minDuration,
+          });
+        }
         const rows = await api.db
           .select({
             serviceId: deployments.serviceId,
@@ -282,6 +315,49 @@ export function createMonitoringRouter(api: ApiServices) {
       return c.json(result);
     } catch {
       return c.json({ message: "The telemetry store could not complete this query." }, 503);
+    }
+  });
+
+  router.post("/:projectId/telemetry/search", read, async (c) => {
+    const orgId = c.get("actor").organizationId;
+    const projectId = c.req.param("projectId");
+    const parsed = customTelemetryQuery.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(
+        {
+          message: "Invalid custom telemetry query.",
+          details: parsed.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`),
+        },
+        400,
+      );
+    }
+    const { clickhouse } = api.telemetry;
+    if (!clickhouse.isConfigured()) {
+      return c.json({ message: "Telemetry store is unavailable." }, 503);
+    }
+    const { entitlements } = await getOrgPlanContext(api.db, orgId);
+    const linked = await api.db
+      .select({ serviceId: projectServices.serviceId })
+      .from(projectServices)
+      .where(and(eq(projectServices.organizationId, orgId), eq(projectServices.projectId, projectId)));
+    const serviceIds = linked.map((r) => r.serviceId);
+    if (parsed.data.serviceId && !serviceIds.includes(parsed.data.serviceId)) {
+      return c.json({ error: "unmapped_service" }, 404);
+    }
+    try {
+      const result = await clickhouse.customSearch({
+        orgId,
+        projectId,
+        serviceIds,
+        query: parsed.data,
+        maxRetentionDays: entitlements.logRetentionDays,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { message: err instanceof Error ? err.message : "Telemetry query failed." },
+        400,
+      );
     }
   });
   return router;

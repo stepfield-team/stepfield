@@ -16,6 +16,7 @@ import {
   Layers,
   Loader2,
   Server,
+  Shield,
 } from "lucide-react";
 import {
   FrameworkMark,
@@ -122,7 +123,10 @@ function FooterIcon({ kind }: { kind: BoardNode["kind"] }) {
     case "repo":
       return <GitBranch className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
     case "fullstack":
+    case "db_proxy":
       return <Layers className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
+    case "proxy":
+      return <Shield className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
     case "dns":
     case "frontend":
       return <Globe className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />;
@@ -154,6 +158,7 @@ export const InfraServiceNode = memo(function InfraServiceNode({
   const isCompute =
     node.kind === "frontend" ||
     node.kind === "fullstack" ||
+    node.kind === "proxy" ||
     node.kind === "api" ||
     node.kind === "worker";
   const repoShort = node.repoFullName

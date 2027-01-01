@@ -1,6 +1,11 @@
 import { sweepStaleAiReservations } from "@stepfield/ai/credits";
 import { evaluateAlerts } from "./alerts";
-import { backfillProviderMetrics } from "./backfill";
+import {
+  backfillProviderMetrics,
+  setProjectBackfillStatus,
+} from "./backfill";
+import { makeStreamEvent } from "../events";
+import { syncOrgProjectConnections } from "./processor";
 import { Inngest } from "inngest";
 import { serve as serveInngest } from "inngest/hono";
 import type { ApiServices } from "../context";
@@ -134,6 +139,60 @@ export function createStepfieldInngest(
       return { first };
     },
   );
+  const backfillProjectFn = client.createFunction(
+    {
+      id: "backfill-new-project",
+      retries: 2,
+      triggers: [{ event: "stepfield/project.backfill" }],
+    },
+    async ({ event, step }) => {
+      const data = event.data as {
+        organizationId: string;
+        projectId: string;
+        days: number;
+      };
+      const startedAt = new Date().toISOString();
+      await setProjectBackfillStatus(api, data.projectId, {
+        state: "running",
+        days: data.days,
+        startedAt,
+      });
+      try {
+        await step.run("sync-project-connections", () =>
+          syncOrgProjectConnections(api, data.organizationId),
+        );
+        const result = await step.run("backfill-project-telemetry", () =>
+          backfillProviderMetrics(api, data.days, {
+            organizationId: data.organizationId,
+            projectId: data.projectId,
+          }),
+        );
+        await setProjectBackfillStatus(api, data.projectId, {
+          state: "complete",
+          days: data.days,
+          startedAt,
+          finishedAt: new Date().toISOString(),
+          servicesBackfilled: result.backfilledServices,
+          pointsWritten: result.pointsWritten,
+        });
+        api.events.publish(
+          makeStreamEvent(data.organizationId, "analytics.synced", {
+            projectId: data.projectId,
+            backfill: "complete",
+          }),
+        );
+        return result;
+      } catch (err) {
+        await setProjectBackfillStatus(api, data.projectId, {
+          state: "failed",
+          days: data.days,
+          startedAt,
+          finishedAt: new Date().toISOString(),
+        });
+        throw err;
+      }
+    },
+  );
   const handler = serveInngest({
     client,
     functions: [
@@ -144,6 +203,7 @@ export function createStepfieldInngest(
       historyFn,
       sweepAiReservationsFn,
       correlateReleaseFn,
+      backfillProjectFn,
     ],
     ...(opts.signingKey ? { signingKey: opts.signingKey } : {}),
     ...(opts.serveOrigin ? { serveOrigin: opts.serveOrigin } : {}),

@@ -2,7 +2,7 @@ import type { BoardEdge, BoardNode } from "@stepfield/contracts";
 
 export const CARD_WIDTH = 256;
 export const CARD_HEIGHT = 116;
-export const COLUMN_STRIDE = 420;
+export const COLUMN_STRIDE = 380;
 export const ROW_STRIDE = 200;
 export const VERTICAL_GAP = 56;
 export const ORIGIN_X = 120;
@@ -22,6 +22,7 @@ export function estimateCardHeight(node: BoardNode): number {
   const isCompute =
     node.kind === "frontend" ||
     node.kind === "fullstack" ||
+    node.kind === "proxy" ||
     node.kind === "api" ||
     node.kind === "worker";
   if (isCompute && node.repoFullName) {
@@ -34,12 +35,15 @@ export function estimateCardHeight(node: BoardNode): number {
 }
 
 /**
- * Ideal production architecture tiers (left -> right):
+ * Ideal production architecture tiers (left -> right; empty tiers collapse automatically):
  *   0: Entry & Source (Custom Domains / DNS, GitHub Repo)
- *   1: Frontend (Web Apps / Edge Sites)
- *   2: Backend & Workers (APIs, Background Workers, Queues)
- *   3: Data & Cache (Postgres Databases, Redis Caches)
- *   4: Observability (Sentry, PostHog, Better Stack, Resend)
+ *   1: Edge & Frontend (Web Apps / Fullstack Sites)
+ *   2: API Proxy / Gateway (Nginx, Traefik, Caddy, Envoy, Kong)
+ *   3: Backend APIs
+ *   4: Workers & Durable Queues (Inngest, Trigger.dev, cron/background workers)
+ *   5: DB Connection Poolers (PgBouncer, Supavisor, ProxySQL)
+ *   6: Primary Data & Cache (Postgres Databases, Redis Caches)
+ *   7: Observability (Sentry, PostHog, Better Stack, Resend)
  */
 export function tierForServiceKind(kind: BoardNode["kind"]): number {
   switch (kind) {
@@ -49,17 +53,22 @@ export function tierForServiceKind(kind: BoardNode["kind"]): number {
     case "fullstack":
     case "frontend":
       return 1;
+    case "proxy":
+      return 2;
     case "api":
+      return 3;
     case "worker":
     case "queue":
-      return 2;
+      return 4;
+    case "db_proxy":
+      return 5;
     case "database":
     case "cache":
-      return 3;
+      return 6;
     case "observability":
-      return 4;
+      return 7;
     default:
-      return 2;
+      return 3;
   }
 }
 
@@ -73,12 +82,16 @@ function subOrderForKind(kind: BoardNode["kind"]): number {
       return 0;
     case "frontend":
       return 1;
+    case "proxy":
+      return 0;
     case "api":
       return 0;
     case "worker":
-      return 1;
+      return 0;
     case "queue":
-      return 2;
+      return 1;
+    case "db_proxy":
+      return 0;
     case "database":
       return 0;
     case "cache":
@@ -203,6 +216,12 @@ export function computeSmartAutoLayout(
   for (let i = columns.length - 2; i >= 0; i--) {
     const rightIds = new Set(columns[i + 1]!.map((n) => n.id));
     sortByNeighborBarycenter(columns[i]!, rightIds);
+    assignColumnCenters(columns[i]!);
+  }
+  // Pass 3: final left -> right refinement for straight spines (e.g. proxy -> api -> pgbouncer -> postgres)
+  for (let i = 1; i < columns.length; i++) {
+    const leftIds = new Set(columns[i - 1]!.map((n) => n.id));
+    sortByNeighborBarycenter(columns[i]!, leftIds);
     assignColumnCenters(columns[i]!);
   }
 

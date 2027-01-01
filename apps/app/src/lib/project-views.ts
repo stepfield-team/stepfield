@@ -1,9 +1,9 @@
 import type { AnalyticsSummary, Deployment, Service } from "@stepfield/contracts";
 
 const layers: Record<Exclude<ProjectView, "overview">, readonly Service["kind"][]> = {
-  api: ["api", "fullstack"],
+  api: ["api", "proxy", "fullstack"],
   frontend: ["frontend", "fullstack", "dns"],
-  database: ["database"],
+  database: ["database", "db_proxy"],
   cache: ["cache"],
   jobs: ["worker", "queue"],
 };

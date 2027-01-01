@@ -106,7 +106,45 @@ async function reconcileTelemetrySpikeIncidents(
   let resolved = 0;
   const newlyOpened: DetectedSpike[] = [];
 
+  // Zero-false-positive grace guard: skip opening new spike incidents for newly created
+  // projects (< 15 min old) or projects currently running historical backfill.
+  const spikeProjectIds = Array.from(
+    new Set(spikes.map((s) => s.projectId).filter((id): id is string => Boolean(id))),
+  );
+  const suppressedProjects = new Set<string>();
+  if (spikeProjectIds.length > 0) {
+    const [projRows, bfFlags] = await Promise.all([
+      api.db
+        .select({ id: projects.id, createdAt: projects.createdAt })
+        .from(projects)
+        .where(eq(projects.organizationId, organizationId)),
+      Promise.all(
+        spikeProjectIds.map((pid) =>
+          api.redis
+            .get(`telemetry:project-backfill:${pid}`)
+            .then((raw) => ({ pid, raw }))
+            .catch(() => ({ pid, raw: null })),
+        ),
+      ),
+    ]);
+    const graceCutoffMs = Date.now() - 15 * 60_000;
+    for (const p of projRows) {
+      if (p.createdAt.getTime() > graceCutoffMs) suppressedProjects.add(p.id);
+    }
+    for (const { pid, raw } of bfFlags) {
+      if (!raw) continue;
+      try {
+        if ((JSON.parse(raw) as { state?: string }).state === "running") {
+          suppressedProjects.add(pid);
+        }
+      } catch {
+        // ignore malformed status payload
+      }
+    }
+  }
+
   for (const spike of spikes) {
+    if (spike.projectId && suppressedProjects.has(spike.projectId)) continue;
     const matchedDep =
       recentDeps.find((d) => d.serviceId === spike.serviceId) ??
       (spike.projectId ? recentDeps.find((d) => d.projectId === spike.projectId) : undefined);
@@ -498,10 +536,12 @@ export async function syncOrganizationAnalytics(
       const resourceIds = providerSvcs.map((s) => s.externalId);
 
       const logEligibleKinds = new Set([
+        "proxy",
         "api",
         "fullstack",
         "frontend",
         "worker",
+        "db_proxy",
         "database",
         "cache",
         "queue",

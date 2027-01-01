@@ -72,6 +72,9 @@ function mapRailwayStatus(status: string | undefined): SyncedDeployment["status"
 
 function inferRailwayKind(serviceName: string): SyncedService["kind"] {
   const lower = serviceName.toLowerCase();
+  if (/(?:^|[\s/_-])(?:pgbouncer|proxysql|odyssey|supavisor|pgpool)(?:$|[\s/_-])/.test(lower)) {
+    return "db_proxy";
+  }
   if (/(?:^|[\s/_-])(?:postgres|postgresql|pg|mysql|mariadb|mongo|mongodb)(?:$|[\s/_-])/.test(lower)) {
     return "database";
   }
@@ -80,6 +83,9 @@ function inferRailwayKind(serviceName: string): SyncedService["kind"] {
   }
   if (/(?:^|[\s/_-])(?:worker|cron|queue|job)(?:$|[\s/_-])/.test(lower)) {
     return "worker";
+  }
+  if (/(?:^|[\s/_-])(?:proxy|gateway|traefik|nginx|caddy|envoy|haproxy|kong)(?:$|[\s/_-])/.test(lower) && !lower.includes("static")) {
+    return "proxy";
   }
   if (/(?:^|[\s/_-])(?:web|frontend|site|app|docs|landing)(?:$|[\s/_-])/.test(lower)) {
     return "frontend";
@@ -2167,24 +2173,29 @@ function mapCoolifyDeployStatus(
   }
 }
 
-function inferCoolifyKind(
+export function inferCoolifyKind(
   name: string,
   imageOrType?: string | null,
   fallback: SyncedService["kind"] = "api",
 ): SyncedService["kind"] {
   const combined = `${name} ${imageOrType ?? ""}`.toLowerCase();
   if (/umami|plausible|posthog|grafana|prometheus/.test(combined)) return "observability";
-  if (/redis|valkey|dragonfly|memcached/.test(combined)) return "cache";
+  if (/pgbouncer|proxysql|odyssey|supavisor|pgpool/.test(combined)) return "db_proxy";
+  if (/redis|valkey|dragonfly|memcached|keydb/.test(combined)) return "cache";
   if (
     fallback === "database" ||
-    /postgres|pgbouncer|mysql|mariadb|mongo|clickhouse|cockroach/.test(combined)
+    /postgres|postgresql|mysql|mariadb|mongo|clickhouse|cockroach/.test(combined)
   ) {
     return "database";
   }
-  if (/inngest|bull|queue|rabbitmq|kafka/.test(combined)) return "queue";
+  if (/inngest|trigger\.dev|trigger-dev|bull|queue|rabbitmq|kafka/.test(combined)) return "queue";
   if (/pipeline|worker|cron|job|transmission/.test(combined)) return "worker";
-  if (/api|proxy|backend|server|gateway|auth/.test(combined)) return "api";
-  if (/web|app|site|frontend|docs|ui|static-nginx/.test(combined)) return "frontend";
+  if (/static-nginx/.test(combined)) return "frontend";
+  if (/api[-_ ]?proxy|reverse[-_ ]?proxy|proxy|gateway|traefik|nginx|caddy|envoy|haproxy|kong/.test(combined)) {
+    return "proxy";
+  }
+  if (/api|backend|server|auth/.test(combined)) return "api";
+  if (/web|app|site|frontend|docs|ui/.test(combined)) return "frontend";
   return fallback;
 }
 
@@ -2615,6 +2626,7 @@ export function createCoolifyConnector(
           : undefined;
       const preferDb =
         options?.serviceKind === "database" ||
+        options?.serviceKind === "db_proxy" ||
         options?.serviceKind === "cache" ||
         coolifyType === "database";
       const validSince =
@@ -2628,13 +2640,18 @@ export function createCoolifyConnector(
       const encoded = encodeURIComponent(appUuid);
       const appUrl = `${base.apiBase}/applications/${encoded}/logs?lines=${limit}&show_timestamps=true`;
       const dbUrl = `${base.apiBase}/databases/${encoded}/logs?lines=${limit}&show_timestamps=true`;
-      const composeUrl = serviceStackUuid
-        ? `${base.apiBase}/services/${encodeURIComponent(serviceStackUuid)}/logs?lines=${limit}&show_timestamps=true${subServiceName ? `&sub_service_name=${encodeURIComponent(subServiceName)}` : ""}`
+      const composeBaseUrl = serviceStackUuid
+        ? `${base.apiBase}/services/${encodeURIComponent(serviceStackUuid)}/logs?lines=${limit}&show_timestamps=true`
         : null;
+      const composeSubUrl =
+        composeBaseUrl && subServiceName
+          ? `${composeBaseUrl}&sub_service_name=${encodeURIComponent(subServiceName)}`
+          : null;
 
       const candidates: string[] = [];
-      if (composeUrl && (coolifyType === "service_app" || coolifyType === "service_db")) {
-        candidates.push(composeUrl);
+      if (coolifyType === "service_app" || coolifyType === "service_db") {
+        if (composeSubUrl) candidates.push(composeSubUrl);
+        if (composeBaseUrl) candidates.push(composeBaseUrl);
       }
       if (preferDb) {
         candidates.push(dbUrl, appUrl);
@@ -2643,9 +2660,8 @@ export function createCoolifyConnector(
       } else {
         candidates.push(appUrl, dbUrl);
       }
-      if (composeUrl && !candidates.includes(composeUrl)) {
-        candidates.push(composeUrl);
-      }
+      if (composeSubUrl && !candidates.includes(composeSubUrl)) candidates.push(composeSubUrl);
+      if (composeBaseUrl && !candidates.includes(composeBaseUrl)) candidates.push(composeBaseUrl);
 
       let rawLogs = "";
       const headers = coolifyHeaders(creds);
@@ -2661,8 +2677,9 @@ export function createCoolifyConnector(
         const parsed = await readCoolifyJson<{ logs?: string }>(res, base.host);
         if (!parsed.ok) {
           if (parsed.gateError) throw new Error(parsed.gateError);
-          if (res.status === 404) continue;
-          return [];
+          // Fall through to the next candidate URL on 400/404/422/5xx (e.g. Coolify v4 compose log quirks)
+          if (res.status === 401 || res.status === 403) return [];
+          continue;
         }
         rawLogs = typeof parsed.data.logs === "string" ? parsed.data.logs : "";
         if (rawLogs.trim()) break;

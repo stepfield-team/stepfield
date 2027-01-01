@@ -180,7 +180,17 @@ export async function runOrganizationSyntheticProbes(
     .filter((s) => {
       const cfg = (s.config ?? {}) as Record<string, unknown>;
       if (cfg.syntheticProbesPaused === true) return false;
-      if (s.kind === "repo" || s.kind === "database" || s.kind === "cache" || s.kind === "observability") {
+      if (
+        s.kind === "repo" ||
+        s.kind === "database" ||
+        s.kind === "db_proxy" ||
+        s.kind === "cache" ||
+        s.kind === "queue" ||
+        s.kind === "worker" ||
+        s.kind === "observability" ||
+        s.provider === "inngest" ||
+        s.provider === "trigger_dev"
+      ) {
         return false;
       }
       return Boolean(isProbeablePublicUrl(s.url));

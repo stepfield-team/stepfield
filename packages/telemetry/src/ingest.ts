@@ -1,7 +1,7 @@
 import { metricName, type ProviderId, type TraceSpan } from "@stepfield/contracts";
 import { redactObject, redactSecrets } from "@stepfield/crypto";
 import type { NormalizedMetricPoint, RawProviderLogEntry } from "./schema";
-import { normalizeRoutePattern, parseFlexibleTimestamp } from "./log-parser";
+import { normalizeRoutePattern, parseFlexibleTimestamp, sanitizeLogAttributes } from "./log-parser";
 import type { IngestSignal } from "./wire";
 
 export interface IngestScope {
@@ -126,6 +126,24 @@ function logRecord(body: unknown, attrs: Obj, traceId: unknown) {
   };
 }
 
+function spanKindName(raw: unknown): string {
+  if (typeof raw === "string" && raw) {
+    return raw.replace(/^SPAN_KIND_/i, "").toUpperCase().slice(0, 16);
+  }
+  const n = Number(raw);
+  return (
+    { 1: "INTERNAL", 2: "SERVER", 3: "CLIENT", 4: "PRODUCER", 5: "CONSUMER" }[n] ?? "INTERNAL"
+  );
+}
+
+function optionalHex(v: unknown, len: number): string | null {
+  try {
+    return v ? hex(v, len) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function parsePush(
   signal: IngestSignal,
   payload: unknown,
@@ -160,7 +178,18 @@ export function parsePush(
       },
     });
   };
-  const log = (value: unknown, timestamp: number, severity: string, id = "") => {
+  const log = (
+    value: unknown,
+    timestamp: number,
+    severity: string,
+    id = "",
+    meta?: {
+      traceId?: string | null;
+      spanId?: string | null;
+      commitSha?: string | null;
+      attributes?: Record<string, unknown>;
+    },
+  ) => {
     if (logs.length >= 2000) throw new Error("Too many logs");
     const message = structured(value);
     if (!message || message.length > 65536) throw new Error("Invalid log size");
@@ -175,6 +204,10 @@ export function parsePush(
       serviceName: scope.serviceName,
       deploymentId: null,
       message,
+      traceId: meta?.traceId ?? null,
+      spanId: meta?.spanId ?? null,
+      commitSha: meta?.commitSha ?? null,
+      attributes: meta?.attributes,
     });
   };
 
@@ -257,7 +290,10 @@ export function parsePush(
     const suffix = { metrics: "Metrics", logs: "Logs", traces: "Spans" }[signal];
     for (const resource of list(obj(payload)["resource" + suffix])) {
       const info = obj(resource).resource;
-      const shared = signal === "traces" && info ? attributes(obj(info).attributes) : {};
+      const shared = info ? attributes(obj(info).attributes) : {};
+      const resourceCommit = String(
+        shared["vcs.ref.head.revision"] ?? shared["git.commit.sha"] ?? "",
+      );
       for (const part of list(obj(resource)["scope" + suffix] ?? [])) {
         const key = { metrics: "metrics", logs: "logRecords", traces: "spans" }[signal];
         for (const raw of list(obj(part)[key] ?? [])) {
@@ -292,11 +328,23 @@ export function parsePush(
             const attrs = attributes(x.attributes);
             const body = otValue(x.body);
             const time = Number(x.timeUnixNano) || Number(x.observedTimeUnixNano);
+            const traceId = optionalHex(x.traceId, 32);
+            const spanId = optionalHex(x.spanId, 16);
+            const commitSha = String(
+              attrs["vcs.ref.head.revision"] ?? attrs["git.commit.sha"] ?? resourceCommit,
+            );
             const message = logRecord(body, attrs, x.traceId);
             log(
               message,
               time ? time / 1e6 : now,
               severity >= 17 ? "error" : severity >= 13 ? "warn" : String(x.severityText ?? ""),
+              "",
+              {
+                traceId,
+                spanId,
+                commitSha: /^[0-9a-f]{7,64}$/i.test(commitSha) ? commitSha : null,
+                attributes: attrs,
+              },
             );
           } else {
             const attrs = attributes(x.attributes);
@@ -307,18 +355,39 @@ export function parsePush(
               throw new Error("Invalid span");
             const name = redactSecrets(String(x.name ?? "span").split("?")[0]).slice(0, 200);
             const commit = String(
-              attrs["vcs.ref.head.revision"] ??
-                attrs["git.commit.sha"] ??
-                shared["vcs.ref.head.revision"] ??
-                shared["git.commit.sha"] ??
-                "",
+              attrs["vcs.ref.head.revision"] ?? attrs["git.commit.sha"] ?? resourceCommit,
             );
+            const rawStatusCode = Number(
+              attrs["http.response.status_code"] ?? attrs["http.status_code"] ?? 0,
+            );
+            const statusCode =
+              Number.isFinite(rawStatusCode) && rawStatusCode >= 100 && rawStatusCode <= 599
+                ? Math.round(rawStatusCode)
+                : 0;
+            const rawEvents = Array.isArray(x.events) ? x.events.slice(0, 8) : [];
+            const events = rawEvents
+              .map((ev) => {
+                if (!ev || typeof ev !== "object") return null;
+                const e = ev as Obj;
+                const evAttrs = sanitizeLogAttributes(attributes(e.attributes), 8);
+                const tsNs = e.timeUnixNano ? Number(nanos(e.timeUnixNano) / 1000000n) : undefined;
+                return {
+                  name: redactSecrets(String(e.name ?? "event")).slice(0, 80),
+                  ...(tsNs && Number.isFinite(tsNs) ? { timestampMs: tsNs } : {}),
+                  ...(Object.keys(evAttrs).length ? { attributes: evAttrs } : {}),
+                };
+              })
+              .filter((e): e is NonNullable<typeof e> => e !== null);
+            const safeSpanAttrs = sanitizeLogAttributes(attrs, 24);
             spans.push({
               traceId: hex(x.traceId, 32),
               spanId: hex(x.spanId, 16),
               parentId: x.parentSpanId && String(x.parentSpanId) ? hex(x.parentSpanId, 16) : "",
               name,
               serviceId: scope.serviceId,
+              serviceName: scope.serviceName,
+              spanKind: spanKindName(x.kind),
+              statusCode,
               startMs,
               durationMs,
               route: redactSecrets(
@@ -326,6 +395,8 @@ export function parsePush(
               ).slice(0, 256),
               error: Number(obj(x.status ?? {}).code) === 2 ? 1 : 0,
               commit: /^[0-9a-f]{7,64}$/i.test(commit) ? commit : "",
+              ...(Object.keys(safeSpanAttrs).length ? { attributes: safeSpanAttrs } : {}),
+              ...(events.length ? { events } : {}),
             });
           }
         }

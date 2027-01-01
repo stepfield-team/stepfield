@@ -87,7 +87,7 @@ const CATALOG: CatalogItem[] = [
 ];
 
 const DEFINITION_TEXT =
-  "Stepfield connects natively with minimal read-only permissions to Vercel, Render, Railway, Fly.io, and Netlify for deployments, to Cloudflare for DNS inspection, to GitHub for repository metadata and Actions status, and to your databases, job runners, observability, and analytics tools—never reading environment secrets or modifying live infrastructure, with every access recorded in an append-only audit log.";
+  "Stepfield connects read-only to your hosts, DNS, source control, databases, jobs, and observability tools—never reading secrets or changing infra, with every access audit-logged.";
 const DEFINITION_WORDS = DEFINITION_TEXT.split(" ");
 
 const ACCESS_PRINCIPLES = [

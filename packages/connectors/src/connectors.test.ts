@@ -1885,3 +1885,19 @@ describe("Phase 1 zero-extra-analytics telemetry & log-derived endpoint APM", ()
     assert.equal(samples[0]?.metrics.transferMb, 20);
   });
 });
+
+import { inferCoolifyKind } from "./providers/hosting";
+
+describe("inferCoolifyKind", () => {
+  it("separates pgbouncer, postgres, redis, api proxy, api, worker, queue, and static frontend", () => {
+    assert.equal(inferCoolifyKind("pgbouncer-main", "edoburu/pgbouncer:latest"), "db_proxy");
+    assert.equal(inferCoolifyKind("postgres-prod", "postgres:16"), "database");
+    assert.equal(inferCoolifyKind("redis-cache", "redis:7-alpine"), "cache");
+    assert.equal(inferCoolifyKind("api-proxy", "traefik:v3"), "proxy");
+    assert.equal(inferCoolifyKind("edge-nginx", "nginx:alpine"), "proxy");
+    assert.equal(inferCoolifyKind("marketing-site", "static-nginx"), "frontend");
+    assert.equal(inferCoolifyKind("stepfield-api", "node:22"), "api");
+    assert.equal(inferCoolifyKind("inngest-server", "inngest/inngest"), "queue");
+    assert.equal(inferCoolifyKind("transmission-worker", "node:22"), "worker");
+  });
+});

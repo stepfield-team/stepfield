@@ -7,7 +7,7 @@ import { recordAuditEvent } from "@stepfield/auth/hooks";
 import { hasAllScopes, parseScopeClaim } from "@stepfield/auth/mcp";
 import type { McpTokenClaims } from "@stepfield/auth/verify";
 import { getConnector } from "@stepfield/connectors";
-import type { ProviderId } from "@stepfield/contracts";
+import { customTelemetryQuery, type ProviderId } from "@stepfield/contracts";
 import { redactObject, redactSecrets } from "@stepfield/crypto";
 import {
   agentPolicies,
@@ -379,6 +379,125 @@ function buildStepfieldMcpServer(api: ApiServices, ctx: AgentContext): McpServer
           periodEnd: r.periodEnd.toISOString(),
         })),
       });
+    },
+  );
+
+  server.registerTool(
+    "stepfield_trace_get",
+    {
+      description:
+        "Fetches a full cross-service distributed trace waterfall by 32-hex traceId plus correlated redacted runtime logs.",
+      inputSchema: z.object({
+        traceId: z.string().regex(/^[0-9a-f]{32}$/i),
+        projectId: z.string().optional(),
+        hours: z.number().int().min(1).max(720).default(168),
+      }),
+    },
+    async ({ traceId, projectId, hours }) => {
+      const gate = await authorizeTool(api, ctx, "trace.get", ["logs:read"]);
+      if (!gate.ok) return errorResult(gate.message);
+      if (!api.telemetry.clickhouse.isConfigured()) {
+        return errorResult("ClickHouse telemetry store is not configured.");
+      }
+      const result = await api.telemetry.clickhouse.queryTraceWaterfall({
+        orgId: ctx.organizationId,
+        projectId: projectId ?? null,
+        traceId: traceId.toLowerCase(),
+        since: new Date(Date.now() - hours * 3_600_000),
+      });
+      return jsonResult(result);
+    },
+  );
+
+  server.registerTool(
+    "stepfield_traces_search",
+    {
+      description:
+        "Searches distributed trace spans filtered by route, commit SHA, minimum duration, error status, or service.",
+      inputSchema: z.object({
+        projectId: z.string().optional(),
+        serviceId: z.string().optional(),
+        route: z.string().max(256).optional(),
+        commitSha: z.string().max(64).optional(),
+        minDurationMs: z.number().min(0).optional(),
+        errorOnly: z.boolean().optional(),
+        hours: z.number().int().min(1).max(168).default(24),
+        limit: z.number().int().min(1).max(50).default(25),
+      }),
+    },
+    async (args) => {
+      const gate = await authorizeTool(api, ctx, "traces.search", ["logs:read"]);
+      if (!gate.ok) return errorResult(gate.message);
+      if (!api.telemetry.clickhouse.isConfigured()) {
+        return errorResult("ClickHouse telemetry store is not configured.");
+      }
+      const spans = await api.telemetry.clickhouse.querySpans({
+        orgId: ctx.organizationId,
+        projectId: args.projectId ?? null,
+        serviceId: args.serviceId ?? null,
+        since: new Date(Date.now() - args.hours * 3_600_000),
+        route: args.route,
+        commitSha: args.commitSha,
+        minDuration: args.minDurationMs,
+        errorOnly: args.errorOnly,
+        limit: args.limit,
+      });
+      return jsonResult({ spanCount: spans.length, spans });
+    },
+  );
+
+  server.registerTool(
+    "stepfield_logs_clusters",
+    {
+      description:
+        "Groups repetitive error and warning logs by normalized fingerprint with occurrence counts, affected services, and sample traceId.",
+      inputSchema: z.object({
+        projectId: z.string().optional(),
+        serviceId: z.string().optional(),
+        level: z.enum(["error", "warn"]).optional(),
+        hours: z.number().int().min(1).max(168).default(24),
+        limit: z.number().int().min(1).max(30).default(15),
+      }),
+    },
+    async (args) => {
+      const gate = await authorizeTool(api, ctx, "logs.clusters", ["logs:read"]);
+      if (!gate.ok) return errorResult(gate.message);
+      if (!api.telemetry.clickhouse.isConfigured()) {
+        return errorResult("ClickHouse telemetry store is not configured.");
+      }
+      const clusters = await api.telemetry.clickhouse.queryErrorClusters({
+        orgId: ctx.organizationId,
+        projectId: args.projectId ?? null,
+        serviceId: args.serviceId ?? null,
+        since: new Date(Date.now() - args.hours * 3_600_000),
+        level: args.level ?? null,
+        limit: args.limit,
+      });
+      return jsonResult({ clusterCount: clusters.length, clusters });
+    },
+  );
+
+  server.registerTool(
+    "stepfield_telemetry_search",
+    {
+      description:
+        "Safe, parameterized custom query search across logs, traces, and HTTP routes with structured field/attribute filters, groupBy, and aggregations (count, error_count, avg, max, p50, p95, p99, uniq_traces).",
+      inputSchema: customTelemetryQuery.extend({
+        projectId: z.string().optional(),
+      }),
+    },
+    async ({ projectId, ...query }) => {
+      const gate = await authorizeTool(api, ctx, "telemetry.search", ["logs:read"]);
+      if (!gate.ok) return errorResult(gate.message);
+      if (!api.telemetry.clickhouse.isConfigured()) {
+        return errorResult("ClickHouse telemetry store is not configured.");
+      }
+      const result = await api.telemetry.clickhouse.customSearch({
+        orgId: ctx.organizationId,
+        projectId: projectId ?? null,
+        query,
+      });
+      return jsonResult(result);
     },
   );
 

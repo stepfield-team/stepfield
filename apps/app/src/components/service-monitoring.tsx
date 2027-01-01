@@ -618,7 +618,13 @@ function ServicePanel({
             result={result.data}
             query={query}
             services={services}
-            selectTrace={(traceId) => apply({ ...query, traceId })}
+            selectTrace={(traceId) =>
+              apply({
+                ...query,
+                tab: "traces",
+                traceId,
+              })
+            }
             setup={() => setTab("setup")}
           />
         ))}

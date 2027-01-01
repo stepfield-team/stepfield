@@ -38,8 +38,10 @@ export interface SyncedService {
   name: string;
   kind:
     | "frontend"
+    | "proxy"
     | "api"
     | "worker"
+    | "db_proxy"
     | "database"
     | "cache"
     | "queue"

@@ -33,6 +33,16 @@ export const ProjectSettingsSchema = z.object({
 });
 export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
 
+export const ProjectBackfillStatusSchema = z.object({
+  state: z.enum(["idle", "running", "complete", "failed"]),
+  days: z.number().int().min(1).max(30),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable().optional(),
+  servicesBackfilled: z.number().int().optional(),
+  pointsWritten: z.number().int().optional(),
+});
+export type ProjectBackfillStatus = z.infer<typeof ProjectBackfillStatusSchema>;
+
 export const ProjectSchema = z.object({
   id: z.string(),
   organizationId: z.string(),
@@ -44,6 +54,7 @@ export const ProjectSchema = z.object({
   defaultBranch: z.string().nullable(),
   repositories: z.array(ProjectRepositorySchema).default([]),
   settings: ProjectSettingsSchema.optional(),
+  backfillStatus: ProjectBackfillStatusSchema.nullable().optional(),
   status: ProjectStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -79,6 +90,7 @@ const CreateProjectBaseSchema = z.object({
     .optional(),
   defaultBranch: z.string().trim().min(1).max(80).optional().nullable(),
   repositories: z.array(ProjectRepositorySchema).min(1).max(10).optional(),
+  backfillDays: z.number().int().min(1).max(30).optional(),
 });
 
 export const CreateProjectSchema = CreateProjectBaseSchema.refine(
@@ -113,8 +125,10 @@ export type UpdateServiceInput = z.infer<typeof UpdateServiceSchema>;
 export const ServiceKindSchema = z.enum([
   "frontend",
   "fullstack",
+  "proxy",
   "api",
   "worker",
+  "db_proxy",
   "database",
   "cache",
   "queue",

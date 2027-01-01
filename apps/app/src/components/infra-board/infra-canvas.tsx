@@ -109,7 +109,7 @@ const SNAP_GRID: [number, number] = [20, 20];
 const PRO_OPTIONS = { hideAttribution: true };
 const BG_DOT_COLOR = "color-mix(in srgb, var(--foreground) 15%, transparent)";
 const DELETE_KEY_CODES = ["Backspace", "Delete"];
-const EDGE_STYLE_STORAGE_KEY = "sf-board-edge-style";
+const EDGE_STYLE_STORAGE_KEY = "sf-board-edge-style-v2";
 
 function positionToHandleId(pos: Position): "left" | "right" | "top" | "bottom" {
   switch (pos) {
@@ -125,13 +125,13 @@ function positionToHandleId(pos: Position): "left" | "right" | "top" | "bottom" 
 }
 
 function readStoredEdgeStyle(): EdgeRoutingStyle {
-  if (typeof window === "undefined") return "orthogonal";
+  if (typeof window === "undefined") return "curved";
   try {
-    return window.localStorage.getItem(EDGE_STYLE_STORAGE_KEY) === "curved"
-      ? "curved"
-      : "orthogonal";
+    return window.localStorage.getItem(EDGE_STYLE_STORAGE_KEY) === "orthogonal"
+      ? "orthogonal"
+      : "curved";
   } catch {
-    return "orthogonal";
+    return "curved";
   }
 }
 
@@ -165,7 +165,7 @@ function InfraCanvasInner({
   const rf = useReactFlow();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
-  const [edgeStyle, setEdgeStyle] = useState<EdgeRoutingStyle>("orthogonal");
+  const [edgeStyle, setEdgeStyle] = useState<EdgeRoutingStyle>("curved");
   const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab | undefined>(undefined);
   const [drawerTabNonce, setDrawerTabNonce] = useState(0);
   const [quickMenu, setQuickMenu] = useState<{
@@ -640,6 +640,8 @@ function InfraCanvasInner({
     }
   }, [board.nodes, smartFallbackPositions, saveLayoutMutation, projectId]);
 
+  const boardQueryKey = ["project-board", orgId, boardKeySegment] as const;
+
   const createEdgeMutation = useMutation({
     mutationFn: (conn: Connection) =>
       api.createBoardEdge(
@@ -651,8 +653,58 @@ function InfraCanvasInner({
         },
         orgId,
       ),
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
+    onMutate: async (conn) => {
+      await queryClient.cancelQueries({ queryKey: boardQueryKey });
+      const prev = queryClient.getQueryData<ProjectBoardResponse>(boardQueryKey);
+      const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      if (conn.source && conn.target) {
+        const optimisticEdge: BoardEdge = {
+          id: tempId,
+          source: conn.source,
+          target: conn.target,
+          edgeKind: "connects",
+        };
+        queryClient.setQueryData<ProjectBoardResponse>(boardQueryKey, (old) => {
+          if (!old) return old;
+          if (
+            old.edges.some(
+              (e) =>
+                (e.source === conn.source && e.target === conn.target) ||
+                (e.source === conn.target && e.target === conn.source),
+            )
+          ) {
+            return old;
+          }
+          return { ...old, edges: [...old.edges, optimisticEdge] };
+        });
+      }
+      return { prev, tempId };
+    },
+    onSuccess: (res, conn, ctx) => {
+      queryClient.setQueryData<ProjectBoardResponse>(boardQueryKey, (old) => {
+        if (!old) return old;
+        const serverId = res.id ?? ctx?.tempId;
+        const withoutTemp = old.edges.filter((e) => e.id !== ctx?.tempId && e.id !== serverId);
+        if (!conn.source || !conn.target) return { ...old, edges: withoutTemp };
+        return {
+          ...old,
+          edges: [
+            ...withoutTemp,
+            {
+              id: serverId,
+              source: conn.source,
+              target: conn.target,
+              edgeKind:
+                res.edgeKind === "deploys" ||
+                res.edgeKind === "dns_route" ||
+                res.edgeKind === "observes" ||
+                res.edgeKind === "connects"
+                  ? res.edgeKind
+                  : "connects",
+            },
+          ],
+        };
+      });
       if (res.sourceName && res.targetName) {
         onNotice({
           kind: "ok",
@@ -661,6 +713,13 @@ function InfraCanvasInner({
       } else {
         onNotice({ kind: "ok", text: "Mapped service relationship on Infra Board." });
       }
+    },
+    onError: (err, _conn, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(boardQueryKey, ctx.prev);
+      onNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not save connection.",
+      });
     },
   });
 
@@ -676,8 +735,28 @@ function InfraCanvasInner({
         { edgeKind: args.edgeKind, reverse: args.reverse },
         orgId,
       ),
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: boardQueryKey });
+      const prev = queryClient.getQueryData<ProjectBoardResponse>(boardQueryKey);
+      queryClient.setQueryData<ProjectBoardResponse>(boardQueryKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          edges: old.edges.map((e) =>
+            e.id !== vars.edge.id
+              ? e
+              : {
+                  ...e,
+                  source: vars.reverse ? e.target : e.source,
+                  target: vars.reverse ? e.source : e.target,
+                  edgeKind: vars.edgeKind ?? e.edgeKind,
+                },
+          ),
+        };
+      });
+      return { prev };
+    },
     onSuccess: (_res, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
       onNotice({
         kind: "ok",
         text: vars.reverse
@@ -685,7 +764,8 @@ function InfraCanvasInner({
           : `Updated connection type to ${vars.edgeKind}.`,
       });
     },
-    onError: (err) => {
+    onError: (err, _vars, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(boardQueryKey, ctx.prev);
       onNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Could not update connection.",
@@ -695,11 +775,20 @@ function InfraCanvasInner({
 
   const deleteEdgeMutation = useMutation({
     mutationFn: (edge: BoardEdge) => api.deleteBoardEdge(projectId, edge.id, orgId),
+    onMutate: async (edge) => {
+      await queryClient.cancelQueries({ queryKey: boardQueryKey });
+      const prev = queryClient.getQueryData<ProjectBoardResponse>(boardQueryKey);
+      queryClient.setQueryData<ProjectBoardResponse>(boardQueryKey, (old) => {
+        if (!old) return old;
+        return { ...old, edges: old.edges.filter((e) => e.id !== edge.id) };
+      });
+      return { prev };
+    },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["project-board", orgId] });
       onNotice({ kind: "ok", text: "Connection removed from Infra Board." });
     },
-    onError: (err) => {
+    onError: (err, _edge, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(boardQueryKey, ctx.prev);
       onNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Could not remove connection.",

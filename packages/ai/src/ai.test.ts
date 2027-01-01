@@ -10,7 +10,12 @@ import {
 import { isModelAllowedForPlan, resolveExecutableModel } from "./models";
 import { sanitizeToolOutput } from "./redactor";
 import { deriveChatTitleFromPrompt } from "./runner";
-import { buildReadOnlyQueryPlan } from "./tools";
+import {
+  STEPFIELD_READ_ONLY_TOOL_DEFS,
+  buildReadOnlyQueryPlan,
+  executeReadOnlyTool,
+  type StepfieldToolContext,
+} from "./tools";
 
 function createMemoryRedis(): RedisLike {
   const store = new Map<string, string>();
@@ -274,12 +279,83 @@ describe("@stepfield/ai redaction & read-only query planner", () => {
     assert.equal(plan.status, "pending");
     assert.equal(plan.estimatedCredits, 3);
     const names = plan.steps.map((s) => s.toolName);
-    assert.ok(names.includes("list_deployments"));
-    assert.ok(names.includes("search_runtime_logs"));
+    assert.ok(names.includes("correlate_incident"));
+    assert.ok(names.includes("get_release_diff"));
+    assert.ok(names.includes("cluster_error_logs"));
 
     assert.equal(
       deriveChatTitleFromPrompt("@project Check slow routes on checkout API right now"),
       "Check slow routes on checkout API",
     );
+  });
+
+  it("registers all 15 read-only observability tools including custom_telemetry_search", () => {
+    const toolNames = STEPFIELD_READ_ONLY_TOOL_DEFS.map((t) => t.name);
+    assert.equal(toolNames.length, 15);
+    for (const expected of [
+      "get_trace",
+      "search_traces",
+      "cluster_error_logs",
+      "query_metrics",
+      "get_release_diff",
+      "get_resource_health",
+      "get_edge_and_dns_health",
+      "correlate_incident",
+      "custom_telemetry_search",
+    ]) {
+      assert.ok(toolNames.includes(expected), `missing tool: ${expected}`);
+    }
+  });
+
+  it("validates custom_telemetry_search, get_trace, and query_metrics allowlists", async () => {
+    const fakeCtx = {
+      organizationId: "org_test",
+      orgSlug: "acme",
+      projectId: null,
+      db: {} as StepfieldToolContext["db"],
+      telemetry: {
+        vm: { isConfigured: () => false },
+        clickhouse: {
+          isConfigured: () => true,
+          async customSearch(input: { query: { dataset: string } }) {
+            return {
+              dataset: input.query.dataset,
+              mode: "rows",
+              windowHours: 6,
+              rowCount: 1,
+              rows: [
+                {
+                  message: "postgres://admin:secretpw@db:5432/app",
+                  status_code: 500,
+                },
+              ],
+            };
+          },
+        },
+      } as unknown as StepfieldToolContext["telemetry"],
+    };
+
+    const badTrace = await executeReadOnlyTool(fakeCtx, "get_trace", { traceId: "not-hex" });
+    assert.equal(badTrace.ok, false);
+
+    const badMetric = await executeReadOnlyTool(fakeCtx, "query_metrics", {
+      metric: "sum(secret_metric)",
+    });
+    assert.equal(badMetric.ok, false);
+
+    const badCustom = await executeReadOnlyTool(fakeCtx, "custom_telemetry_search", {
+      dataset: "logs",
+      filters: [{ field: "1; DROP TABLE", op: "eq", value: "x" }],
+    });
+    assert.equal(badCustom.ok, false);
+
+    const okCustom = await executeReadOnlyTool(fakeCtx, "custom_telemetry_search", {
+      dataset: "logs",
+      hours: 6,
+      filters: [{ field: "status_code", op: "gte", value: 500 }],
+      limit: 10,
+    });
+    assert.equal(okCustom.ok, true);
+    assert.equal(okCustom.serialized.includes("secretpw"), false);
   });
 });

@@ -39,13 +39,16 @@ message Log {
   bytes traceId = 9; bytes spanId = 10; fixed64 observedTimeUnixNano = 11;
 }
 message ScopeLogs { repeated Log logRecords = 2; }
-message ResourceLogs { repeated ScopeLogs scopeLogs = 2; }
+message ResourceLogs { Resource resource = 1; repeated ScopeLogs scopeLogs = 2; }
 message Logs { repeated ResourceLogs resourceLogs = 1; }
 message Status { int32 code = 3; }
+message SpanEvent {
+  fixed64 timeUnixNano = 1; string name = 2; repeated Attribute attributes = 3;
+}
 message Span {
   bytes traceId = 1; bytes spanId = 2; bytes parentSpanId = 4; string name = 5;
-  fixed64 startTimeUnixNano = 7; fixed64 endTimeUnixNano = 8;
-  repeated Attribute attributes = 9; Status status = 15;
+  int32 kind = 6; fixed64 startTimeUnixNano = 7; fixed64 endTimeUnixNano = 8;
+  repeated Attribute attributes = 9; repeated SpanEvent events = 11; Status status = 15;
 }
 message ScopeSpans { repeated Span spans = 2; }
 message Resource { repeated Attribute attributes = 1; }

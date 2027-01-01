@@ -7,6 +7,7 @@ interface Target {
   container: string;
   token: string;
   postgres?: string;
+  pgbouncer?: string;
   redis?: string;
 }
 type Metrics = Record<string, number>;
@@ -34,6 +35,8 @@ async function postgres(url: string, out: Metrics) {
     const row = (
       await client.query(`SELECT numbackends AS sf_db_connections_active,
       current_setting('max_connections')::int AS sf_db_connections_max,
+      pg_database_size(current_database())::bigint AS sf_db_storage_bytes,
+      xact_commit + xact_rollback AS sf_db_xact_total,
       deadlocks AS sf_db_deadlocks,100.0*blks_hit/nullif(blks_hit+blks_read,0) AS sf_db_cache_hit_pct,
       (SELECT count(*) FROM pg_locks WHERE NOT granted AND database=datid) AS sf_db_lock_waits,
       (SELECT sum(n_dead_tup) FROM pg_stat_user_tables) AS sf_db_dead_tuples,
@@ -57,6 +60,58 @@ async function postgres(url: string, out: Metrics) {
     await client.end();
   }
 }
+async function pgbouncerStats(url: string, out: Metrics) {
+  const client = new pg.Client({
+    connectionString: url,
+    connectionTimeoutMillis: 4000,
+    statement_timeout: 4000,
+  });
+  try {
+    await client.connect();
+    const pools = (await client.query("SHOW POOLS")).rows as Array<Record<string, unknown>>;
+    let clActive = 0;
+    let clWaiting = 0;
+    let svActive = 0;
+    let svIdle = 0;
+    let maxWaitSec = 0;
+    for (const p of pools) {
+      if (String(p.database ?? "") === "pgbouncer") continue;
+      clActive += Number(p.cl_active ?? 0);
+      clWaiting += Number(p.cl_waiting ?? 0);
+      svActive += Number(p.sv_active ?? 0);
+      svIdle += Number(p.sv_idle ?? 0);
+      maxWaitSec = Math.max(maxWaitSec, Number(p.maxwait ?? 0) + Number(p.maxwait_us ?? 0) / 1e6);
+    }
+    out.sf_pool_clients_active = clActive;
+    out.sf_pool_clients_waiting = clWaiting;
+    out.sf_pool_servers_active = svActive;
+    out.sf_pool_servers_idle = svIdle;
+    out.sf_pool_max_wait_ms = Math.round(maxWaitSec * 1000);
+
+    const stats = (await client.query("SHOW STATS")).rows as Array<Record<string, unknown>>;
+    let totalXact = 0;
+    let totalQueries = 0;
+    let avgQueryUs = 0;
+    let avgWaitUs = 0;
+    let statCount = 0;
+    for (const s of stats) {
+      if (String(s.database ?? "") === "pgbouncer") continue;
+      totalXact += Number(s.total_xact_count ?? 0);
+      totalQueries += Number(s.total_query_count ?? 0);
+      avgQueryUs = Math.max(avgQueryUs, Number(s.avg_query_time ?? 0));
+      avgWaitUs = Math.max(avgWaitUs, Number(s.avg_wait_time ?? 0));
+      statCount++;
+    }
+    if (statCount > 0) {
+      out.sf_pool_xact_total = totalXact;
+      out.sf_pool_query_total = totalQueries;
+      out.sf_pool_avg_query_ms = Number((avgQueryUs / 1000).toFixed(2));
+      out.sf_pool_avg_wait_ms = Number((avgWaitUs / 1000).toFixed(2));
+    }
+  } finally {
+    await client.end();
+  }
+}
 async function redisInfo(url: string, out: Metrics) {
   const client = new Redis(url, {
     lazyConnect: true,
@@ -75,13 +130,24 @@ async function redisInfo(url: string, out: Metrics) {
     for (const [key, metric] of Object.entries({
       evicted_keys: "evictions",
       used_memory: "memory_bytes",
+      maxmemory: "memory_limit_bytes",
       connected_clients: "connections_active",
       instantaneous_ops_per_sec: "ops",
       keyspace_hits: "hits",
       keyspace_misses: "misses",
     })) {
-      if (data[key]) out["sf_cache_" + metric] = Number(data[key]);
+      if (data[key] !== undefined && Number(data[key]) > 0) {
+        out["sf_cache_" + metric] = Number(data[key]);
+      }
     }
+    let totalKeys = 0;
+    for (const [key, val] of Object.entries(data)) {
+      if (/^db\d+$/.test(key) && typeof val === "string") {
+        const m = val.match(/keys=(\d+)/);
+        if (m) totalKeys += Number(m[1]);
+      }
+    }
+    if (totalKeys > 0) out.sf_cache_keys_total = totalKeys;
     if (out.sf_cache_hits + out.sf_cache_misses > 0)
       out.sf_cache_hit_pct = (100 * out.sf_cache_hits) / (out.sf_cache_hits + out.sf_cache_misses);
   } finally {
@@ -106,6 +172,10 @@ for (;;) {
           if (t.postgres)
             await postgres(t.postgres, out).catch(() =>
               console.warn("Postgres observer unavailable", t.container),
+            );
+          if (t.pgbouncer)
+            await pgbouncerStats(t.pgbouncer, out).catch(() =>
+              console.warn("PgBouncer observer unavailable", t.container),
             );
           if (t.redis)
             await redisInfo(t.redis, out).catch(() =>

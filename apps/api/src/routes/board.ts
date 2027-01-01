@@ -803,7 +803,16 @@ export function createBoardRouter(api: ApiServices) {
           id: s.id,
           label: s.name,
           provider: s.provider as ProviderId,
-          kind: s.kind,
+          kind: (() => {
+            const meta = (s.metadata ?? {}) as Record<string, unknown>;
+            const sig = `${s.name} ${String(meta.image ?? "")} ${String(meta.serviceName ?? "")} ${String(meta.dbType ?? "")}`.toLowerCase();
+            if (/pgbouncer|proxysql|odyssey|supavisor|pgpool/.test(sig)) return "db_proxy";
+            if (!/static-nginx/.test(sig) && /api[-_ ]?proxy|reverse[-_ ]?proxy|proxy|gateway|traefik|nginx|caddy|envoy|haproxy|kong/.test(sig) && s.kind === "api") {
+              return "proxy";
+            }
+            if (/inngest|trigger\.dev|trigger-dev/.test(sig) && s.kind === "worker") return "queue";
+            return s.kind;
+          })(),
           status: s.status,
           url: s.url,
           region: s.region,

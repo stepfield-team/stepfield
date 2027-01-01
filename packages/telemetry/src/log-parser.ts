@@ -731,6 +731,127 @@ function computeContentId(
  * deduplicates repeated tail lines, extracts HTTP route access events for ClickHouse,
  * and builds 5-min VictoriaMetrics HTTP rollups from raw provider logs.
  */
+const TRACEPARENT_RE = /\b00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}\b/i;
+const TEXT_TRACE_ID_RE = /\b(?:trace[_-]?id|x-trace-id|dd\.trace_id)["']?\s*[:=]\s*["']?([0-9a-f]{16,32})\b/i;
+const TEXT_SPAN_ID_RE = /\b(?:span[_-]?id|dd\.span_id)["']?\s*[:=]\s*["']?([0-9a-f]{16})\b/i;
+const LOG_ATTR_SECRET_RE = /token|secret|password|cookie|authorization|api[_-]?key|credential|private/i;
+
+function validHexId(raw: unknown, exactLen?: number): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(cleaned) || /^0+$/.test(cleaned)) return "";
+  if (exactLen && cleaned.length !== exactLen) return "";
+  return exactLen ? cleaned : cleaned.length >= 16 && cleaned.length <= 32 ? cleaned : "";
+}
+
+function validCommitSha(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().toLowerCase();
+  return /^[0-9a-f]{7,64}$/.test(cleaned) ? cleaned.slice(0, 40) : "";
+}
+
+/**
+ * Generates a deterministic 16-hex template fingerprint so identical errors
+ * across dynamic IDs, timestamps, and numbers collapse cleanly into one cluster.
+ */
+export function computeLogFingerprint(message: string): string {
+  const template = message
+    .slice(0, 512)
+    .toLowerCase()
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, "<uuid>")
+    .replace(/\b[0-9a-f]{16,}\b/g, "<hex>")
+    .replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g, "<email>")
+    .replace(/https?:\/\/[^\s"'<>]+/g, "<url>")
+    .replace(/\b\d+(?:\.\d+)?(?:ms|s|us|ns|b|kb|mb|gb)?\b/g, "<n>")
+    .replace(/\s+/g, " ")
+    .trim();
+  return createHash("sha256").update(template || "empty").digest("hex").slice(0, 16);
+}
+
+/**
+ * Extracts W3C traceparent, trace_id, span_id, and commit_sha from structured
+ * JSON or plain-text log lines with optional OTLP/drain fallback fields.
+ */
+export function extractTraceContextFromLog(
+  message: string,
+  fallback?: { traceId?: string | null; spanId?: string | null; commitSha?: string | null },
+): { traceId: string; spanId: string; commitSha: string } {
+  let traceId = validHexId(fallback?.traceId, 32);
+  let spanId = validHexId(fallback?.spanId, 16);
+  let commitSha = validCommitSha(fallback?.commitSha);
+
+  if ((!traceId || !spanId || !commitSha) && /^\s*\{/.test(message)) {
+    try {
+      const obj = JSON.parse(message) as Record<string, unknown>;
+      if (!traceId) {
+        traceId =
+          validHexId(obj.traceId, 32) ||
+          validHexId(obj.trace_id, 32) ||
+          validHexId(obj["x-trace-id"], 32) ||
+          validHexId(obj["dd.trace_id"]) ||
+          "";
+      }
+      if (!spanId) {
+        spanId = validHexId(obj.spanId, 16) || validHexId(obj.span_id, 16) || "";
+      }
+      if (!commitSha) {
+        commitSha =
+          validCommitSha(obj.commitSha) ||
+          validCommitSha(obj.commit_sha) ||
+          validCommitSha(obj["vcs.ref.head.revision"]) ||
+          validCommitSha(obj["git.commit.sha"]) ||
+          "";
+      }
+      if (typeof obj.traceparent === "string") {
+        const tp = obj.traceparent.match(TRACEPARENT_RE);
+        if (tp) {
+          if (!traceId) traceId = tp[1]!.toLowerCase();
+          if (!spanId) spanId = tp[2]!.toLowerCase();
+        }
+      }
+    } catch {
+      // Fall through to text regex extraction.
+    }
+  }
+
+  if (!traceId || !spanId) {
+    const tp = message.match(TRACEPARENT_RE);
+    if (tp) {
+      if (!traceId) traceId = tp[1]!.toLowerCase();
+      if (!spanId) spanId = tp[2]!.toLowerCase();
+    }
+  }
+  if (!traceId) {
+    const tm = message.match(TEXT_TRACE_ID_RE);
+    if (tm) traceId = validHexId(tm[1]);
+  }
+  if (!spanId) {
+    const sm = message.match(TEXT_SPAN_ID_RE);
+    if (sm) spanId = validHexId(sm[1], 16);
+  }
+  return { traceId, spanId, commitSha };
+}
+
+export function sanitizeLogAttributes(
+  raw?: Record<string, unknown>,
+  maxEntries = 16,
+): Record<string, string> {
+  if (!raw) return {};
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= maxEntries) break;
+    const key = k.trim().slice(0, 48);
+    if (!key || LOG_ATTR_SECRET_RE.test(key) || !/^[a-zA-Z0-9_.:-]+$/.test(key)) continue;
+    if (v === null || v === undefined || typeof v === "object") continue;
+    const str = redactSecrets(String(v)).slice(0, 160);
+    if (!str) continue;
+    out[key] = str;
+    count++;
+  }
+  return out;
+}
+
 export function normalizeLogBatch(args: {
   logs: readonly RawProviderLogEntry[];
   orgId: string;
@@ -885,6 +1006,13 @@ export function normalizeLogBatch(args: {
     );
     const expiresAt = computeExpiryDate(eventTs, retentionDays);
     const eventId = hasRealProviderId ? raw.id : dedupeKey;
+    const traceCtx = extractTraceContextFromLog(redactedMessage, {
+      traceId: raw.traceId,
+      spanId: raw.spanId,
+      commitSha: raw.commitSha,
+    });
+    const fingerprint = computeLogFingerprint(redactedMessage);
+    const attributes = sanitizeLogAttributes(raw.attributes);
 
     logEvents.push({
       id: eventId,
@@ -900,6 +1028,11 @@ export function normalizeLogBatch(args: {
       status_code: http?.statusCode ?? 0,
       duration_ms: http?.durationMs ?? null,
       message: redactedMessage.slice(0, 4096),
+      trace_id: traceCtx.traceId,
+      span_id: traceCtx.spanId,
+      commit_sha: traceCtx.commitSha,
+      fingerprint,
+      attributes,
       ts: eventTs,
       expires_at: expiresAt,
     });

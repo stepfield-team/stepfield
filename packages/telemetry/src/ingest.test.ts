@@ -4,7 +4,12 @@ import { gzipSync } from "node:zlib";
 import snappy from "snappyjs";
 import { parsePush, type IngestScope } from "./ingest";
 import { wire, decodeWire, MAX_BODY } from "./wire";
-import { normalizeLogBatch } from "./log-parser";
+import {
+  computeLogFingerprint,
+  extractTraceContextFromLog,
+  normalizeLogBatch,
+} from "./log-parser";
+import { buildCustomSearchSql } from "./stores/clickhouse";
 import { serializeVictoriaMetricsJsonLines } from "./stores/victoriametrics";
 
 const now = Date.now();
@@ -229,5 +234,140 @@ test("Invalid, inflated, expired and unsupported batches fail explicitly", () =>
       { resourceMetrics: [{ scopeMetrics: [{ metrics: [{ name: "invalid", summary: {} }] }] }] },
       scope,
     ),
+  );
+});
+
+test("computeLogFingerprint collapses dynamic IDs, emails, and numbers", () => {
+  const a = computeLogFingerprint(
+    "Timeout connecting user alice@example.com req 550e8400-e29b-41d4-a716-446655440000 after 512ms",
+  );
+  const b = computeLogFingerprint(
+    "Timeout connecting user bob@corp.io req 123e4567-e89b-12d3-a456-426614174000 after 998ms",
+  );
+  assert.equal(a.length, 16);
+  assert.equal(a, b);
+});
+
+test("extractTraceContextFromLog reads W3C traceparent, JSON fields, and plain text", () => {
+  const tid = "1".repeat(32);
+  const sid = "2".repeat(16);
+  const tp = extractTraceContextFromLog(`GET /api traceparent=00-${tid}-${sid}-01`);
+  assert.equal(tp.traceId, tid);
+  assert.equal(tp.spanId, sid);
+
+  const fromJson = extractTraceContextFromLog(
+    JSON.stringify({ trace_id: "a".repeat(32), span_id: "b".repeat(16), commitSha: "deadbeef1234" }),
+  );
+  assert.equal(fromJson.traceId, "a".repeat(32));
+  assert.equal(fromJson.spanId, "b".repeat(16));
+  assert.equal(fromJson.commitSha, "deadbeef1234");
+});
+
+test("OTLP traces preserve spanKind, statusCode, redacted attributes, and events", () => {
+  const body = encode("Traces", {
+    resourceSpans: [
+      {
+        resource: {
+          attributes: [{ key: "vcs.ref.head.revision", value: { stringValue: "abcdef1234567" } }],
+        },
+        scopeSpans: [
+          {
+            spans: [
+              {
+                traceId: Buffer.alloc(16, 0x11),
+                spanId: Buffer.alloc(8, 0x22),
+                kind: 2,
+                name: "POST /checkout",
+                startTimeUnixNano: nano,
+                endTimeUnixNano: String(now + 42) + "000000",
+                status: { code: 2 },
+                attributes: [
+                  { key: "http.route", value: { stringValue: "/checkout" } },
+                  { key: "http.response.status_code", value: { intValue: "502" } },
+                  { key: "api_key", value: { stringValue: "secret-should-drop" } },
+                ],
+                events: [
+                  {
+                    name: "exception",
+                    timeUnixNano: nano,
+                    attributes: [{ key: "exception.type", value: { stringValue: "TimeoutError" } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const { spans } = parsePush("traces", decodeWire("traces", body, true, ""), scope, now);
+  assert.equal(spans[0].spanKind, "SERVER");
+  assert.equal(spans[0].statusCode, 502);
+  assert.equal(spans[0].commit, "abcdef1234567");
+  assert.equal(spans[0].serviceName, "checkout");
+  assert.equal(spans[0].attributes?.api_key, undefined);
+  assert.equal(spans[0].events?.[0]?.name, "exception");
+});
+
+test("buildCustomSearchSql parameterizes tenant-scoped queries and blocks injection", () => {
+  const built = buildCustomSearchSql("stepfield_telemetry", {
+    orgId: "org_123",
+    projectId: "proj_1",
+    since: new Date(now - 3600_000),
+    until: new Date(now),
+    query: {
+      dataset: "logs",
+      hours: 6,
+      search: "timeout'; DROP TABLE sf_logs; --",
+      filters: [
+        { field: "status_code", op: "gte", value: 500 },
+        { field: "attr.db.system", op: "eq", value: "postgresql" },
+      ],
+      groupBy: ["route_pattern", "hour"],
+      metrics: ["count", "p95", "uniq_traces"],
+      orderBy: "p95",
+      orderDir: "desc",
+      limit: 50,
+    },
+  });
+  assert.equal(built.mode, "grouped");
+  assert.ok(built.sql.includes("org_id = {orgId:String}"));
+  assert.ok(built.sql.includes("expires_at > now()"));
+  assert.ok(!built.sql.includes("DROP TABLE"));
+  assert.ok(built.sql.includes("attributes["));
+  assert.ok(built.sql.includes("ORDER BY p95 DESC"));
+  assert.equal(built.params.orgId, "org_123");
+
+  assert.throws(() =>
+    buildCustomSearchSql("stepfield_telemetry", {
+      orgId: "org_123",
+      since: new Date(now - 3600_000),
+      until: new Date(now),
+      query: {
+        dataset: "logs",
+        hours: 6,
+        filters: [{ field: "message; DROP TABLE sf_logs", op: "eq", value: "x" }],
+        groupBy: [],
+        metrics: [],
+        orderDir: "desc",
+        limit: 10,
+      },
+    }),
+  );
+  assert.throws(() =>
+    buildCustomSearchSql("stepfield_telemetry", {
+      orgId: "org_123",
+      since: new Date(now - 3600_000),
+      until: new Date(now),
+      query: {
+        dataset: "routes",
+        hours: 6,
+        filters: [{ field: "attr.foo", op: "eq", value: "bar" }],
+        groupBy: [],
+        metrics: [],
+        orderDir: "desc",
+        limit: 10,
+      },
+    }),
   );
 });

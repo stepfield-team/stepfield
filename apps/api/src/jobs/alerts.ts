@@ -105,6 +105,39 @@ async function notify(
   );
 }
 
+export interface SloBurnRateEvaluation {
+  firing: boolean;
+  tier: "fast_burn" | "slow_burn" | "healthy";
+  errorBudgetRatio: number;
+  fastBurnRate: number;
+  slowBurnRate: number;
+}
+
+/**
+ * Multi-window Google SRE burn-rate evaluator (`1h/5m` > 14.4x fast burn,
+ * `6h/30m` > 6x slow burn) to avoid noisy single-bucket paging.
+ */
+export function evaluateSloBurnRate(args: {
+  targetAvailabilityPct: number;
+  shortErrRatePct: number; // e.g. 5m
+  mediumErrRatePct: number; // e.g. 1h
+  longErrRatePct: number; // e.g. 6h
+  halfHourErrRatePct?: number; // e.g. 30m
+}): SloBurnRateEvaluation {
+  const errorBudgetRatio = Math.max(0.0001, (100 - args.targetAvailabilityPct) / 100);
+  const fastBurnRate = Math.min(args.shortErrRatePct / 100, args.mediumErrRatePct / 100) / errorBudgetRatio;
+  const slowLong = args.longErrRatePct / 100;
+  const slowShort = (args.halfHourErrRatePct ?? args.mediumErrRatePct) / 100;
+  const slowBurnRate = Math.min(slowShort, slowLong) / errorBudgetRatio;
+  if (fastBurnRate >= 14.4) {
+    return { firing: true, tier: "fast_burn", errorBudgetRatio, fastBurnRate, slowBurnRate };
+  }
+  if (slowBurnRate >= 6.0) {
+    return { firing: true, tier: "slow_burn", errorBudgetRatio, fastBurnRate, slowBurnRate };
+  }
+  return { firing: false, tier: "healthy", errorBudgetRatio, fastBurnRate, slowBurnRate };
+}
+
 export async function evaluateAlerts(api: ApiServices) {
   const vm = api.telemetry.vm;
   if (!vm.isConfigured()) return;

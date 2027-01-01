@@ -1,5 +1,5 @@
 import { getConnector, type SyncedService } from "@stepfield/connectors";
-import type { ProviderId } from "@stepfield/contracts";
+import type { ProjectBackfillStatus, ProviderId } from "@stepfield/contracts";
 import { and, asc, eq } from "@stepfield/db/operators";
 import { providerConnections, services, projectServices, projects } from "@stepfield/db/schema";
 import {
@@ -27,14 +27,45 @@ const supportsRange = new Set([
 ]);
 
 const COOLIFY_LOG_KINDS = new Set([
+  "proxy",
   "api",
   "fullstack",
   "frontend",
   "worker",
+  "db_proxy",
   "database",
   "cache",
   "queue",
 ]);
+
+export function projectBackfillStatusKey(projectId: string): string {
+  return `telemetry:project-backfill:${projectId}`;
+}
+
+export async function setProjectBackfillStatus(
+  api: ApiServices,
+  projectId: string,
+  status: ProjectBackfillStatus,
+): Promise<void> {
+  await api.redis
+    .set(projectBackfillStatusKey(projectId), JSON.stringify(status), "EX", 86_400)
+    .catch(() => undefined);
+}
+
+export async function getProjectBackfillStatus(
+  api: ApiServices,
+  projectId: string,
+): Promise<ProjectBackfillStatus | null> {
+  try {
+    const raw = await api.redis.get(projectBackfillStatusKey(projectId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ProjectBackfillStatus;
+    if (!parsed || typeof parsed.state !== "string" || typeof parsed.days !== "number") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export async function backfillProviderMetrics(
   api: ApiServices,

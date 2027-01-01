@@ -470,21 +470,132 @@ function bezierControlPoint(
   y: number,
   otherX: number,
   otherY: number,
-  curvature = 0.3,
+  curvature = 0.44,
 ): [number, number] {
   const dx = Math.abs(otherX - x);
   const dy = Math.abs(otherY - y);
-  const offsetX = Math.max(dx * curvature, 32);
-  const offsetY = Math.max(dy * curvature, 32);
+  const isHoriz = pos === Position.Left || pos === Position.Right;
+  const dist = Math.hypot(dx, dy);
+  const forwardSpan = isHoriz ? dx : dy;
+  // Adaptive n8n/Railway tension: smooth S-curves when forward-separated,
+  // generous perpendicular exit pull when nodes are close or nearly aligned.
+  const pull = clamp(
+    Math.max(forwardSpan * curvature, dist * 0.28, 52),
+    48,
+    185,
+  );
   switch (pos) {
     case Position.Left:
-      return [x - offsetX, y];
+      return [x - pull, y];
     case Position.Right:
-      return [x + offsetX, y];
+      return [x + pull, y];
     case Position.Top:
-      return [x, y - offsetY];
+      return [x, y - pull];
     case Position.Bottom:
-      return [x, y + offsetY];
+      return [x, y + pull];
+  }
+}
+
+function buildAdaptiveCubicBezier(
+  sourceX: number,
+  sourceY: number,
+  sourcePosition: Position,
+  targetX: number,
+  targetY: number,
+  targetPosition: Position,
+  curvature = 0.44,
+): { path: string; labelX: number; labelY: number; c1: [number, number]; c2: [number, number] } {
+  const c1 = bezierControlPoint(sourcePosition, sourceX, sourceY, targetX, targetY, curvature);
+  const c2 = bezierControlPoint(targetPosition, targetX, targetY, sourceX, sourceY, curvature);
+  const path = `M ${sourceX} ${sourceY} C ${c1[0]} ${c1[1]}, ${c2[0]} ${c2[1]}, ${targetX} ${targetY}`;
+  // Exact cubic Bezier midpoint at t = 0.5
+  const labelX = 0.125 * sourceX + 0.375 * c1[0] + 0.375 * c2[0] + 0.125 * targetX;
+  const labelY = 0.125 * sourceY + 0.375 * c1[1] + 0.375 * c2[1] + 0.125 * targetY;
+  return { path, labelX, labelY, c1, c2 };
+}
+
+function applyFannedPortOffsets(
+  prepared: ReadonlyArray<{
+    edge: BoardEdgeInput;
+    sourceBox: MeasuredNodeBox;
+    targetBox: MeasuredNodeBox;
+  }>,
+  endpointsById: Map<string, BorderEndpoints>,
+  socketFlags: Map<string, { src: boolean; tgt: boolean }>,
+): void {
+  interface PortSlot {
+    edgeId: string;
+    isSource: boolean;
+    side: Position;
+    box: MeasuredNodeBox;
+    oppositeCoord: number;
+  }
+
+  const groups = new Map<string, PortSlot[]>();
+  const addSlot = (slot: PortSlot) => {
+    const key = `${slot.box.id}:${slot.side}`;
+    const list = groups.get(key) ?? [];
+    list.push(slot);
+    groups.set(key, list);
+  };
+
+  for (const item of prepared) {
+    const ep = endpointsById.get(item.edge.id);
+    if (!ep) continue;
+    const isSrcHoriz = ep.sourcePosition === Position.Left || ep.sourcePosition === Position.Right;
+    const isTgtHoriz = ep.targetPosition === Position.Left || ep.targetPosition === Position.Right;
+    addSlot({
+      edgeId: item.edge.id,
+      isSource: true,
+      side: ep.sourcePosition,
+      box: item.sourceBox,
+      oppositeCoord: isSrcHoriz
+        ? item.targetBox.y + item.targetBox.height / 2
+        : item.targetBox.x + item.targetBox.width / 2,
+    });
+    addSlot({
+      edgeId: item.edge.id,
+      isSource: false,
+      side: ep.targetPosition,
+      box: item.targetBox,
+      oppositeCoord: isTgtHoriz
+        ? item.sourceBox.y + item.sourceBox.height / 2
+        : item.sourceBox.x + item.sourceBox.width / 2,
+    });
+  }
+
+  for (const slots of groups.values()) {
+    if (slots.length < 2) continue;
+    // Sort slots by opposite endpoint position so fanned wires never cross at the card border!
+    slots.sort((a, b) => a.oppositeCoord - b.oppositeCoord || a.edgeId.localeCompare(b.edgeId));
+    const sample = slots[0]!;
+    const isVertFace = sample.side === Position.Left || sample.side === Position.Right;
+    const faceLen = isVertFace ? sample.box.height : sample.box.width;
+    const usable = Math.max(24, faceLen - 36);
+    const gap = Math.min(18, usable / Math.max(slots.length - 1, 1));
+    const totalSpread = gap * (slots.length - 1);
+    const centerCoord = isVertFace
+      ? sample.box.y + sample.box.height / 2
+      : sample.box.x + sample.box.width / 2;
+
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i]!;
+      const ep = endpointsById.get(slot.edgeId);
+      if (!ep) continue;
+      const coord = centerCoord - totalSpread / 2 + i * gap;
+      if (slot.isSource) {
+        if (isVertFace) ep.sourceY = coord;
+        else ep.sourceX = coord;
+      } else {
+        if (isVertFace) ep.targetY = coord;
+        else ep.targetX = coord;
+      }
+      const sf = socketFlags.get(slot.edgeId);
+      if (sf) {
+        if (slot.isSource) sf.src = true;
+        else sf.tgt = true;
+      }
+    }
   }
 }
 
@@ -1194,19 +1305,19 @@ export function buildSmartBoardEdgePath(
   // Fast-path during active card drag
   if (skipDetour) {
     if (style === "curved") {
-      const [path, labelX, labelY] = getBezierPath({
+      const bez = buildAdaptiveCubicBezier(
         sourceX,
         sourceY,
         sourcePosition,
         targetX,
         targetY,
         targetPosition,
-        curvature: 0.3,
-      });
+        0.44,
+      );
       return {
-        path,
-        labelX,
-        labelY,
+        path: bez.path,
+        labelX: bez.labelX,
+        labelY: bez.labelY,
         wasDetoured: false,
         waypoints: [
           [sourceX, sourceY],
@@ -1241,10 +1352,17 @@ export function buildSmartBoardEdgePath(
     return { ...rounded, wasDetoured: false, waypoints: simplifyOrthogonalPoints(pts) };
   }
 
-  // Curved (Railway / n8n) mode: use silky cubic Bezier whenever clear of ALL boxes
+  // Curved (n8n / Railway) mode: silky adaptive cubic Bezier whenever clear of ALL boxes
   if (style === "curved") {
-    const [c1x, c1y] = bezierControlPoint(sourcePosition, sourceX, sourceY, targetX, targetY, 0.3);
-    const [c2x, c2y] = bezierControlPoint(targetPosition, targetX, targetY, sourceX, sourceY, 0.3);
+    const bez = buildAdaptiveCubicBezier(
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+      0.44,
+    );
     const allObstWithOwn = allBoxes.map((b) =>
       b.id === sourceId || b.id === targetId
         ? { xMin: b.x, yMin: b.y, xMax: b.x + b.width, yMax: b.y + b.height }
@@ -1257,32 +1375,23 @@ export function buildSmartBoardEdgePath(
     );
     const sameSide = sourcePosition === targetPosition;
     const blocked =
-      sameSide ||
+      !sameSide &&
       sampleBezierBlocked(
         sourceX,
         sourceY,
-        c1x,
-        c1y,
-        c2x,
-        c2y,
+        bez.c1[0],
+        bez.c1[1],
+        bez.c2[0],
+        bez.c2[1],
         targetX,
         targetY,
         allObstWithOwn,
       );
-    if (!blocked) {
-      const [path, labelX, labelY] = getBezierPath({
-        sourceX,
-        sourceY,
-        sourcePosition,
-        targetX,
-        targetY,
-        targetPosition,
-        curvature: 0.3,
-      });
+    if (!sameSide && !blocked) {
       return {
-        path,
-        labelX,
-        labelY,
+        path: bez.path,
+        labelX: bez.labelX,
+        labelY: bez.labelY,
         wasDetoured: false,
         waypoints: [
           [sourceX, sourceY],
@@ -1410,7 +1519,8 @@ export function routeBoardEdges(
     bumpSide(item.edge.target, ep.targetPosition);
   }
 
-  // 2. Deduplicate cardinal micro-sockets per (nodeId, side)
+  // 2. Deduplicate cardinal micro-sockets per (nodeId, side) for stepped mode,
+  //    or fan sorted non-crossing ports across the card face for smart curved mode!
   const claimedSockets = new Set<string>();
   const socketFlags = new Map<string, { src: boolean; tgt: boolean }>();
   for (const item of prepared) {
@@ -1422,6 +1532,9 @@ export function routeBoardEdges(
     const tgt = !claimedSockets.has(tk);
     if (tgt) claimedSockets.add(tk);
     socketFlags.set(item.edge.id, { src, tgt });
+  }
+  if (style === "curved") {
+    applyFannedPortOffsets(prepared, endpointsById, socketFlags);
   }
 
   // 3. Route edges (curved direct edges skip polyline nudging; orthogonal edges & curved detours join lane nudging)

@@ -16,9 +16,12 @@ import {
   GitCommitHorizontal,
   Globe,
   HardDrive,
+  Layers,
+  Loader2,
   RefreshCw,
   Rocket,
   Server,
+  Shield,
   ShieldCheck,
   Workflow,
 } from "lucide-react";
@@ -50,9 +53,11 @@ type TrendKey = "latency" | "cpu" | "deployments";
 
 const providers = new Map(PROVIDER_CATALOG.map((p) => [p.id, p.name]));
 const kinds: Record<Service["kind"], string> = {
+  proxy: "API Proxy",
   api: "API",
   frontend: "Frontend",
   fullstack: "Full stack",
+  db_proxy: "DB Pooler",
   database: "Database",
   cache: "Cache",
   queue: "Queue",
@@ -114,10 +119,20 @@ function formatDuration(seconds: number | null | undefined): string | null {
 
 function kindIcon(kind: Service["kind"]) {
   if (kind === "database") return Database;
+  if (kind === "db_proxy") return Layers;
+  if (kind === "proxy") return Shield;
   if (kind === "cache") return HardDrive;
   if (kind === "frontend" || kind === "dns") return Globe;
   if (kind === "queue" || kind === "worker") return Workflow;
   return Server;
+}
+
+function isDurableRunner(service: Service): boolean {
+  return (
+    service.provider === "inngest" ||
+    service.provider === "trigger_dev" ||
+    service.kind === "queue"
+  );
 }
 
 interface ServiceMetricSlots {
@@ -127,9 +142,10 @@ interface ServiceMetricSlots {
   perfValue: string;
 }
 
-function buildServiceTelemetryMap(summary?: AnalyticsSummary) {
+function buildServiceTelemetryMap(summary?: AnalyticsSummary, services: readonly Service[] = []) {
   const map = new Map<string, ServiceMetricSlots>();
   if (!summary) return map;
+  const serviceById = new Map(services.map((s) => [s.id, s]));
 
   const merge = (id: string, next: Partial<ServiceMetricSlots>) => {
     const cur = map.get(id) ?? {
@@ -151,6 +167,7 @@ function buildServiceTelemetryMap(summary?: AnalyticsSummary) {
   };
 
   for (const c of summary.containers) {
+    const svc = serviceById.get(c.serviceId);
     const resParts: string[] = [];
     if (c.cpuPct != null) resParts.push(`CPU ${Math.round(c.cpuPct)}%`);
     if (c.memoryPct != null) resParts.push(`RAM ${Math.round(c.memoryPct)}%`);
@@ -165,9 +182,42 @@ function buildServiceTelemetryMap(summary?: AnalyticsSummary) {
           ? { perfLabel: "Disk", perfValue: `${Math.round(c.diskPct)}%` }
           : {};
     merge(c.serviceId, {
-      resourceLabel: "Compute",
+      resourceLabel:
+        svc?.kind === "db_proxy"
+          ? "Pooler"
+          : svc?.kind === "database"
+            ? "DB Load"
+            : svc?.kind === "cache"
+              ? "Cache Load"
+              : "Compute",
       resourceValue: resParts.join(" · ") || undefined,
       ...perf,
+    });
+  }
+
+  // Durable workflow runners (Inngest / Trigger.dev): show durable execution metrics, NEVER HTTP TTFB.
+  for (const svc of services) {
+    if (!isDurableRunner(svc)) continue;
+    const matchedFns = summary.jobs.functions.filter((f) => f.provider === svc.provider);
+    const hasRunRows = matchedFns.length > 0;
+    const fnRuns = matchedFns.reduce((sum, f) => sum + f.runs, 0);
+    const fnFailed = matchedFns.reduce((sum, f) => sum + f.failed, 0);
+    const totalRuns = hasRunRows
+      ? fnRuns
+      : summary.jobs.providers.includes(svc.provider)
+        ? summary.jobs.totalRuns
+        : 0;
+    const failedRuns = hasRunRows
+      ? fnFailed
+      : summary.jobs.providers.includes(svc.provider)
+        ? summary.jobs.failedRuns
+        : 0;
+    const p95 = summary.jobs.p95DurationMs;
+    merge(svc.id, {
+      resourceLabel: "Runs (24h)",
+      resourceValue: formatNumberCompact(totalRuns),
+      perfLabel: failedRuns > 0 || p95 == null ? "Failed" : "p95 dur",
+      perfValue: failedRuns > 0 || p95 == null ? String(failedRuns) : formatLatency(p95),
     });
   }
 
@@ -212,8 +262,19 @@ function buildServiceTelemetryMap(summary?: AnalyticsSummary) {
   }
 
   for (const probe of summary.synthetic.probes) {
-    // Preserve HTTP API telemetry on API services instead of overwriting with TTFB.
+    const svc = serviceById.get(probe.serviceId);
+    // Preserve API/durable/data-tier metrics — never overwrite with HTTP TTFB probes.
     if (apiStatsByService.has(probe.serviceId)) continue;
+    if (
+      svc &&
+      (isDurableRunner(svc) ||
+        svc.kind === "database" ||
+        svc.kind === "db_proxy" ||
+        svc.kind === "cache" ||
+        svc.kind === "worker")
+    ) {
+      continue;
+    }
     const res =
       probe.availabilityPct != null
         ? `${probe.availabilityPct}%`
@@ -799,9 +860,33 @@ function ServiceCard({
           ? Clock
           : CheckCircle2;
 
-  const resourceLabel = slots?.resourceLabel ?? "Compute";
-  const resourceValue = slots?.resourceValue ?? "—";
-  const perfLabel = slots?.perfLabel ?? "Latency";
+  const fallbackResource =
+    isDurableRunner(service) || kind === "worker"
+      ? "Runs (24h)"
+      : kind === "database" || kind === "db_proxy"
+        ? service.provider === "coolify"
+          ? "Pool / Stats"
+          : "Storage"
+        : kind === "cache"
+          ? "Memory"
+          : "Compute";
+  const fallbackPerf =
+    isDurableRunner(service) || kind === "worker"
+      ? "Failed"
+      : kind === "database" || kind === "db_proxy"
+        ? "Conns"
+        : kind === "cache"
+          ? "Hit rate"
+          : kind === "api" || kind === "proxy"
+            ? "p95"
+            : "Latency";
+  const needsAgentHint =
+    service.provider === "coolify" &&
+    (kind === "database" || kind === "db_proxy" || kind === "cache") &&
+    (!slots || slots.resourceValue === "—");
+  const resourceLabel = slots?.resourceLabel ?? fallbackResource;
+  const resourceValue = needsAgentHint ? "Agent needed" : (slots?.resourceValue ?? "—");
+  const perfLabel = slots?.perfLabel ?? fallbackPerf;
   const perfValue = slots?.perfValue ?? "—";
 
   return (
@@ -876,7 +961,12 @@ export function ProjectOverview({
   const summary = query.data;
   const services = servicesQuery.data?.items ?? [];
   const rows = useMemo(() => serviceRows(services, summary), [services, summary]);
-  const telemetryMap = useMemo(() => buildServiceTelemetryMap(summary), [summary]);
+  const telemetryMap = useMemo(
+    () => buildServiceTelemetryMap(summary, services),
+    [summary, services],
+  );
+  const backfill = project.backfillStatus;
+  const isBackfilling = backfill?.state === "running";
 
   const allDeployments = deploymentsQuery.data?.items ?? [];
   const release = latestRelease(allDeployments);
@@ -1132,6 +1222,32 @@ export function ProjectOverview({
           </Button>
         </div>
       </header>
+
+      {/* Live backfill / initial telemetry collection banner */}
+      {isBackfilling ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-soft px-4 py-3 text-xs"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Loader2 className="size-4 shrink-0 animate-spin text-accent" aria-hidden />
+            <div className="min-w-0">
+              <p className="font-medium text-foreground">
+                Collecting telemetry · Backfilling last {backfill.days} day
+                {backfill.days === 1 ? "" : "s"}
+              </p>
+              <p className="text-muted-foreground">
+                Syncing historical metrics, logs, and deployments in the background. Alerts pause
+                until backfill completes to prevent false positives.
+              </p>
+            </div>
+          </div>
+          <Button asChild size="xs" variant="secondary">
+            <WorkspaceLink href={path("settings")}>Settings</WorkspaceLink>
+          </Button>
+        </div>
+      ) : null}
 
       {/* Row 1: 4 Equal-Height KPI Cards (signature Services Online accent card) */}
       <ProjectKpiRow

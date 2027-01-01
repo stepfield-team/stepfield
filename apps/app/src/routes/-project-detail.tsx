@@ -156,6 +156,8 @@ export function ProjectDetailPage({
     queryKey: ["project", orgId, projectSlug],
     queryFn: () => api.getProject(projectSlug, orgId),
     enabled: Boolean(session?.user && orgId),
+    refetchInterval: (q) =>
+      q.state.data?.backfillStatus?.state === "running" ? 4000 : false,
   });
 
   const project = projectQuery.data;

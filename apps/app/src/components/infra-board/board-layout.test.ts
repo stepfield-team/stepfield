@@ -141,11 +141,20 @@ describe("Infra Board smart auto-layout & overlap repair", () => {
       makeNode("q1", "queue", "inngest"),
     ];
     const laid = computeSmartAutoLayout(nodes, []);
-    const sorted = [...laid].sort((a, b) => a.y - b.y);
-    for (let i = 1; i < sorted.length; i++) {
-      const prevNode = nodes.find((n) => n.id === sorted[i - 1]!.id)!;
-      const gap = sorted[i]!.y - (sorted[i - 1]!.y + estimateCardHeight(prevNode));
-      assert.ok(gap >= 40, `Expected >=40px vertical channel between stacked cards, got ${gap}px`);
+    const byX = new Map<number, typeof laid>();
+    for (const item of laid) {
+      const col = byX.get(item.x) ?? [];
+      col.push(item);
+      byX.set(item.x, col);
+    }
+    assert.equal(byX.size, 2, "Expected API and worker/queue in two distinct columns");
+    for (const col of byX.values()) {
+      const sorted = [...col].sort((a, b) => a.y - b.y);
+      for (let i = 1; i < sorted.length; i++) {
+        const prevNode = nodes.find((n) => n.id === sorted[i - 1]!.id)!;
+        const gap = sorted[i]!.y - (sorted[i - 1]!.y + estimateCardHeight(prevNode));
+        assert.ok(gap >= 40, `Expected >=40px vertical channel between stacked cards, got ${gap}px`);
+      }
     }
   });
 
@@ -195,9 +204,9 @@ describe("Infra Board smart auto-layout & overlap repair", () => {
     const pg = byId.get("pg")!;
     const worker = byId.get("worker")!;
 
-    assert.ok(Math.abs(worker.x - 2160) <= 40, `Expected worker near api X, got ${worker.x}`);
-    assert.ok(worker.y > 1200 && worker.y <= 1480, `Expected worker right below api, got ${worker.y}`);
-    assert.ok(pg.x > 2160 && pg.x <= 2600, `Expected pg snug right of api, got ${pg.x}`);
+    assert.ok(worker.x > 2160 && worker.x <= 2600, `Expected worker in tier right of api, got ${worker.x}`);
+    assert.ok(Math.abs(worker.y - 1200) <= 40, `Expected worker vertically aligned with cluster, got ${worker.y}`);
+    assert.ok(pg.x > worker.x && pg.x <= 3000, `Expected pg right of worker tier, got ${pg.x}`);
     assert.ok(Math.abs(pg.y - 1200) <= 40, `Expected pg vertically aligned with cluster, got ${pg.y}`);
   });
 });
@@ -309,22 +318,42 @@ describe("Infra Board cardinal anchors, visibility-graph routing & parallel lane
       const routedMap = routeBoardEdges(boxes, edges, style);
       assert.equal(routedMap.size, edges.length, `All edges must be routed in ${style} mode`);
 
-      // 1. Verify every single edge attaches strictly to a cardinal handle midpoint
+      // 1. Verify anchor alignment: exact cardinal midpoint for orthogonal,
+      //    sorted fanned pins flush on the card border for smart curved mode.
       const boxById = new Map(boxes.map((b) => [b.id, b]));
       for (const e of edges) {
         const r = routedMap.get(e.id)!;
         const sBox = boxById.get(e.source)!;
         const tBox = boxById.get(e.target)!;
-        assert.deepEqual(
-          [r.endpoints.sourceX, r.endpoints.sourceY],
-          getCardinalAnchor(sBox, r.endpoints.sourcePosition),
-          `${e.id} (${style}): source must align strictly to cardinal handle midpoint`,
-        );
-        assert.deepEqual(
-          [r.endpoints.targetX, r.endpoints.targetY],
-          getCardinalAnchor(tBox, r.endpoints.targetPosition),
-          `${e.id} (${style}): target must align strictly to cardinal handle midpoint`,
-        );
+        if (style === "orthogonal") {
+          assert.deepEqual(
+            [r.endpoints.sourceX, r.endpoints.sourceY],
+            getCardinalAnchor(sBox, r.endpoints.sourcePosition),
+            `${e.id} (${style}): source must align strictly to cardinal handle midpoint`,
+          );
+          assert.deepEqual(
+            [r.endpoints.targetX, r.endpoints.targetY],
+            getCardinalAnchor(tBox, r.endpoints.targetPosition),
+            `${e.id} (${style}): target must align strictly to cardinal handle midpoint`,
+          );
+        } else {
+          const baseSrc = getCardinalAnchor(sBox, r.endpoints.sourcePosition);
+          const baseTgt = getCardinalAnchor(tBox, r.endpoints.targetPosition);
+          if (r.endpoints.sourcePosition === Position.Left || r.endpoints.sourcePosition === Position.Right) {
+            assert.equal(r.endpoints.sourceX, baseSrc[0]);
+            assert.ok(r.endpoints.sourceY > sBox.y && r.endpoints.sourceY < sBox.y + sBox.height);
+          } else {
+            assert.equal(r.endpoints.sourceY, baseSrc[1]);
+            assert.ok(r.endpoints.sourceX > sBox.x && r.endpoints.sourceX < sBox.x + sBox.width);
+          }
+          if (r.endpoints.targetPosition === Position.Left || r.endpoints.targetPosition === Position.Right) {
+            assert.equal(r.endpoints.targetX, baseTgt[0]);
+            assert.ok(r.endpoints.targetY > tBox.y && r.endpoints.targetY < tBox.y + tBox.height);
+          } else {
+            assert.equal(r.endpoints.targetY, baseTgt[1]);
+            assert.ok(r.endpoints.targetX > tBox.x && r.endpoints.targetX < tBox.x + tBox.width);
+          }
+        }
 
         // Verify orthogonal / detoured paths have zero hairpins and zero node piercing
         if (style === "orthogonal" || r.wasDetoured) {
@@ -357,11 +386,23 @@ describe("Infra Board cardinal anchors, visibility-graph routing & parallel lane
       assert.equal(pgbPg.endpoints.targetPosition, Position.Top);
       assert.equal(pgbPg.waypoints.length, 2, "Adjacent stacked pgbouncer->postgres is razor straight");
 
-      // 5. Verify cardinal socket deduplication on `web:right` (4 outgoing edges -> exactly 1 socket)
-      const webRightSocketCount = edges
-        .filter((e) => e.source === "web")
-        .filter((e) => routedMap.get(e.id)!.renderSourceSocket).length;
-      assert.equal(webRightSocketCount, 1, "Shared cardinal handle must render exactly 1 micro-socket");
+      // 5. Verify socket counts: single shared dot in orthogonal mode, distinct fanned pins in curved mode
+      const webOut = edges.filter((e) => e.source === "web");
+      const webRightSocketCount = webOut.filter((e) => routedMap.get(e.id)!.renderSourceSocket).length;
+      if (style === "orthogonal") {
+        assert.equal(webRightSocketCount, 1, "Shared cardinal handle must render exactly 1 micro-socket");
+      } else {
+        assert.equal(webRightSocketCount, webOut.length, "Curved mode gives each fanned wire its own pin");
+        const ys = webOut
+          .map((e) => ({
+            srcY: routedMap.get(e.id)!.endpoints.sourceY,
+            tgtY: boxById.get(e.target)!.y + boxById.get(e.target)!.height / 2,
+          }))
+          .sort((a, b) => a.tgtY - b.tgtY);
+        for (let i = 1; i < ys.length; i++) {
+          assert.ok(ys[i]!.srcY > ys[i - 1]!.srcY, "Fanned port pins must be ordered by target Y");
+        }
+      }
     }
 
     // 6. Verify parallel lane nudging separates Col 2 -> Col 3 vertical tracks in Orthogonal mode
@@ -381,5 +422,38 @@ describe("Infra Board cardinal anchors, visibility-graph routing & parallel lane
       gutterVertXs.size >= 2,
       `Expected parallel lane nudging to separate Col 2 -> Col 3 vertical tracks, got X=${[...gutterVertXs].join(",")}`,
     );
+  });
+
+  it("places proxy, api, worker/queue, db_proxy, and database/cache in distinct left-to-right tiers", () => {
+    const nodes: BoardNode[] = [
+      makeNode("dns", "dns"),
+      makeNode("web", "frontend"),
+      makeNode("proxy", "proxy"),
+      makeNode("api", "api"),
+      makeNode("inngest", "queue"),
+      makeNode("pgbouncer", "db_proxy"),
+      makeNode("postgres", "database"),
+      makeNode("redis", "cache"),
+      makeNode("sentry", "observability"),
+    ];
+    const edges: BoardEdge[] = [
+      { id: "e1", source: "dns", target: "web", edgeKind: "dns_route" },
+      { id: "e2", source: "web", target: "proxy", edgeKind: "connects" },
+      { id: "e3", source: "proxy", target: "api", edgeKind: "connects" },
+      { id: "e4", source: "api", target: "inngest", edgeKind: "connects" },
+      { id: "e5", source: "api", target: "pgbouncer", edgeKind: "connects" },
+      { id: "e6", source: "pgbouncer", target: "postgres", edgeKind: "connects" },
+      { id: "e7", source: "api", target: "redis", edgeKind: "connects" },
+      { id: "e8", source: "api", target: "sentry", edgeKind: "observes" },
+    ];
+    const pos = new Map(computeSmartAutoLayout(nodes, edges).map((p) => [p.id, p]));
+    assert.ok(pos.get("dns")!.x < pos.get("web")!.x);
+    assert.ok(pos.get("web")!.x < pos.get("proxy")!.x);
+    assert.ok(pos.get("proxy")!.x < pos.get("api")!.x);
+    assert.ok(pos.get("api")!.x < pos.get("inngest")!.x);
+    assert.ok(pos.get("inngest")!.x < pos.get("pgbouncer")!.x);
+    assert.ok(pos.get("pgbouncer")!.x < pos.get("postgres")!.x);
+    assert.equal(pos.get("postgres")!.x, pos.get("redis")!.x);
+    assert.ok(pos.get("postgres")!.x < pos.get("sentry")!.x);
   });
 });
