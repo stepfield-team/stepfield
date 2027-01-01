@@ -1042,16 +1042,26 @@ export function createUpstashConnector(
         database_id: string;
         database_name: string;
         region?: string;
+        primary_region?: string;
         endpoint?: string;
         state?: string;
+        type?: string;
+        tls?: boolean;
         budget?: number;
         monthly_billing?: number;
         current_storage?: number;
         db_max_data_size?: number;
+        db_max_commands_per_second?: number;
+        db_request_limit?: number;
+        db_daily_bandwidth_limit?: number;
+        db_resource_size?: string;
+        replicas?: number;
         eviction?: boolean;
+        db_eviction?: boolean;
       }>;
       return dbs.map((db) => {
         const state = (db.state ?? "active").toLowerCase();
+        const eviction = Boolean(db.eviction ?? db.db_eviction);
         let status: SyncedService["status"] = "healthy";
         let healthCode: string | null = null;
         let healthReason: string | null = null;
@@ -1074,7 +1084,7 @@ export function createUpstashConnector(
           db.db_max_data_size > 0 &&
           typeof db.current_storage === "number" &&
           db.current_storage >= db.db_max_data_size &&
-          !db.eviction
+          !eviction
         ) {
           status = "down";
           healthCode = "quota_exceeded";
@@ -1100,15 +1110,22 @@ export function createUpstashConnector(
           name: db.database_name,
           kind: "cache",
           url: db.endpoint ? `https://${db.endpoint}` : null,
-          region: db.region ?? null,
+          region: db.region ?? db.primary_region ?? null,
           status,
           metadata: {
             state,
+            planType: db.type ?? null,
             budget: db.budget ?? null,
             monthlyBilling: db.monthly_billing ?? null,
             currentStorage: db.current_storage ?? null,
             maxDataSize: db.db_max_data_size ?? null,
-            eviction: Boolean(db.eviction),
+            maxCommandsPerSec: db.db_max_commands_per_second ?? null,
+            requestLimit: db.db_request_limit ?? null,
+            dailyBandwidthLimitBytes: db.db_daily_bandwidth_limit ?? null,
+            resourceSize: db.db_resource_size ?? null,
+            replicas: typeof db.replicas === "number" ? db.replicas : null,
+            tlsEnabled: typeof db.tls === "boolean" ? db.tls : null,
+            eviction,
             healthCode,
             healthReason,
           },
@@ -1142,21 +1159,140 @@ export function createUpstashConnector(
           total_monthly_requests?: number;
           total_monthly_read_requests?: number;
           total_monthly_write_requests?: number;
+          total_monthly_script_requests?: number;
+          total_monthly_bandwidth?: number;
           daily_net_commands?: number;
           daily_read_requests?: number;
           daily_write_requests?: number;
+          dailybandwidth?: number;
           hit_rate?: number;
           current_storage?: number;
           keyspace?: number | XYPoint[];
           total_keys?: number;
           connections?: number;
           connection_count?: number | XYPoint[];
+          rest_conn_count?: XYPoint[];
           throughput?: XYPoint[];
           hits?: XYPoint[];
           misses?: XYPoint[];
+          read?: XYPoint[];
+          write?: XYPoint[];
+          bandwidths?: XYPoint[];
           latency_p50?: XYPoint[];
+          latencymean?: XYPoint[];
+          latency_p90?: XYPoint[];
           latency_99?: XYPoint[];
+          read_latency_p50?: XYPoint[];
+          read_latency_99?: XYPoint[];
+          write_latency_p50?: XYPoint[];
+          write_latency_99?: XYPoint[];
           diskusage?: XYPoint[];
+          slow_commands?: Array<{ command?: string; count?: number; max_ms?: number }>;
+          lua_scripts?: Array<{
+            script_name?: string;
+            sha?: string;
+            count?: number;
+            failures?: number;
+            timeouts?: number;
+            avg_duration_ns?: number;
+          }>;
+          command_counts?: Array<{
+            metric_identifier?: string;
+            data_points?: XYPoint[];
+          }>;
+        };
+
+        const latestVal = (pts: XYPoint[] | undefined): number | null => {
+          if (!Array.isArray(pts) || pts.length === 0) return null;
+          for (let i = pts.length - 1; i >= 0; i--) {
+            if (typeof pts[i]?.y === "number" && Number.isFinite(pts[i]!.y)) {
+              return pts[i]!.y!;
+            }
+          }
+          return null;
+        };
+
+        const avgPositive = (pts: XYPoint[] | undefined): number | null => {
+          if (!Array.isArray(pts) || pts.length === 0) return null;
+          const vals = pts
+            .map((p) => p.y)
+            .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
+          if (vals.length === 0) return null;
+          return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2));
+        };
+
+        const topCommands = (Array.isArray(stats.command_counts) ? stats.command_counts : [])
+          .map((entry) => {
+            const cmd = (entry.metric_identifier ?? "").trim().toUpperCase();
+            const sum = (Array.isArray(entry.data_points) ? entry.data_points : []).reduce(
+              (acc, pt) => acc + (typeof pt.y === "number" && Number.isFinite(pt.y) ? pt.y : 0),
+              0,
+            );
+            return { command: cmd, count: Math.round(sum) };
+          })
+          .filter((entry) => entry.command && entry.count > 0)
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 12);
+
+        const slowCommands = (Array.isArray(stats.slow_commands) ? stats.slow_commands : [])
+          .map((entry) => ({
+            command: String(entry.command ?? "UNKNOWN").toUpperCase(),
+            count: Math.round(Number(entry.count ?? 0)),
+            maxMs: Number(Number(entry.max_ms ?? 0).toFixed(2)),
+          }))
+          .filter((entry) => entry.count > 0)
+          .sort((a, b) => b.maxMs - a.maxMs || b.count - a.count)
+          .slice(0, 10);
+
+        const luaScripts = (Array.isArray(stats.lua_scripts) ? stats.lua_scripts : [])
+          .map((entry) => ({
+            name: String(entry.script_name || entry.sha?.slice(0, 10) || "script"),
+            count: Math.round(Number(entry.count ?? 0)),
+            failures: Math.round(Number(entry.failures ?? 0)),
+            timeouts: Math.round(Number(entry.timeouts ?? 0)),
+            avgDurationMs: Number(((Number(entry.avg_duration_ns ?? 0)) / 1_000_000).toFixed(2)),
+          }))
+          .filter((entry) => entry.count > 0)
+          .sort((a, b) => b.failures - a.failures || b.count - a.count)
+          .slice(0, 8);
+
+        const windowSec = Math.max(60, spanHours * 3600);
+        const seriesThroughputTotal = (stats.throughput ?? []).reduce(
+          (acc, pt) => acc + (typeof pt.y === "number" && Number.isFinite(pt.y) ? pt.y : 0),
+          0,
+        );
+        const latestOpsPerSec =
+          typeof stats.daily_net_commands === "number" && stats.daily_net_commands > 0
+            ? Number((stats.daily_net_commands / 86_400).toFixed(2))
+            : seriesThroughputTotal > 0
+              ? Number((seriesThroughputTotal / windowSec).toFixed(2))
+              : 0;
+
+        const cacheTelemetrySnapshot: Record<string, unknown> = {
+          updatedAt: new Date().toISOString(),
+          opsPerSec: latestOpsPerSec,
+          dailyCommands: stats.daily_net_commands ?? null,
+          dailyReadCommands: stats.daily_read_requests ?? null,
+          dailyWriteCommands: stats.daily_write_requests ?? null,
+          monthlyRequests: stats.total_monthly_requests ?? null,
+          monthlyReadRequests: stats.total_monthly_read_requests ?? null,
+          monthlyWriteRequests: stats.total_monthly_write_requests ?? null,
+          monthlyScriptRequests: stats.total_monthly_script_requests ?? null,
+          dailyBandwidthBytes: stats.dailybandwidth ?? null,
+          monthlyBandwidthBytes: stats.total_monthly_bandwidth ?? null,
+          restConnections:
+            latestVal(stats.rest_conn_count) !== null
+              ? Math.round(latestVal(stats.rest_conn_count)!)
+              : null,
+          latencyMeanMs: avgPositive(stats.latencymean),
+          latencyP90Ms: avgPositive(stats.latency_p90),
+          readLatencyP50Ms: avgPositive(stats.read_latency_p50),
+          readLatencyP99Ms: avgPositive(stats.read_latency_99),
+          writeLatencyP50Ms: avgPositive(stats.write_latency_p50),
+          writeLatencyP99Ms: avgPositive(stats.write_latency_99),
+          topCommands,
+          slowCommands,
+          luaScripts,
         };
 
         const byBucket = new Map<
@@ -1166,9 +1302,14 @@ export function createUpstashConnector(
             throughput: number;
             hits: number;
             misses: number;
+            reads: number;
+            writes: number;
+            bandwidthBytes: number;
             latP50Sum: number;
             latP50Count: number;
             latP99Max: number;
+            readLatP99Max: number;
+            writeLatP99Max: number;
             storageBytes: number;
             connectionsMax: number | null;
             keysMax: number | null;
@@ -1191,9 +1332,14 @@ export function createUpstashConnector(
               throughput: 0,
               hits: 0,
               misses: 0,
+              reads: 0,
+              writes: 0,
+              bandwidthBytes: 0,
               latP50Sum: 0,
               latP50Count: 0,
               latP99Max: 0,
+              readLatP99Max: 0,
+              writeLatP99Max: 0,
               storageBytes: 0,
               connectionsMax: null,
               keysMax: null,
@@ -1215,6 +1361,18 @@ export function createUpstashConnector(
           const b = ensureBucket(pt.x);
           if (b && typeof pt.y === "number") b.misses += pt.y;
         }
+        for (const pt of stats.read ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number") b.reads += pt.y;
+        }
+        for (const pt of stats.write ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number") b.writes += pt.y;
+        }
+        for (const pt of stats.bandwidths ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number") b.bandwidthBytes += pt.y;
+        }
         for (const pt of stats.latency_p50 ?? []) {
           const b = ensureBucket(pt.x);
           if (b && typeof pt.y === "number" && pt.y > 0) {
@@ -1226,6 +1384,18 @@ export function createUpstashConnector(
           const b = ensureBucket(pt.x);
           if (b && typeof pt.y === "number" && pt.y > b.latP99Max) {
             b.latP99Max = pt.y;
+          }
+        }
+        for (const pt of stats.read_latency_99 ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number" && pt.y > b.readLatP99Max) {
+            b.readLatP99Max = pt.y;
+          }
+        }
+        for (const pt of stats.write_latency_99 ?? []) {
+          const b = ensureBucket(pt.x);
+          if (b && typeof pt.y === "number" && pt.y > b.writeLatP99Max) {
+            b.writeLatP99Max = pt.y;
           }
         }
         for (const pt of stats.diskusage ?? []) {
@@ -1271,7 +1441,10 @@ export function createUpstashConnector(
 
         if (byBucket.size > 0) {
           const stepMs = spanHours <= 48 ? 3_600_000 : 86_400_000;
-          for (const b of byBucket.values()) {
+          const bucketList = Array.from(byBucket.values()).sort(
+            (a, b) => a.start.getTime() - b.start.getTime(),
+          );
+          bucketList.forEach((b, idx) => {
             const hitTotal = b.hits + b.misses;
             const hitRatePct =
               hitTotal > 0
@@ -1279,6 +1452,9 @@ export function createUpstashConnector(
                 : Number(((stats.hit_rate ?? 0) * 100).toFixed(1));
             const conns = b.connectionsMax ?? scalarConnections;
             const keys = b.keysMax ?? scalarKeys;
+            const isLast = idx === bucketList.length - 1;
+            const bucketOpsPerSec =
+              b.throughput > 0 ? Number((b.throughput / (stepMs / 1000)).toFixed(3)) : latestOpsPerSec;
             out.push({
               serviceExternalId: dbId,
               category: "cache",
@@ -1286,25 +1462,33 @@ export function createUpstashConnector(
               bucketEnd: new Date(b.start.getTime() + stepMs),
               metrics: {
                 commands: Math.round(b.throughput || totalRequestsFallback),
+                opsPerSec: bucketOpsPerSec,
                 hits: Math.round(b.hits),
                 misses: Math.round(b.misses),
                 hitRatePct,
                 latencyP50Ms:
                   b.latP50Count > 0 ? Number((b.latP50Sum / b.latP50Count).toFixed(2)) : 0,
                 latencyP99Ms: Number(b.latP99Max.toFixed(2)),
+                ...(b.readLatP99Max > 0 ? { readLatencyP99Ms: Number(b.readLatP99Max.toFixed(2)) } : {}),
+                ...(b.writeLatP99Max > 0 ? { writeLatencyP99Ms: Number(b.writeLatP99Max.toFixed(2)) } : {}),
+                ...(b.bandwidthBytes > 0 ? { bandwidthBytes: Math.round(b.bandwidthBytes) } : {}),
                 storageBytes: b.storageBytes || (stats.current_storage ?? 0),
                 monthlyRequests: totalRequestsFallback,
-                ...(typeof readRequestsFallback === "number"
-                  ? { readRequests: readRequestsFallback }
-                  : {}),
-                ...(typeof writeRequestsFallback === "number"
-                  ? { writeRequests: writeRequestsFallback }
-                  : {}),
+                readRequests: b.reads > 0 ? Math.round(b.reads) : (readRequestsFallback ?? 0),
+                writeRequests: b.writes > 0 ? Math.round(b.writes) : (writeRequestsFallback ?? 0),
                 ...(typeof conns === "number" ? { activeConnections: Math.round(conns) } : {}),
                 ...(typeof keys === "number" ? { keysTotal: Math.round(keys) } : {}),
               },
+              ...(isLast
+                ? {
+                    metadataSnapshot: {
+                      key: "cacheTelemetry" as const,
+                      data: cacheTelemetrySnapshot,
+                    },
+                  }
+                : {}),
             });
-          }
+          });
         } else {
           const now = new Date();
           const dayStart = new Date(
@@ -1317,15 +1501,23 @@ export function createUpstashConnector(
             bucketEnd: new Date(dayStart.getTime() + 86_400_000),
             metrics: {
               commands: totalRequestsFallback,
+              opsPerSec: latestOpsPerSec,
               readRequests: readRequestsFallback ?? 0,
               writeRequests: writeRequestsFallback ?? 0,
               hitRatePct: Number(((stats.hit_rate ?? 0) * 100).toFixed(1)),
               storageBytes: stats.current_storage ?? 0,
               monthlyRequests: totalRequestsFallback,
+              ...(typeof stats.dailybandwidth === "number"
+                ? { bandwidthBytes: Math.round(stats.dailybandwidth) }
+                : {}),
               ...(typeof scalarConnections === "number"
                 ? { activeConnections: scalarConnections }
                 : {}),
               ...(typeof scalarKeys === "number" ? { keysTotal: scalarKeys } : {}),
+            },
+            metadataSnapshot: {
+              key: "cacheTelemetry",
+              data: cacheTelemetrySnapshot,
             },
           });
         }
@@ -1673,10 +1865,120 @@ export function createInngestConnector(
     },
 
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
-      const runs = await this.listDeployments(creds, { limit: 50 });
-      if (runs.length === 0) return [];
+      const envName = await resolveEnvName(creds);
+      const [runs, fnRes, usageRes] = await Promise.all([
+        this.listDeployments(creds, { limit: 100 }),
+        fetchInngestEnvEndpoint(creds, "/functions?limit=100", envName).catch(() => null),
+        providerFetch(fetchImpl, `${INNGEST_API}/account/usage`, {
+          headers: bearerHeaders(creds.token),
+        }).catch(() => null),
+      ]);
+
+      let registeredFunctions: Array<{
+        id: string;
+        name: string;
+        appId: string | null;
+        appName: string | null;
+        trigger: string | null;
+        paused: boolean;
+      }> = [];
+      if (fnRes?.res.ok) {
+        const fnPayload = (await fnRes.res.json().catch(() => null)) as {
+          data?: Array<{
+            id?: string;
+            name?: string;
+            slug?: string;
+            paused?: boolean;
+            isPaused?: boolean;
+            app?: { id?: string; name?: string };
+            appId?: string;
+            triggers?: Array<{ type?: string; value?: string; event?: string; cron?: string }>;
+          }>;
+        } | null;
+        registeredFunctions = (Array.isArray(fnPayload?.data) ? fnPayload.data : [])
+          .filter((f) => Boolean(f.id || f.name))
+          .map((f) => {
+            const firstTrig = f.triggers?.[0];
+            const trigger = firstTrig
+              ? firstTrig.cron
+                ? `cron: ${firstTrig.cron}`
+                : firstTrig.event
+                  ? `event: ${firstTrig.event}`
+                  : firstTrig.value ?? firstTrig.type ?? null
+              : null;
+            return {
+              id: String(f.id ?? f.slug ?? f.name),
+              name: String(f.name ?? f.slug ?? f.id),
+              appId: f.app?.id ?? f.appId ?? null,
+              appName: f.app?.name ?? null,
+              trigger,
+              paused: Boolean(f.paused ?? f.isPaused),
+            };
+          });
+      }
+
+      let accountUsage: {
+        monthlyExecutions: number;
+        monthlyLimit: number | null;
+        seatsUsed: number | null;
+        seatLimit: number | null;
+      } | null = null;
+      if (usageRes?.ok) {
+        const usageBody = (await usageRes.json().catch(() => null)) as {
+          data?: {
+            executions?: { used?: number; count?: number; limit?: number | null };
+            seats?: { used?: number; limit?: number | null };
+            runCount?: number;
+            runLimit?: number | null;
+          };
+        } | null;
+        const d = usageBody?.data;
+        if (d) {
+          const used =
+            typeof d.executions?.used === "number"
+              ? d.executions.used
+              : typeof d.executions?.count === "number"
+                ? d.executions.count
+                : typeof d.runCount === "number"
+                  ? d.runCount
+                  : null;
+          if (used !== null) {
+            accountUsage = {
+              monthlyExecutions: Math.round(used),
+              monthlyLimit:
+                typeof d.executions?.limit === "number"
+                  ? Math.round(d.executions.limit)
+                  : typeof d.runLimit === "number"
+                    ? Math.round(d.runLimit)
+                    : null,
+              seatsUsed: typeof d.seats?.used === "number" ? Math.round(d.seats.used) : null,
+              seatLimit: typeof d.seats?.limit === "number" ? Math.round(d.seats.limit) : null,
+            };
+          }
+        }
+      }
+
       const spanHours = (options.until.getTime() - options.since.getTime()) / 3_600_000;
       const stepMs = spanHours <= 48 ? 3_600_000 : 86_400_000;
+      const queuedRuns = runs.filter((r) => r.status === "queued").length;
+      const runningRuns = runs.filter((r) => r.status === "building").length;
+      const recentRuns = runs.filter((r) => r.startedAt >= options.since);
+      const runsPerMin =
+        recentRuns.length > 0
+          ? Number(
+              (recentRuns.length / Math.max(1, (options.until.getTime() - options.since.getTime()) / 60_000)).toFixed(2),
+            )
+          : 0;
+
+      const jobsTelemetrySnapshot: Record<string, unknown> = {
+        updatedAt: new Date().toISOString(),
+        queuedRuns,
+        runningRuns,
+        runsPerMin,
+        registeredFunctions: registeredFunctions.slice(0, 60),
+        accountUsage,
+      };
+
       const buckets = new Map<
         string,
         {
@@ -1685,12 +1987,12 @@ export function createInngestConnector(
           completed: number;
           failed: number;
           retried: number;
+          queued: number;
           durations: number[];
         }
       >();
 
-      for (const r of runs) {
-        if (r.startedAt < options.since) continue;
+      for (const r of recentRuns) {
         const dt = r.startedAt;
         const start =
           spanHours <= 48
@@ -1705,13 +2007,15 @@ export function createInngestConnector(
             completed: 0,
             failed: 0,
             retried: 0,
+            queued: 0,
             durations: [],
           };
           buckets.set(key, cur);
         }
         if (r.status === "ready") cur.completed++;
         else if (r.status === "error") cur.failed++;
-        else if (r.status === "building" || r.status === "queued") cur.retried++;
+        else if (r.status === "building") cur.retried++;
+        else if (r.status === "queued") cur.queued++;
 
         const dur =
           typeof r.metadata.durationMs === "number"
@@ -1722,23 +2026,61 @@ export function createInngestConnector(
         if (dur !== null && Number.isFinite(dur)) cur.durations.push(dur);
       }
 
-      return Array.from(buckets.values()).map((b) => {
+      const fallbackSvcId =
+        options.resourceIds?.[0] ?? registeredFunctions[0]?.appId ?? runs[0]?.serviceExternalId ?? null;
+
+      if (buckets.size === 0) {
+        if (!fallbackSvcId || (!accountUsage && registeredFunctions.length === 0)) return [];
+        const now = new Date();
+        const start = new Date(Math.floor(now.getTime() / 300_000) * 300_000);
+        return [
+          {
+            serviceExternalId: fallbackSvcId,
+            category: "jobs",
+            bucketStart: start,
+            bucketEnd: new Date(start.getTime() + 300_000),
+            metrics: {
+              completed: 0,
+              failed: 0,
+              retried: 0,
+              queued: queuedRuns,
+            },
+            metadataSnapshot: {
+              key: "jobsTelemetry",
+              data: jobsTelemetrySnapshot,
+            },
+          },
+        ];
+      }
+
+      const list = Array.from(buckets.values()).sort((a, b) => a.start.getTime() - b.start.getTime());
+      return list.map((b, idx) => {
         b.durations.sort((a, z) => a - z);
         const p95 =
           b.durations.length > 0
             ? b.durations[Math.min(b.durations.length - 1, Math.ceil(0.95 * b.durations.length) - 1)]!
             : 0;
+        const isLast = idx === list.length - 1;
         return {
-          serviceExternalId: b.serviceExternalId,
-          category: "jobs",
+          serviceExternalId: b.serviceExternalId ?? fallbackSvcId,
+          category: "jobs" as const,
           bucketStart: b.start,
           bucketEnd: new Date(b.start.getTime() + stepMs),
           metrics: {
             completed: b.completed,
             failed: b.failed,
             retried: b.retried,
+            queued: b.queued,
             p95DurationMs: Math.round(p95),
           },
+          ...(isLast
+            ? {
+                metadataSnapshot: {
+                  key: "jobsTelemetry" as const,
+                  data: jobsTelemetrySnapshot,
+                },
+              }
+            : {}),
         };
       });
     },

@@ -8,6 +8,16 @@ export type AnalyticsRange = z.infer<typeof AnalyticsRangeSchema>;
 export const AnalyticsGranularitySchema = z.enum(["hour", "day", "week"]);
 export type AnalyticsGranularity = z.infer<typeof AnalyticsGranularitySchema>;
 
+export const AnalyticsLayerSchema = z.enum([
+  "overview",
+  "api",
+  "frontend",
+  "database",
+  "cache",
+  "jobs",
+]);
+export type AnalyticsLayer = z.infer<typeof AnalyticsLayerSchema>;
+
 export const AnalyticsCategorySchema = z.enum([
   "traffic",
   "errors",
@@ -246,6 +256,28 @@ export const DatabaseAnalyticsSchema = z.object({
 });
 export type DatabaseAnalytics = z.infer<typeof DatabaseAnalyticsSchema>;
 
+export const CacheCommandCountSchema = z.object({
+  command: z.string(),
+  count: z.number(),
+});
+export type CacheCommandCount = z.infer<typeof CacheCommandCountSchema>;
+
+export const CacheSlowCommandSchema = z.object({
+  command: z.string(),
+  count: z.number(),
+  maxMs: z.number(),
+});
+export type CacheSlowCommand = z.infer<typeof CacheSlowCommandSchema>;
+
+export const CacheLuaScriptSchema = z.object({
+  name: z.string(),
+  count: z.number(),
+  failures: z.number(),
+  timeouts: z.number(),
+  avgDurationMs: z.number(),
+});
+export type CacheLuaScript = z.infer<typeof CacheLuaScriptSchema>;
+
 export const CacheServiceTelemetrySchema = z.object({
   serviceId: z.string(),
   serviceName: z.string(),
@@ -255,8 +287,15 @@ export const CacheServiceTelemetrySchema = z.object({
   statusReason: z.string().nullable(),
   hitRatioPct: z.number().nullable(),
   throughputOps: z.number().nullable(),
+  opsPerSec: z.number().nullable().optional(),
   latencyP50Ms: z.number().nullable(),
   latencyP99Ms: z.number().nullable(),
+  latencyMeanMs: z.number().nullable().optional(),
+  latencyP90Ms: z.number().nullable().optional(),
+  readLatencyP50Ms: z.number().nullable().optional(),
+  readLatencyP99Ms: z.number().nullable().optional(),
+  writeLatencyP50Ms: z.number().nullable().optional(),
+  writeLatencyP99Ms: z.number().nullable().optional(),
   memoryBytes: z.number().nullable(),
   maxMemoryBytes: z.number().nullable(),
   monthlyRequests: z.number().nullable(),
@@ -264,8 +303,25 @@ export const CacheServiceTelemetrySchema = z.object({
   monthlyBillingUsd: z.number().nullable(),
   readOps: z.number().nullable().optional(),
   writeOps: z.number().nullable().optional(),
+  dailyCommands: z.number().nullable().optional(),
+  dailyReadCommands: z.number().nullable().optional(),
+  dailyWriteCommands: z.number().nullable().optional(),
+  dailyBandwidthBytes: z.number().nullable().optional(),
+  monthlyBandwidthBytes: z.number().nullable().optional(),
+  monthlyScriptRequests: z.number().nullable().optional(),
   activeConnections: z.number().nullable().optional(),
+  restConnections: z.number().nullable().optional(),
   keysTotal: z.number().nullable().optional(),
+  maxCommandsPerSec: z.number().nullable().optional(),
+  requestLimit: z.number().nullable().optional(),
+  dailyBandwidthLimitBytes: z.number().nullable().optional(),
+  resourceSize: z.string().nullable().optional(),
+  replicas: z.number().int().nullable().optional(),
+  tlsEnabled: z.boolean().nullable().optional(),
+  evictionEnabled: z.boolean().nullable().optional(),
+  topCommands: z.array(CacheCommandCountSchema).optional(),
+  slowCommands: z.array(CacheSlowCommandSchema).optional(),
+  luaScripts: z.array(CacheLuaScriptSchema).optional(),
 });
 export type CacheServiceTelemetry = z.infer<typeof CacheServiceTelemetrySchema>;
 
@@ -275,6 +331,11 @@ export const CacheSeriesPointSchema = z.object({
   throughput: z.number(),
   hits: z.number(),
   misses: z.number(),
+  reads: z.number().optional(),
+  writes: z.number().optional(),
+  keysTotal: z.number().nullable().optional(),
+  bandwidthBytes: z.number().nullable().optional(),
+  restConnections: z.number().nullable().optional(),
   hitRatioPct: z.number().nullable(),
   latencyP50Ms: z.number().nullable(),
   latencyP99Ms: z.number().nullable(),
@@ -297,8 +358,19 @@ export const JobFunctionRowSchema = z.object({
   retried: z.number().int(),
   failureRatePct: z.number(),
   p95DurationMs: z.number().nullable(),
+  appName: z.string().nullable().optional(),
+  trigger: z.string().nullable().optional(),
+  paused: z.boolean().optional(),
 });
 export type JobFunctionRow = z.infer<typeof JobFunctionRowSchema>;
+
+export const JobsAccountUsageSchema = z.object({
+  monthlyExecutions: z.number(),
+  monthlyLimit: z.number().nullable(),
+  seatsUsed: z.number().nullable(),
+  seatLimit: z.number().nullable(),
+});
+export type JobsAccountUsage = z.infer<typeof JobsAccountUsageSchema>;
 
 export const JobsSeriesPointSchema = z.object({
   bucket: z.string(),
@@ -306,6 +378,7 @@ export const JobsSeriesPointSchema = z.object({
   completed: z.number().int(),
   failed: z.number().int(),
   retried: z.number().int(),
+  queued: z.number().int().optional(),
 });
 export type JobsSeriesPoint = z.infer<typeof JobsSeriesPointSchema>;
 
@@ -315,6 +388,11 @@ export const JobsAnalyticsSchema = z.object({
   totalRuns: z.number().int(),
   failedRuns: z.number().int(),
   retriedRuns: z.number().int(),
+  queuedRuns: z.number().int().optional(),
+  runningRuns: z.number().int().optional(),
+  runsPerMin: z.number().nullable().optional(),
+  registeredFunctionsCount: z.number().int().optional(),
+  accountUsage: JobsAccountUsageSchema.nullable().optional(),
   failureRatePct: z.number().nullable(),
   p95DurationMs: z.number().nullable(),
   functions: z.array(JobFunctionRowSchema),

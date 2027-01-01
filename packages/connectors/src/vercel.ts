@@ -238,6 +238,13 @@ export function createVercelConnector(
           paused?: boolean;
           disabled?: boolean;
           live?: boolean;
+          latestDeployments?: Array<{
+            target?: string | null;
+            readyState?: string;
+            url?: string;
+            errorCode?: string | null;
+            errorMessage?: string | null;
+          }>;
           targets?: {
             production?: {
               url?: string;
@@ -308,13 +315,16 @@ export function createVercelConnector(
       const results = await Promise.all(
         projects.map(async (p): Promise<SyncedService> => {
           const prod = p.targets?.production;
-          const prodState = prod?.readyState?.toUpperCase();
+          const latestProd = p.latestDeployments?.find(
+            (d) => (d.target ?? "").toLowerCase() === "production",
+          );
+          const prodState = (prod?.readyState ?? latestProd?.readyState)?.toUpperCase();
           const fw = (p.framework ?? "").toLowerCase();
           const inferredKind: SyncedService["kind"] = API_FRAMEWORKS.has(fw)
             ? "api"
             : "frontend";
 
-          const primaryHost = prod?.alias?.[0] ?? prod?.url ?? null;
+          const primaryHost = prod?.alias?.[0] ?? prod?.url ?? latestProd?.url ?? null;
           const liveUrl = primaryHost
             ? primaryHost.startsWith("http")
               ? primaryHost

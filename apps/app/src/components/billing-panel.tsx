@@ -172,6 +172,16 @@ function InvoicesTable({ invoices }: { invoices: readonly BillingInvoice[] }) {
                     : inv.status === "refunded"
                       ? "canceled"
                       : "building";
+              const pillLabel =
+                inv.status === "succeeded"
+                  ? "Paid"
+                  : inv.status === "failed"
+                    ? "Failed"
+                    : inv.status === "refunded"
+                      ? "Refunded"
+                      : inv.status === "processing"
+                        ? "Processing"
+                        : "Pending";
               return (
                 <tr key={inv.id} className="hover:bg-sf-hover">
                   <td className="px-4 py-3 font-mono tabular-nums text-foreground">
@@ -187,7 +197,7 @@ function InvoicesTable({ invoices }: { invoices: readonly BillingInvoice[] }) {
                     {formatCurrency(inv.amountCents, inv.currency)}
                   </td>
                   <td className="px-4 py-3">
-                    <StatusPill status={pillStatus} />
+                    <StatusPill status={pillStatus} label={pillLabel} />
                   </td>
                   <td className="px-4 py-3 text-right">
                     {inv.invoiceUrl ? (

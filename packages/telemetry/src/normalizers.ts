@@ -189,12 +189,17 @@ export function normalizeConnectorSamples(args: {
       pushPoint(metrics, "sf_cache_memory_limit_bytes", finite(m.maxMemoryBytes), timestampMs, labels);
       pushPoint(metrics, "sf_cache_connections_active", finite(m.activeConnections), timestampMs, labels);
       pushPoint(metrics, "sf_cache_keys_total", finite(m.keysTotal), timestampMs, labels);
+      pushPoint(metrics, "sf_cache_bandwidth_bytes", finite(m.bandwidthBytes), timestampMs, labels);
+      pushPoint(metrics, "sf_cache_read_latency_p99_ms", finite(m.readLatencyP99Ms), timestampMs, labels);
+      pushPoint(metrics, "sf_cache_write_latency_p99_ms", finite(m.writeLatencyP99Ms), timestampMs, labels);
+      pushPoint(metrics, "sf_cache_ops_per_sec", finite(m.opsPerSec), timestampMs, labels);
       const cpu = finite(m.cpuPct);
       if (cpu !== null) pushPoint(metrics, "sf_compute_cpu_pct", clampPct(cpu), timestampMs, labels);
     } else if (sample.category === "jobs") {
       pushPoint(metrics, "sf_jobs_completed", finite(m.completed) ?? finite(m.runsSucceeded), timestampMs, labels);
       pushPoint(metrics, "sf_jobs_failed", finite(m.failed) ?? finite(m.runsFailed), timestampMs, labels);
       pushPoint(metrics, "sf_jobs_retried", finite(m.retried), timestampMs, labels);
+      pushPoint(metrics, "sf_jobs_queued", finite(m.queued), timestampMs, labels);
       pushPoint(metrics, "sf_jobs_p95_ms", finite(m.p95DurationMs), timestampMs, labels);
     } else if (sample.category === "traffic") {
       pushPoint(metrics, "sf_traffic_pageviews", finite(m.pageviews), timestampMs, labels);

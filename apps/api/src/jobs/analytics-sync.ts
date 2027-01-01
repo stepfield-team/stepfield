@@ -31,6 +31,7 @@ import { getOrgPlanContext } from "../lib/billing";
 import { getFreshCredentials } from "../lib/credentials";
 import { enforceLogIngestionQuota } from "../lib/log-quota";
 import { syncConnectionSpend } from "../lib/spend-sync";
+import { reconcileServiceHealthIncident } from "./processor";
 import { runOrganizationSyntheticProbes } from "./synthetic-probes";
 
 const MANUAL_COOLDOWN_SEC = 10;
@@ -563,6 +564,69 @@ export async function syncOrganizationAnalytics(
       try {
         const creds = await getFreshCredentials(api, conn);
 
+        // Live health recovery check: when refreshing manually OR when any service
+        // on this connection is currently down/degraded (5m cooldown on auto-polls),
+        // re-check connector.listResources so recovered services flip back to healthy
+        // and open `service_health` incidents auto-resolve promptly.
+        const hasUnhealthySvc = providerSvcs.some((s) => s.status !== "healthy");
+        if (connector.listResources && (options?.force || hasUnhealthySvc)) {
+          const healthKey = `telemetry:health-refresh:${conn.id}`;
+          const shouldRefreshHealth = options?.force
+            ? true
+            : await api.redis
+                .set(healthKey, "1", "EX", 300, "NX")
+                .then((r) => r === "OK")
+                .catch(() => false);
+          if (shouldRefreshHealth) {
+            try {
+              const liveResources = await connector.listResources(creds);
+              const existingByExt = new Map(providerSvcs.map((s) => [s.externalId, s]));
+              const nowHealth = new Date();
+              for (const live of liveResources) {
+                const cur = existingByExt.get(live.externalId);
+                if (!cur) continue;
+                const curMeta = (cur.metadata ?? {}) as Record<string, unknown>;
+                const nextMeta: Record<string, unknown> = {
+                  ...curMeta,
+                  ...live.metadata,
+                };
+                if (
+                  cur.status !== live.status ||
+                  cur.url !== live.url ||
+                  curMeta.healthCode !== nextMeta.healthCode ||
+                  curMeta.healthReason !== nextMeta.healthReason
+                ) {
+                  await api.db
+                    .update(services)
+                    .set({
+                      status: live.status,
+                      url: live.url,
+                      region: live.region,
+                      metadata: nextMeta,
+                      lastSeenAt: nowHealth,
+                      updatedAt: nowHealth,
+                    })
+                    .where(eq(services.id, cur.id));
+                  cur.status = live.status;
+                  cur.url = live.url;
+                  cur.metadata = nextMeta;
+                }
+                await reconcileServiceHealthIncident(api, {
+                  organizationId,
+                  projectId: cur.projectId ?? primaryProjectByService.get(cur.id) ?? null,
+                  serviceId: cur.id,
+                  provider,
+                  serviceName: live.name || cur.name,
+                  status: live.status,
+                  metadata: nextMeta,
+                });
+              }
+            } catch {
+              // Non-fatal: keep existing health state if provider API call fails.
+            }
+          }
+        }
+
         if (connector.fetchAnalytics) {
           const rawSamples = await connector.fetchAnalytics(creds, {
             resourceIds,
@@ -579,6 +643,33 @@ export async function syncOrganizationAnalytics(
           });
           allMetricPoints.push(...normalized.metrics);
           allRouteEvents.push(...normalized.routeEvents);
+
+          // Persist compact provider diagnostics (e.g. Upstash top/slow commands,
+          // Inngest registered functions & account usage) into `services.metadata`.
+          const snapshots = new Map<
+            string,
+            { key: "cacheTelemetry" | "jobsTelemetry"; data: Record<string, unknown> }
+          >();
+          for (const sample of rawSamples) {
+            if (sample.metadataSnapshot && sample.serviceExternalId) {
+              snapshots.set(sample.serviceExternalId, sample.metadataSnapshot);
+            }
+          }
+          if (snapshots.size > 0) {
+            const nowSnap = new Date();
+            for (const [extId, snap] of snapshots.entries()) {
+              const matched = providerSvcs.find((s) => s.externalId === extId);
+              if (!matched) continue;
+              const curMeta = (matched.metadata ?? {}) as Record<string, unknown>;
+              const merged = { ...curMeta, [snap.key]: snap.data };
+              await api.db
+                .update(services)
+                .set({ metadata: merged, updatedAt: nowSnap })
+                .where(eq(services.id, matched.id))
+                .catch(() => undefined);
+              matched.metadata = merged;
+            }
+          }
 
           if (provider === "coolify" && providerSvcs.length > 0 && rawSamples.length === 0) {
             providerNotes.push({

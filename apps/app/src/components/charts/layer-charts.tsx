@@ -309,7 +309,7 @@ export function EdgeCacheSslCard({
   cacheHitRatioPct: number | null;
   synthetic: SyntheticAnalytics;
 }) {
-  const sslList = synthetic.probes.filter((p) => p.sslDaysRemaining !== null).slice(0, 3);
+  const probes = synthetic.probes.slice(0, 4);
 
   return (
     <div className="rounded-xl border border-sf-line bg-sf-panel p-4">
@@ -323,14 +323,14 @@ export function EdgeCacheSslCard({
       <div className="mt-3 space-y-3">
         <GaugeRow
           label="Edge cache hit"
-          valueLabel={cacheHitRatioPct !== null ? `${cacheHitRatioPct}%` : "No edge cache data"}
+          valueLabel={cacheHitRatioPct !== null ? `${cacheHitRatioPct}%` : "No edge cache header"}
           pct={cacheHitRatioPct}
           tone={cacheHitRatioPct !== null && cacheHitRatioPct < 60 ? "warn" : "ok"}
         />
 
-        {sslList.length > 0 ? (
+        {probes.length > 0 ? (
           <div className="divide-y divide-sf-line/70 border-t border-sf-line pt-2">
-            {sslList.map((p) => (
+            {probes.map((p) => (
               <div
                 key={p.serviceId}
                 className="flex items-center justify-between gap-2 py-1.5 text-xs"
@@ -339,13 +339,28 @@ export function EdgeCacheSslCard({
                   <Lock className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="truncate">{p.serviceName}</span>
                 </span>
-                <span
-                  className={`shrink-0 font-mono font-medium tabular-nums ${
-                    (p.sslDaysRemaining ?? 99) <= 14 ? "text-status-alert" : "text-muted-foreground"
-                  }`}
-                >
-                  {p.sslDaysRemaining}d left
-                </span>
+                <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+                  {p.statusCode !== null ? (
+                    <span
+                      className={
+                        p.ok ? "text-status-ok" : "font-medium text-status-alert"
+                      }
+                    >
+                      {p.statusCode}
+                    </span>
+                  ) : null}
+                  {p.sslDaysRemaining !== null ? (
+                    <span
+                      className={
+                        p.sslDaysRemaining <= 14
+                          ? "font-medium text-status-alert"
+                          : "text-muted-foreground"
+                      }
+                    >
+                      {p.sslDaysRemaining}d TLS
+                    </span>
+                  ) : null}
+                </div>
               </div>
             ))}
           </div>
@@ -499,6 +514,8 @@ export function DatabaseInstancesTable({
                 <th className="px-4 py-2 text-right font-medium">Connections</th>
                 <th className="px-4 py-2 text-right font-medium">Cache hit</th>
                 <th className="px-4 py-2 text-right font-medium">Deadlocks</th>
+                <th className="px-4 py-2 text-right font-medium">Seq scans</th>
+                <th className="px-4 py-2 text-right font-medium">Advisors</th>
                 <th className="px-4 py-2 text-right font-medium">CPU / RAM</th>
               </tr>
             </thead>
@@ -534,6 +551,20 @@ export function DatabaseInstancesTable({
                     }`}
                   >
                     {db.deadlocks !== null && db.deadlocks !== undefined ? db.deadlocks : "—"}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono tabular-nums text-muted-foreground">
+                    {db.seqScans !== null && db.seqScans !== undefined
+                      ? formatCompactNumber(db.seqScans)
+                      : "—"}
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 text-right font-mono tabular-nums ${
+                      (db.advisorsCount ?? 0) > 0 ? "text-status-warn" : "text-muted-foreground"
+                    }`}
+                  >
+                    {db.advisorsCount !== null && db.advisorsCount !== undefined
+                      ? db.advisorsCount
+                      : "—"}
                   </td>
                   <td className="px-4 py-2.5 text-right font-mono tabular-nums text-muted-foreground">
                     {db.cpuPct !== null && db.cpuPct !== undefined
@@ -662,8 +693,8 @@ export function CacheHitMissCard({
 
 export function CacheResourcesCard({ cache }: { cache: CacheAnalytics }) {
   const primary = cache.services[0];
-  const reads = primary?.readOps ?? null;
-  const writes = primary?.writeOps ?? null;
+  const reads = primary?.readOps ?? primary?.dailyReadCommands ?? null;
+  const writes = primary?.writeOps ?? primary?.dailyWriteCommands ?? null;
   const rwTotal = (reads ?? 0) + (writes ?? 0);
   const readPct = rwTotal > 0 && reads !== null ? Math.round((reads / rwTotal) * 100) : null;
   const memPct =
@@ -678,7 +709,7 @@ export function CacheResourcesCard({ cache }: { cache: CacheAnalytics }) {
     <div className="flex h-full flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4">
       <div>
         <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-foreground">
-          Memory &amp; command mix
+          Memory, latency &amp; limits
         </h3>
         <p className="mt-0.5 text-xs text-muted-foreground">
           {primary ? `${primary.serviceName} (${primary.provider})` : "Cache instance health"}
@@ -707,25 +738,178 @@ export function CacheResourcesCard({ cache }: { cache: CacheAnalytics }) {
             tone="ok"
           />
 
-          <div className="grid grid-cols-2 gap-3 border-t border-sf-line pt-3 text-xs">
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 border-t border-sf-line pt-3 text-xs">
             <div>
-              <span className="text-muted-foreground">Active clients</span>
-              <p className="mt-0.5 font-mono text-[14px] font-semibold tabular-nums text-foreground">
+              <span className="text-muted-foreground">Clients (TCP / REST)</span>
+              <p className="mt-0.5 font-mono text-[13px] font-semibold tabular-nums text-foreground">
                 {primary?.activeConnections !== null && primary?.activeConnections !== undefined
                   ? primary.activeConnections
                   : "—"}
+                {primary?.restConnections !== null && primary?.restConnections !== undefined
+                  ? ` / ${primary.restConnections}`
+                  : ""}
               </p>
             </div>
             <div>
               <span className="text-muted-foreground">Total keys</span>
-              <p className="mt-0.5 font-mono text-[14px] font-semibold tabular-nums text-foreground">
+              <p className="mt-0.5 font-mono text-[13px] font-semibold tabular-nums text-foreground">
                 {primary?.keysTotal !== null && primary?.keysTotal !== undefined
                   ? formatCompactNumber(primary.keysTotal)
                   : "—"}
               </p>
             </div>
+            <div>
+              <span className="text-muted-foreground">Read / write p99</span>
+              <p className="mt-0.5 font-mono text-[13px] font-semibold tabular-nums text-foreground">
+                {primary?.readLatencyP99Ms != null || primary?.writeLatencyP99Ms != null
+                  ? `${primary?.readLatencyP99Ms != null ? `${primary.readLatencyP99Ms}ms` : "—"} / ${primary?.writeLatencyP99Ms != null ? `${primary.writeLatencyP99Ms}ms` : "—"}`
+                  : "—"}
+              </p>
+            </div>
+            <div>
+              <span className="text-muted-foreground">Bandwidth (day / mo)</span>
+              <p className="mt-0.5 font-mono text-[13px] font-semibold tabular-nums text-foreground">
+                {primary?.dailyBandwidthBytes != null || primary?.monthlyBandwidthBytes != null
+                  ? `${formatBytes(primary?.dailyBandwidthBytes)} / ${formatBytes(primary?.monthlyBandwidthBytes)}`
+                  : "—"}
+              </p>
+            </div>
           </div>
+
+          {primary &&
+          (primary.maxCommandsPerSec != null ||
+            primary.replicas != null ||
+            primary.tlsEnabled != null ||
+            primary.evictionEnabled != null) ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-sf-line pt-2.5 font-mono text-xs text-muted-foreground">
+              {primary.maxCommandsPerSec != null ? (
+                <span>Max {formatCompactNumber(primary.maxCommandsPerSec)} cmd/s</span>
+              ) : null}
+              {primary.resourceSize ? <span>Tier {primary.resourceSize}</span> : null}
+              {primary.replicas != null ? <span>{primary.replicas} replicas</span> : null}
+              {primary.tlsEnabled != null ? <span>TLS {primary.tlsEnabled ? "on" : "off"}</span> : null}
+              {primary.evictionEnabled != null ? (
+                <span>Eviction {primary.evictionEnabled ? "on" : "off"}</span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function CacheCommandsCard({ cache }: { cache: CacheAnalytics }) {
+  const primary = cache.services[0];
+  const topCommands = primary?.topCommands ?? [];
+  const slowCommands = primary?.slowCommands ?? [];
+  const luaScripts = primary?.luaScripts ?? [];
+  const maxCmdCount = topCommands[0]?.count ?? 1;
+
+  return (
+    <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-12">
+      {/* Top Redis commands breakdown */}
+      <div className="rounded-xl border border-sf-line bg-sf-panel p-4 @3xl:col-span-7">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-foreground">
+              Top Redis commands
+            </h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Command mix from read-only provider stats (key names are omitted by Upstash&apos;s zero-data-read API)
+            </p>
+          </div>
+          {primary?.dailyCommands != null ? (
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              {formatCompactNumber(primary.dailyCommands)} today
+            </span>
+          ) : null}
+        </div>
+
+        {topCommands.length === 0 ? (
+          <div className="mt-3 rounded-lg border border-dashed border-sf-line bg-sf-inset/35 px-4 py-6 text-center text-xs text-muted-foreground">
+            No per-command breakdown reported yet. Refresh telemetry after Redis traffic runs.
+          </div>
+        ) : (
+          <div className="mt-3.5 space-y-2.5">
+            {topCommands.slice(0, 8).map((item) => {
+              const pct = Math.max(4, Math.round((item.count / Math.max(1, maxCmdCount)) * 100));
+              return (
+                <div key={item.command} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                    <span className="font-medium text-foreground">{item.command}</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {formatCompactNumber(item.count)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-sf-inset">
+                    <div
+                      className="h-full rounded-full bg-foreground/75"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Slow commands & Lua scripts */}
+      <div className="flex flex-col gap-3 @3xl:col-span-5">
+        <div className="flex-1 rounded-xl border border-sf-line bg-sf-panel p-4">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-foreground">
+              Slow commands
+            </h3>
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              {slowCommands.length}
+            </span>
+          </div>
+          {slowCommands.length === 0 ? (
+            <p className="mt-3 text-xs text-muted-foreground">
+              No slow commands recorded today. (Available on Upstash Pro and Production Pack plans.)
+            </p>
+          ) : (
+            <div className="mt-3 divide-y divide-sf-line/70 text-xs">
+              {slowCommands.slice(0, 6).map((sc) => (
+                <div
+                  key={sc.command}
+                  className="flex items-center justify-between gap-2 py-1.5 font-mono"
+                >
+                  <span className="font-medium text-foreground">{sc.command}</span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {sc.count}× · max {sc.maxMs}ms
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {luaScripts.length > 0 ? (
+          <div className="rounded-xl border border-sf-line bg-sf-panel p-4">
+            <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-foreground">
+              Lua scripts ({luaScripts.length})
+            </h3>
+            <div className="mt-2.5 divide-y divide-sf-line/70 text-xs">
+              {luaScripts.slice(0, 4).map((sc) => (
+                <div
+                  key={sc.name}
+                  className="flex items-center justify-between gap-2 py-1.5 font-mono"
+                >
+                  <span className="truncate text-foreground">{sc.name}</span>
+                  <span className="shrink-0 tabular-nums text-muted-foreground">
+                    {sc.count}× · {sc.avgDurationMs}ms
+                    {sc.failures > 0 ? (
+                      <span className="ml-1.5 text-status-alert">{sc.failures} err</span>
+                    ) : null}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -820,21 +1004,75 @@ export function JobsOutcomeCard({
   );
 }
 
+export function JobsUsageCard({ jobs }: { jobs: JobsAnalytics }) {
+  const usage = jobs.accountUsage;
+  if (!usage) return null;
+  const pct =
+    usage.monthlyLimit && usage.monthlyLimit > 0
+      ? Math.round((usage.monthlyExecutions / usage.monthlyLimit) * 100)
+      : null;
+
+  return (
+    <div className="rounded-xl border border-sf-line bg-sf-panel p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-foreground">
+            Monthly execution quota
+          </h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Current UTC billing month usage across Inngest Cloud
+          </p>
+        </div>
+        {usage.seatsUsed != null ? (
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            {usage.seatsUsed}
+            {usage.seatLimit != null ? ` / ${usage.seatLimit}` : ""} seats
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-3">
+        <GaugeRow
+          label="Executions"
+          valueLabel={
+            usage.monthlyLimit && usage.monthlyLimit > 0
+              ? `${formatCompactNumber(usage.monthlyExecutions)} / ${formatCompactNumber(usage.monthlyLimit)} (${pct}%)`
+              : formatCompactNumber(usage.monthlyExecutions)
+          }
+          pct={pct}
+          tone={(pct ?? 0) >= 90 ? "alert" : (pct ?? 0) >= 75 ? "warn" : "accent"}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function JobsFunctionsTable({ jobs }: { jobs: JobsAnalytics }) {
   if (jobs.functions.length === 0) return null;
 
   return (
     <div className="overflow-hidden rounded-xl border border-sf-line bg-sf-panel">
-      <div className="border-b border-sf-line px-4 py-3">
-        <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-foreground">
-          Job functions ({jobs.functions.length})
-        </h3>
+      <div className="flex items-center justify-between gap-2 border-b border-sf-line px-4 py-3">
+        <div>
+          <h3 className="text-[13px] font-semibold tracking-[-0.015em] text-foreground">
+            Registered functions ({jobs.functions.length})
+          </h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Includes active and paused functions even with zero recent executions
+          </p>
+        </div>
+        {jobs.runsPerMin != null ? (
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            {jobs.runsPerMin}/min
+          </span>
+        ) : null}
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-sf-line bg-sf-inset/50 text-muted-foreground">
             <tr>
               <th className="px-4 py-2 font-medium">Function</th>
+              <th className="px-4 py-2 font-medium">Trigger</th>
+              <th className="px-4 py-2 font-medium">Status</th>
               <th className="px-4 py-2 text-right font-medium">Runs</th>
               <th className="px-4 py-2 text-right font-medium">Retried</th>
               <th className="px-4 py-2 text-right font-medium">Failure rate</th>
@@ -843,8 +1081,22 @@ export function JobsFunctionsTable({ jobs }: { jobs: JobsAnalytics }) {
           </thead>
           <tbody className="divide-y divide-sf-line">
             {jobs.functions.map((fn) => (
-              <tr key={fn.name} className="hover:bg-sf-hover">
-                <td className="px-4 py-2.5 font-mono font-medium text-foreground">{fn.name}</td>
+              <tr key={`${fn.provider}:${fn.name}`} className="hover:bg-sf-hover">
+                <td className="px-4 py-2.5">
+                  <div className="font-mono font-medium text-foreground">{fn.name}</div>
+                  {fn.appName ? (
+                    <div className="text-xs text-muted-foreground">{fn.appName}</div>
+                  ) : null}
+                </td>
+                <td className="max-w-52 truncate px-4 py-2.5 font-mono text-muted-foreground">
+                  {fn.trigger ?? "—"}
+                </td>
+                <td className="px-4 py-2.5">
+                  <StatusPill
+                    status={fn.paused ? "warning" : "active"}
+                    label={fn.paused ? "Paused" : "Active"}
+                  />
+                </td>
                 <td className="px-4 py-2.5 text-right font-mono tabular-nums text-foreground">
                   {formatCompactNumber(fn.runs)}
                 </td>

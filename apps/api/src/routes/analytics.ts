@@ -1,11 +1,17 @@
 import {
   AnalyticsGranularitySchema,
+  AnalyticsLayerSchema,
   AnalyticsRangeSchema,
   type ActiveSpike,
   type AnalyticsGranularity,
+  type AnalyticsLayer,
   type AnalyticsModuleId,
   type AnalyticsRange,
   type AnalyticsSummary,
+  type CacheCommandCount,
+  type CacheLuaScript,
+  type CacheSlowCommand,
+  type JobsAccountUsage,
   type OverviewPulse,
   type ContainerTelemetryRow,
   type ProjectStackProfile,
@@ -51,11 +57,20 @@ const SPEND_PROVIDERS: readonly ProviderId[] = [
   "supabase",
 ];
 
+const LAYER_KIND_MAP: Record<Exclude<AnalyticsLayer, "overview">, readonly string[]> = {
+  api: ["api", "proxy", "fullstack"],
+  frontend: ["frontend", "fullstack", "dns"],
+  database: ["database", "db_proxy"],
+  cache: ["cache"],
+  jobs: ["worker", "queue"],
+};
+
 export interface AnalyticsWindowOptions {
   from?: string | null;
   to?: string | null;
   granularity?: AnalyticsGranularity | null;
   autoRange?: boolean;
+  layer?: AnalyticsLayer | null;
 }
 
 function recommendWindowFromSpan(
@@ -755,8 +770,24 @@ export async function computeAnalyticsSummary(
   const openIncRows = recentIncRows.filter((i) => i.status !== "resolved");
   const svcById = new Map(svcRows.map((s) => [s.id, s]));
   const projectById = new Map(activeProjects.map((p) => [p.id, p]));
+  const activeLayer = windowOpts?.layer && windowOpts.layer !== "overview" ? windowOpts.layer : null;
+  const layerMatchingIds = activeLayer
+    ? svcRows
+        .filter((s) => LAYER_KIND_MAP[activeLayer].includes(s.kind))
+        .map((s) => s.id)
+    : null;
+  // When a specific layer tab (e.g. `api` vs `frontend`) is requested, scope HTTP/route/compute
+  // queries strictly to services belonging to that layer so API and Frontend never mirror each
+  // other's request counts. Pass a sentinel ID when no service matches so queries return empty
+  // rather than falling back to project-wide totals.
+  const layerScopedServiceIds = activeLayer
+    ? layerMatchingIds && layerMatchingIds.length > 0
+      ? layerMatchingIds
+      : ["__no_matching_service__"]
+    : null;
   const scopedServiceIds = svcRows.map((s) => s.id);
-  const vmServiceScope = projectId ? scopedServiceIds : undefined;
+  const vmServiceScope = layerScopedServiceIds ?? (projectId ? scopedServiceIds : undefined);
+  const httpProbeScopeSet = layerMatchingIds ? new Set(layerMatchingIds) : null;
 
   // Query VictoriaMetrics + ClickHouse in parallel (gracefully returns empty when stores offline)
   const vm = engineHealth.metricsOnline ? api.telemetry.vm : null;
@@ -813,6 +844,7 @@ export async function computeAnalyticsSummary(
       vmCacheMemLimit,
       vmCacheConns,
       vmCacheKeys,
+      vmCacheOpsPerSec,
       vmJobsComp,
       vmJobsFail,
       vmJobsRetry,
@@ -872,6 +904,7 @@ export async function computeAnalyticsSummary(
       vmCacheMemLimit: "sf_cache_memory_limit_bytes",
       vmCacheConns: "sf_cache_connections_active",
       vmCacheKeys: "sf_cache_keys_total",
+      vmCacheOpsPerSec: "sf_cache_ops_per_sec",
       vmJobsComp: "sf_jobs_completed",
       vmJobsFail: "sf_jobs_failed",
       vmJobsRetry: "sf_jobs_retried",
@@ -1335,7 +1368,12 @@ export async function computeAnalyticsSummary(
   });
 
   // Synthetic probes & 28-day reliability heatmap
-  const probesInRange = probeRows.filter((p) => p.checkedAt >= since && p.checkedAt <= until);
+  const probesInRange = probeRows.filter(
+    (p) =>
+      p.checkedAt >= since &&
+      p.checkedAt <= until &&
+      (!httpProbeScopeSet || httpProbeScopeSet.has(p.serviceId)),
+  );
   const probeLatestBySvc = new Map<string, typeof probeRows[number]>();
   const probeCountsBySvc = new Map<string, { ok: number; total: number }>();
   const ttfbSamples: number[] = [];
@@ -1558,6 +1596,7 @@ export async function computeAnalyticsSummary(
   const cacheP50Latest = latestBySvc(vmCacheP50);
   const cacheP99Latest = latestBySvc(vmCacheP99);
   const cacheKeysLatest = latestBySvc(vmCacheKeys);
+  const cacheOpsPerSecLatest = latestBySvc(vmCacheOpsPerSec);
 
   const cacheBuckets = new Map(
     buckets.map((b) => [
@@ -1568,6 +1607,9 @@ export async function computeAnalyticsSummary(
         throughput: 0,
         hits: 0,
         misses: 0,
+        reads: 0,
+        writes: 0,
+        keysMax: null as number | null,
         hitPctSum: 0,
         hitPctCount: 0,
         p50Sum: 0,
@@ -1593,6 +1635,24 @@ export async function computeAnalyticsSummary(
     for (const [tsMs, val] of s.values) {
       const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
       if (pt) pt.misses += Math.round(val);
+    }
+  }
+  for (const s of vmCacheReads) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
+      if (pt) pt.reads += Math.round(val);
+    }
+  }
+  for (const s of vmCacheWrites) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
+      if (pt) pt.writes += Math.round(val);
+    }
+  }
+  for (const s of vmCacheKeys) {
+    for (const [tsMs, val] of s.values) {
+      const pt = cacheBuckets.get(bucketKeyForDate(new Date(tsMs), stepSec));
+      if (pt) pt.keysMax = Math.max(pt.keysMax ?? 0, Math.round(val));
     }
   }
   for (const s of vmCacheHit) {
@@ -1627,6 +1687,50 @@ export async function computeAnalyticsSummary(
     .filter((s) => s.kind === "cache" || CACHE_PROVIDERS.includes(s.provider as ProviderId))
     .map((s) => {
       const meta = (s.metadata ?? {}) as Record<string, unknown>;
+      const ct =
+        meta.cacheTelemetry && typeof meta.cacheTelemetry === "object"
+          ? (meta.cacheTelemetry as Record<string, unknown>)
+          : {};
+      const topCommands: CacheCommandCount[] = Array.isArray(ct.topCommands)
+        ? ct.topCommands
+            .map((entry) => {
+              const obj = entry as Record<string, unknown>;
+              return {
+                command: typeof obj.command === "string" ? obj.command : "",
+                count: typeof obj.count === "number" ? obj.count : 0,
+              };
+            })
+            .filter((entry) => entry.command && entry.count > 0)
+            .slice(0, 12)
+        : [];
+      const slowCommands: CacheSlowCommand[] = Array.isArray(ct.slowCommands)
+        ? ct.slowCommands
+            .map((entry) => {
+              const obj = entry as Record<string, unknown>;
+              return {
+                command: typeof obj.command === "string" ? obj.command : "",
+                count: typeof obj.count === "number" ? obj.count : 0,
+                maxMs: typeof obj.maxMs === "number" ? obj.maxMs : 0,
+              };
+            })
+            .filter((entry) => entry.command && entry.count > 0)
+            .slice(0, 10)
+        : [];
+      const luaScripts: CacheLuaScript[] = Array.isArray(ct.luaScripts)
+        ? ct.luaScripts
+            .map((entry) => {
+              const obj = entry as Record<string, unknown>;
+              return {
+                name: typeof obj.name === "string" ? obj.name : "script",
+                count: typeof obj.count === "number" ? obj.count : 0,
+                failures: typeof obj.failures === "number" ? obj.failures : 0,
+                timeouts: typeof obj.timeouts === "number" ? obj.timeouts : 0,
+                avgDurationMs: typeof obj.avgDurationMs === "number" ? obj.avgDurationMs : 0,
+              };
+            })
+            .filter((entry) => entry.count > 0)
+            .slice(0, 8)
+        : [];
       return {
         serviceId: s.id,
         serviceName: s.name,
@@ -1635,18 +1739,50 @@ export async function computeAnalyticsSummary(
         statusCode: strOrNull(meta.healthCode),
         statusReason: strOrNull(meta.healthReason),
         hitRatioPct: cacheHitLatest.has(s.id) ? Number(cacheHitLatest.get(s.id)!.toFixed(1)) : null,
-        throughputOps: cacheOpsLatest.has(s.id) ? Math.round(cacheOpsLatest.get(s.id)!) : null,
+        throughputOps: cacheOpsLatest.has(s.id)
+          ? Math.round(cacheOpsLatest.get(s.id)!)
+          : numOrNull(ct.dailyCommands),
+        opsPerSec: cacheOpsPerSecLatest.has(s.id)
+          ? Number(cacheOpsPerSecLatest.get(s.id)!.toFixed(2))
+          : numOrNull(ct.opsPerSec),
         latencyP50Ms: cacheP50Latest.has(s.id) ? Number(cacheP50Latest.get(s.id)!.toFixed(2)) : null,
         latencyP99Ms: cacheP99Latest.has(s.id) ? Number(cacheP99Latest.get(s.id)!.toFixed(2)) : null,
+        latencyMeanMs: numOrNull(ct.latencyMeanMs),
+        latencyP90Ms: numOrNull(ct.latencyP90Ms),
+        readLatencyP50Ms: numOrNull(ct.readLatencyP50Ms),
+        readLatencyP99Ms: numOrNull(ct.readLatencyP99Ms),
+        writeLatencyP50Ms: numOrNull(ct.writeLatencyP50Ms),
+        writeLatencyP99Ms: numOrNull(ct.writeLatencyP99Ms),
         memoryBytes: cacheMemLatest.get(s.id) ?? numOrNull(meta.currentStorage),
         maxMemoryBytes: cacheLimitLatest.get(s.id) ?? numOrNull(meta.maxDataSize),
-        monthlyRequests: null,
+        monthlyRequests: numOrNull(ct.monthlyRequests),
         monthlyBudgetUsd: numOrNull(meta.budget),
         monthlyBillingUsd: numOrNull(meta.monthlyBilling),
-        readOps: cacheReadsLatest.has(s.id) ? Math.round(cacheReadsLatest.get(s.id)!) : null,
-        writeOps: cacheWritesLatest.has(s.id) ? Math.round(cacheWritesLatest.get(s.id)!) : null,
+        readOps: cacheReadsLatest.has(s.id)
+          ? Math.round(cacheReadsLatest.get(s.id)!)
+          : numOrNull(ct.dailyReadCommands),
+        writeOps: cacheWritesLatest.has(s.id)
+          ? Math.round(cacheWritesLatest.get(s.id)!)
+          : numOrNull(ct.dailyWriteCommands),
+        dailyCommands: numOrNull(ct.dailyCommands),
+        dailyReadCommands: numOrNull(ct.dailyReadCommands),
+        dailyWriteCommands: numOrNull(ct.dailyWriteCommands),
+        dailyBandwidthBytes: numOrNull(ct.dailyBandwidthBytes),
+        monthlyBandwidthBytes: numOrNull(ct.monthlyBandwidthBytes),
+        monthlyScriptRequests: numOrNull(ct.monthlyScriptRequests),
         activeConnections: cacheConnLatest.has(s.id) ? Math.round(cacheConnLatest.get(s.id)!) : null,
+        restConnections: numOrNull(ct.restConnections),
         keysTotal: cacheKeysLatest.has(s.id) ? Math.round(cacheKeysLatest.get(s.id)!) : null,
+        maxCommandsPerSec: numOrNull(meta.maxCommandsPerSec),
+        requestLimit: numOrNull(meta.requestLimit),
+        dailyBandwidthLimitBytes: numOrNull(meta.dailyBandwidthLimitBytes),
+        resourceSize: strOrNull(meta.resourceSize),
+        replicas: typeof meta.replicas === "number" ? meta.replicas : null,
+        tlsEnabled: typeof meta.tlsEnabled === "boolean" ? meta.tlsEnabled : null,
+        evictionEnabled: typeof meta.eviction === "boolean" ? meta.eviction : null,
+        topCommands,
+        slowCommands,
+        luaScripts,
       };
     });
 
@@ -1804,27 +1940,97 @@ export async function computeAnalyticsSummary(
     }
   }
 
-  const jobFunctions = Array.from(jobFnMap.values())
-    .map((f) => {
-      f.durations.sort((a, b) => a - b);
-      const p95 =
-        f.durations.length > 0
-          ? Math.round(
-              f.durations[Math.min(f.durations.length - 1, Math.ceil(0.95 * f.durations.length) - 1)]!,
-            )
-          : null;
-      return {
-        name: f.name,
-        provider: f.provider,
-        runs: f.runs,
-        failed: f.failed,
-        retried: f.retried,
-        failureRatePct: f.runs > 0 ? Number(((f.failed / f.runs) * 100).toFixed(1)) : 0,
-        p95DurationMs: p95,
-      };
-    })
-    .sort((a, b) => b.failed - a.failed || b.runs - a.runs)
-    .slice(0, 15);
+  const jobFunctionsRaw = Array.from(jobFnMap.values()).map((f) => {
+    f.durations.sort((a, b) => a - b);
+    const p95 =
+      f.durations.length > 0
+        ? Math.round(
+            f.durations[Math.min(f.durations.length - 1, Math.ceil(0.95 * f.durations.length) - 1)]!,
+          )
+        : null;
+    return {
+      name: f.name,
+      provider: f.provider,
+      runs: f.runs,
+      failed: f.failed,
+      retried: f.retried,
+      failureRatePct: f.runs > 0 ? Number(((f.failed / f.runs) * 100).toFixed(1)) : 0,
+      p95DurationMs: p95,
+      appName: null as string | null,
+      trigger: null as string | null,
+      paused: false,
+    };
+  });
+
+  // Merge registered job functions & account usage persisted from Inngest /v2/functions & /v2/account/usage
+  let jobsQueuedTotal = 0;
+  let jobsRunningTotal = 0;
+  let jobsRunsPerMin: number | null = null;
+  let jobsAccountUsage: JobsAccountUsage | null = null;
+  const fnByName = new Map(jobFunctionsRaw.map((f) => [f.name.toLowerCase(), f]));
+
+  for (const s of svcRows) {
+    if (s.provider !== "inngest" && s.provider !== "trigger_dev" && s.kind !== "queue" && s.kind !== "worker") {
+      continue;
+    }
+    const meta = (s.metadata ?? {}) as Record<string, unknown>;
+    const jt =
+      meta.jobsTelemetry && typeof meta.jobsTelemetry === "object"
+        ? (meta.jobsTelemetry as Record<string, unknown>)
+        : null;
+    if (!jt) continue;
+    if (typeof jt.queuedRuns === "number") jobsQueuedTotal += Math.round(jt.queuedRuns);
+    if (typeof jt.runningRuns === "number") jobsRunningTotal += Math.round(jt.runningRuns);
+    if (typeof jt.runsPerMin === "number") {
+      jobsRunsPerMin = Number(((jobsRunsPerMin ?? 0) + jt.runsPerMin).toFixed(2));
+    }
+    if (!jobsAccountUsage && jt.accountUsage && typeof jt.accountUsage === "object") {
+      const au = jt.accountUsage as Record<string, unknown>;
+      if (typeof au.monthlyExecutions === "number") {
+        jobsAccountUsage = {
+          monthlyExecutions: Math.round(au.monthlyExecutions),
+          monthlyLimit: typeof au.monthlyLimit === "number" ? Math.round(au.monthlyLimit) : null,
+          seatsUsed: typeof au.seatsUsed === "number" ? Math.round(au.seatsUsed) : null,
+          seatLimit: typeof au.seatLimit === "number" ? Math.round(au.seatLimit) : null,
+        };
+      }
+    }
+    if (Array.isArray(jt.registeredFunctions)) {
+      for (const entry of jt.registeredFunctions) {
+        const obj = entry as Record<string, unknown>;
+        const name = typeof obj.name === "string" ? obj.name.trim() : "";
+        if (!name) continue;
+        const existing = fnByName.get(name.toLowerCase());
+        const appName = typeof obj.appName === "string" ? obj.appName : s.name;
+        const trigger = typeof obj.trigger === "string" ? obj.trigger : null;
+        const paused = Boolean(obj.paused);
+        if (existing) {
+          existing.appName = existing.appName ?? appName;
+          existing.trigger = existing.trigger ?? trigger;
+          existing.paused = existing.paused || paused;
+        } else {
+          const added = {
+            name,
+            provider: s.provider as ProviderId,
+            runs: 0,
+            failed: 0,
+            retried: 0,
+            failureRatePct: 0,
+            p95DurationMs: null,
+            appName,
+            trigger,
+            paused,
+          };
+          jobFunctionsRaw.push(added);
+          fnByName.set(name.toLowerCase(), added);
+        }
+      }
+    }
+  }
+
+  const jobFunctions = jobFunctionsRaw
+    .sort((a, b) => b.failed - a.failed || b.runs - a.runs || a.name.localeCompare(b.name))
+    .slice(0, 40);
 
   const effectiveJobTotal =
     jobsCompletedTotal + jobsFailedTotal + jobsRetriedTotal > 0
@@ -1838,6 +2044,11 @@ export async function computeAnalyticsSummary(
     jobsCompletedTotal + jobsFailedTotal + jobsRetriedTotal > 0
       ? jobsRetriedTotal
       : jobFunctions.reduce((s, f) => s + f.retried, 0);
+  if (jobsRunsPerMin === null && effectiveJobTotal > 0) {
+    jobsRunsPerMin = Number(
+      (effectiveJobTotal / Math.max(1, (untilMs - since.getTime()) / 60_000)).toFixed(2),
+    );
+  }
 
   // Spend snapshots
   const latestSpendByKey = new Map<string, typeof spendRows[number]>();
@@ -2290,7 +2501,7 @@ export async function computeAnalyticsSummary(
       totalRequests: httpTotalReq,
       requestsPerMin:
         httpTotalReq > 0
-          ? Number((httpTotalReq / (Math.max(1, effectiveMetricDays) * 24 * 60)).toFixed(2))
+          ? Number((httpTotalReq / Math.max(1, (untilMs - since.getTime()) / 60_000)).toFixed(2))
           : null,
       errorRatePct:
         httpTotalReq > 0 ? Number(((httpErrCount / httpTotalReq) * 100).toFixed(2)) : null,
@@ -2351,6 +2562,9 @@ export async function computeAnalyticsSummary(
           throughput: pt.throughput,
           hits: pt.hits,
           misses: pt.misses,
+          reads: pt.reads,
+          writes: pt.writes,
+          keysTotal: pt.keysMax,
           hitRatioPct:
             total > 0
               ? Number(((pt.hits / total) * 100).toFixed(1))
@@ -2363,11 +2577,16 @@ export async function computeAnalyticsSummary(
       }),
     },
     jobs: {
-      hasData: hasJobsData || connectedJobs.length > 0,
+      hasData: hasJobsData || connectedJobs.length > 0 || jobFunctions.length > 0,
       providers: connectedJobs,
       totalRuns: effectiveJobTotal,
       failedRuns: effectiveJobFailed,
       retriedRuns: effectiveJobRetried,
+      queuedRuns: jobsQueuedTotal,
+      runningRuns: jobsRunningTotal,
+      runsPerMin: jobsRunsPerMin,
+      registeredFunctionsCount: jobFunctions.length,
+      accountUsage: jobsAccountUsage,
       failureRatePct:
         effectiveJobTotal > 0 ? Number(((effectiveJobFailed / effectiveJobTotal) * 100).toFixed(1)) : null,
       p95DurationMs: jobP95Values.length > 0 ? Math.round(Math.max(...jobP95Values)) : null,
@@ -2683,10 +2902,12 @@ export function createAnalyticsRouter(api: ApiServices) {
 
   const parseWindowParams = (c: { req: { query: (k: string) => string | undefined } }) => {
     const parsedGranularity = AnalyticsGranularitySchema.safeParse(c.req.query("granularity"));
+    const parsedLayer = AnalyticsLayerSchema.safeParse(c.req.query("layer"));
     return {
       from: c.req.query("from")?.trim() || null,
       to: c.req.query("to")?.trim() || null,
       granularity: parsedGranularity.success ? parsedGranularity.data : null,
+      layer: parsedLayer.success ? parsedLayer.data : null,
     } satisfies AnalyticsWindowOptions;
   };
 

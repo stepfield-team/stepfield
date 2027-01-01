@@ -54,10 +54,15 @@ export type TelemetryMetricName =
   | "sf_cache_memory_limit_bytes"
   | "sf_cache_connections_active"
   | "sf_cache_keys_total"
+  | "sf_cache_bandwidth_bytes"
+  | "sf_cache_read_latency_p99_ms"
+  | "sf_cache_write_latency_p99_ms"
+  | "sf_cache_ops_per_sec"
   // Background jobs
   | "sf_jobs_completed"
   | "sf_jobs_failed"
   | "sf_jobs_retried"
+  | "sf_jobs_queued"
   | "sf_jobs_p95_ms"
   // Product analytics, observability, email & synthetic probes
   | "sf_traffic_pageviews"

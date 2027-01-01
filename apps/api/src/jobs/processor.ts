@@ -184,7 +184,7 @@ function healthIncidentTitle(
   }
 }
 
-async function reconcileServiceHealthIncident(
+export async function reconcileServiceHealthIncident(
   api: ApiServices,
   args: {
     organizationId: string;
@@ -652,9 +652,29 @@ export async function syncConnection(
 
       if (JOB_RUN_PROVIDERS.has(provider)) {
         if (linkedServices.length > 0 && api.telemetry.vm.isConfigured()) {
-          const runs = await runWithAuthRetry((c) => connector.listDeployments(c, { limit: 25 }));
+          const runs = await runWithAuthRetry((c) => connector.listDeployments(c, { limit: 50 }));
           const succeeded = runs.filter((r) => r.status === "ready").length;
           const failed = runs.filter((r) => r.status === "error").length;
+          const queued = runs.filter((r) => r.status === "queued").length;
+          const retried = runs.filter((r) => r.status === "building").length;
+          const durations = runs
+            .map((r) =>
+              typeof r.metadata.durationMs === "number"
+                ? r.metadata.durationMs
+                : r.finishedAt
+                  ? Math.max(0, r.finishedAt.getTime() - r.startedAt.getTime())
+                  : null,
+            )
+            .filter((d): d is number => d !== null && Number.isFinite(d))
+            .sort((a, b) => a - b);
+          const p95Ms =
+            durations.length > 0
+              ? Math.round(
+                  durations[
+                    Math.min(durations.length - 1, Math.ceil(0.95 * durations.length) - 1)
+                  ]!,
+                )
+              : null;
           const nowMs = Date.now();
           const points = linkedServices.flatMap((svc) => {
             const labels = {
@@ -667,6 +687,11 @@ export async function syncConnection(
             return [
               { metric: "sf_jobs_completed" as const, value: succeeded, timestampMs: nowMs, labels },
               { metric: "sf_jobs_failed" as const, value: failed, timestampMs: nowMs, labels },
+              { metric: "sf_jobs_retried" as const, value: retried, timestampMs: nowMs, labels },
+              { metric: "sf_jobs_queued" as const, value: queued, timestampMs: nowMs, labels },
+              ...(p95Ms !== null
+                ? [{ metric: "sf_jobs_p95_ms" as const, value: p95Ms, timestampMs: nowMs, labels }]
+                : []),
             ];
           });
           await api.telemetry.vm.writeMetrics(points).catch(() => 0);

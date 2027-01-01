@@ -98,6 +98,11 @@ export interface ConnectorAnalyticsSample {
   /** Optional normalized HTTP route/method dimensions for per-route provider metrics. */
   routePattern?: string | null;
   method?: string | null;
+  /** Optional compact, redacted provider diagnostics persisted into `services.metadata`. */
+  metadataSnapshot?: {
+    key: "cacheTelemetry" | "jobsTelemetry";
+    data: Record<string, unknown>;
+  };
 }
 
 export interface ConnectorSpendSample {

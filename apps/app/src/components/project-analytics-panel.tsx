@@ -47,6 +47,7 @@ import {
 } from "~/components/charts/bento-charts";
 import {
   ApiTrafficStatusCard,
+  CacheCommandsCard,
   CacheHitMissCard,
   CacheResourcesCard,
   DatabaseCapacityCard,
@@ -54,6 +55,7 @@ import {
   EdgeCacheSslCard,
   JobsFunctionsTable,
   JobsOutcomeCard,
+  JobsUsageCard,
   UptimeStripCard,
 } from "~/components/charts/layer-charts";
 import {
@@ -392,6 +394,7 @@ export function ProjectAnalyticsPanel({
     "analytics",
     orgId,
     projectId,
+    view,
     requestedRange,
     requestedFrom ?? "",
     requestedTo ?? "",
@@ -405,6 +408,7 @@ export function ProjectAnalyticsPanel({
         from: requestedFrom,
         to: requestedTo,
         granularity: requestedGranularity,
+        layer: view,
       }),
     enabled: Boolean(orgId && projectId),
     refetchInterval: Math.max(30_000, pollIntervalSeconds * 1000),
@@ -441,6 +445,7 @@ export function ProjectAnalyticsPanel({
         from: requestedFrom,
         to: requestedTo,
         granularity: requestedGranularity,
+        layer: view,
       }),
     onSuccess: (res) => {
       queryClient.setQueryData(windowQueryKey, res.summary);
@@ -955,14 +960,23 @@ export function ProjectAnalyticsPanel({
           {
             label: "Throughput",
             value:
-              primary?.throughputOps !== null && primary?.throughputOps !== undefined
-                ? formatCompactNumber(primary.throughputOps)
-                : "—",
-            unit: primary?.throughputOps !== null && primary?.throughputOps !== undefined ? "ops" : undefined,
+              primary?.opsPerSec !== null && primary?.opsPerSec !== undefined
+                ? String(primary.opsPerSec)
+                : primary?.throughputOps !== null && primary?.throughputOps !== undefined
+                  ? formatCompactNumber(primary.throughputOps)
+                  : "—",
+            unit:
+              primary?.opsPerSec !== null && primary?.opsPerSec !== undefined
+                ? "cmd/s"
+                : primary?.throughputOps !== null && primary?.throughputOps !== undefined
+                  ? "ops"
+                  : undefined,
             deltaText:
-              primary?.activeConnections !== null && primary?.activeConnections !== undefined
-                ? `${primary.activeConnections} clients`
-                : "Commands",
+              primary?.dailyCommands !== null && primary?.dailyCommands !== undefined
+                ? `${formatCompactNumber(primary.dailyCommands)} today`
+                : primary?.activeConnections !== null && primary?.activeConnections !== undefined
+                  ? `${primary.activeConnections} clients`
+                  : "Commands",
             deltaTone: "neutral" as const,
             icon: <Activity className="size-4" aria-hidden />,
             sparkline: opsSpark,
@@ -1019,8 +1033,12 @@ export function ProjectAnalyticsPanel({
             label: "Total runs",
             value: formatCompactNumber(summary.jobs.totalRuns),
             unit: "runs",
-            deltaText: `${summary.jobs.functions.length} functions`,
+            deltaText:
+              summary.jobs.runsPerMin != null
+                ? `${summary.jobs.runsPerMin}/min`
+                : `${summary.jobs.functions.length} functions`,
             deltaTone: "neutral" as const,
+            note: `${summary.jobs.registeredFunctionsCount ?? summary.jobs.functions.length} registered`,
             icon: <Activity className="size-4" aria-hidden />,
             sparkline: runSpark,
           },
@@ -1029,12 +1047,15 @@ export function ProjectAnalyticsPanel({
             value:
               summary.jobs.p95DurationMs !== null ? String(summary.jobs.p95DurationMs) : "—",
             unit: summary.jobs.p95DurationMs !== null ? "ms" : undefined,
-            deltaText: "Execution tail",
+            deltaText:
+              (summary.jobs.runningRuns ?? 0) > 0 || (summary.jobs.queuedRuns ?? 0) > 0
+                ? `${summary.jobs.runningRuns ?? 0} running · ${summary.jobs.queuedRuns ?? 0} queued`
+                : "Execution tail",
             deltaTone: "neutral" as const,
             icon: <Gauge className="size-4" aria-hidden />,
           },
           {
-            label: "Retries",
+            label: "Retries & errors",
             value: formatCompactNumber(summary.jobs.retriedRuns),
             unit: "retried",
             deltaText: summary.jobs.failedRuns > 0 ? `${summary.jobs.failedRuns} errors` : "Clean",
@@ -1290,7 +1311,7 @@ export function ProjectAnalyticsPanel({
           {view === "api" ? (
             <>
               <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
-                <div className="@3xl:col-span-7">
+                <div className="@3xl:col-span-8">
                   <ApiTrafficStatusCard
                     httpApi={summary.httpApi}
                     granularity={granularity}
@@ -1298,7 +1319,7 @@ export function ProjectAnalyticsPanel({
                     windowLabel={windowShortLabel}
                   />
                 </div>
-                <div className="flex flex-col gap-3 @3xl:col-span-5">
+                <div className="flex flex-col gap-3 @3xl:col-span-4">
                   <HatchedLatencyBarCard
                     title="Tail latency"
                     subtitle="p50 / p95 per day (ms)"
@@ -1433,9 +1454,12 @@ export function ProjectAnalyticsPanel({
                   />
                 </div>
               </section>
+
+              <CacheCommandsCard cache={summary.cache} />
             </>
           ) : view === "jobs" ? (
             <>
+              <JobsUsageCard jobs={summary.jobs} />
               <section className="grid grid-cols-1 items-stretch gap-3 @3xl:grid-cols-12">
                 <div className="@3xl:col-span-7">
                   <JobsOutcomeCard

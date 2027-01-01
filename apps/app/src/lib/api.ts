@@ -13,6 +13,7 @@ import type {
   MonitorInput,
   MonitorItem,
   AnalyticsGranularity,
+  AnalyticsLayer,
   AnalyticsRange,
   AnalyticsSummary,
   OverviewPulse,
@@ -557,12 +558,18 @@ export const api = {
     range: AnalyticsRange | "auto" = "auto",
     projectId?: string | null,
     orgId?: string,
-    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity | null },
+    windowOpts?: {
+      from?: string;
+      to?: string;
+      granularity?: AnalyticsGranularity | null;
+      layer?: AnalyticsLayer | null;
+    },
   ) => {
     const extra: Record<string, string | number> = { range };
     if (windowOpts?.from) extra.from = windowOpts.from;
     if (windowOpts?.to) extra.to = windowOpts.to;
     if (windowOpts?.granularity) extra.granularity = windowOpts.granularity;
+    if (windowOpts?.layer && windowOpts.layer !== "overview") extra.layer = windowOpts.layer;
     return apiRequest<AnalyticsSummary>(
       withProject("/api/v1/analytics/summary", projectId, extra),
       {},
@@ -583,12 +590,18 @@ export const api = {
     range: AnalyticsRange | "auto" = "auto",
     projectId?: string | null,
     orgId?: string,
-    windowOpts?: { from?: string; to?: string; granularity?: AnalyticsGranularity | null },
+    windowOpts?: {
+      from?: string;
+      to?: string;
+      granularity?: AnalyticsGranularity | null;
+      layer?: AnalyticsLayer | null;
+    },
   ) => {
     const extra: Record<string, string | number> = { range };
     if (windowOpts?.from) extra.from = windowOpts.from;
     if (windowOpts?.to) extra.to = windowOpts.to;
     if (windowOpts?.granularity) extra.granularity = windowOpts.granularity;
+    if (windowOpts?.layer && windowOpts.layer !== "overview") extra.layer = windowOpts.layer;
     return apiRequest<{
       sync: {
         ok: boolean;
