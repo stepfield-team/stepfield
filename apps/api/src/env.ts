@@ -32,7 +32,7 @@ const envSchema = z.object({
   STEPFIELD_ENABLE_DCR_FALLBACK: z
     .string()
     .optional()
-    .transform((v) => v === "true"),
+    .transform((v) => v !== "false"),
 
   /** Envelope encryption master key (32 random bytes, base64-encoded). */
   STEPFIELD_KEK_BASE64: z.string().optional(),

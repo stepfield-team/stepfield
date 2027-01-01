@@ -65,7 +65,7 @@ const SCOPE_FILTER_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "fullstack", label: "Full stack" },
   { id: "frontend", label: "Frontend" },
   { id: "backend", label: "Backend" },
-  { id: "repo_only", label: "Awaiting host" },
+  { id: "repo_only", label: "GitHub only" },
   { id: "manual", label: "Manual" },
 ];
 
@@ -74,7 +74,7 @@ const SCOPE_TEXT_LABEL: Record<ReleaseScope, string> = {
   fullstack: "Full stack",
   frontend: "Frontend",
   backend: "Backend",
-  repo_only: "Awaiting host",
+  repo_only: "GitHub only",
   manual: "Manual",
 };
 
@@ -116,17 +116,25 @@ function ReleaseGroupCard({
   const deployedServices = group.services.filter((s) => s.role === "deployed");
   const unchangedServices = group.services.filter((s) => s.role === "unchanged");
 
-  const statusBadge =
-    group.status === "error" ? (
-      <StatusPill
-        status="error"
-        label={
-          group.failedCount > 0 && group.deployedCount > 1
-            ? `${group.failedCount}/${group.deployedCount} failed`
-            : "Failed"
-        }
-      />
-    ) : group.status === "building" || group.status === "queued" ? (
+  const isSupersededGithubFailure =
+    group.scope === "repo_only" &&
+    group.status === "error" &&
+    group.isLatestCommit === false;
+
+  const statusBadge = isSupersededGithubFailure ? (
+    <Badge variant="neutral" size="sm" radius="md">
+      <span>Superseded</span>
+    </Badge>
+  ) : group.status === "error" ? (
+    <StatusPill
+      status="error"
+      label={
+        group.failedCount > 0 && group.deployedCount > 1
+          ? `${group.failedCount}/${group.deployedCount} failed`
+          : "Failed"
+      }
+    />
+  ) : group.status === "building" || group.status === "queued" ? (
       <StatusPill
         status={group.status}
         label={
@@ -179,7 +187,11 @@ function ReleaseGroupCard({
                 <span className="font-medium text-foreground/80">{group.projectName}</span>
               ) : null}
 
-              <span>{SCOPE_TEXT_LABEL[group.scope]}</span>
+              <span>
+                {group.scope === "repo_only" && group.unmatchedReason === "awaiting"
+                  ? "Awaiting host"
+                  : SCOPE_TEXT_LABEL[group.scope]}
+              </span>
 
               {group.isPartial ? (
                 <span className="font-mono tabular-nums">
@@ -266,10 +278,22 @@ function ReleaseGroupCard({
           </div>
         ) : group.hasGithubEvent ? (
           <div className="flex items-center gap-2 border-t border-sf-line pt-2.5 text-xs text-muted-foreground">
-            <Clock className="size-3.5 shrink-0 text-status-warn" aria-hidden />
-            <span>
-              GitHub commit detected — checking linked hosting services for matching builds.
-            </span>
+            {group.unmatchedReason === "awaiting" ? (
+              <>
+                <Clock className="size-3.5 shrink-0 text-status-warn" aria-hidden />
+                <span>
+                  GitHub commit detected — checking linked hosting services for matching builds.
+                </span>
+              </>
+            ) : group.unmatchedReason === "superseded" ? (
+              <span>
+                Superseded by a newer commit — no matching host build was recorded on this project.
+              </span>
+            ) : (
+              <span>
+                No matching hosting build reported for this GitHub commit yet.
+              </span>
+            )}
           </div>
         ) : null}
       </button>

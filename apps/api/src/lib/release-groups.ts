@@ -381,6 +381,31 @@ export function buildReleaseGroups(opts: BuildReleaseGroupsOptions): {
   // Sort release groups newest first
   groups.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
 
+  // Annotate latest commit per (projectId, branch) and determine honest status for
+  // GitHub-only commits so old/superseded commits never say "Awaiting host / checking..." forever.
+  const newestGroupKeyByScope = new Map<string, string>();
+  const nowMs = Date.now();
+  const AWAITING_WINDOW_MS = 30 * 60_000;
+  for (const g of groups) {
+    const scopeKey = `${g.projectId ?? "org"}:${g.branch ?? g.environment}`;
+    const isLatest = !newestGroupKeyByScope.has(scopeKey);
+    if (isLatest) newestGroupKeyByScope.set(scopeKey, g.groupKey);
+    g.isLatestCommit = isLatest;
+
+    if (g.scope === "repo_only" && g.hasGithubEvent) {
+      const ageMs = nowMs - Date.parse(g.startedAt);
+      if (!isLatest) {
+        g.unmatchedReason = "superseded";
+      } else if (ageMs <= AWAITING_WINDOW_MS) {
+        g.unmatchedReason = "awaiting";
+      } else {
+        g.unmatchedReason = "no_host_build";
+      }
+    } else {
+      g.unmatchedReason = null;
+    }
+  }
+
   // Apply non-status filters before computing countsByStatus
   const searchLower = opts.search?.trim().toLowerCase() ?? "";
   const baseFiltered = groups.filter((g) => {

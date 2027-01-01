@@ -416,9 +416,30 @@ app.on(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], "/api/auth/*", (c) 
   return auth.handler(c.req.raw);
 });
 
+// Helper to rewrite root RFC 8414 / JWKS discovery paths to Better Auth's `/api/auth` basePath
+// so MCP clients probing either root or path-inserted discovery URLs receive 200 OK.
+function rewriteWellKnownRequest(req: Request, targetPath: string): Request {
+  const url = new URL(req.url);
+  url.pathname = targetPath;
+  return new Request(url.toString(), {
+    method: req.method,
+    headers: req.headers,
+  });
+}
+
+async function handleOAuthMetadataAlias(req: Request): Promise<Response> {
+  const direct = await auth.handler(
+    rewriteWellKnownRequest(req, "/.well-known/oauth-authorization-server/api/auth"),
+  );
+  if (direct.ok) return direct;
+  return auth.handler(
+    rewriteWellKnownRequest(req, "/api/auth/.well-known/oauth-authorization-server"),
+  );
+}
+
 app.get("/.well-known/oauth-authorization-server", (c) => {
   if (!isAuthFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
-  return auth.handler(c.req.raw);
+  return handleOAuthMetadataAlias(c.req.raw);
 });
 
 app.get("/.well-known/oauth-authorization-server/*", (c) => {
@@ -428,17 +449,17 @@ app.get("/.well-known/oauth-authorization-server/*", (c) => {
 
 app.get("/.well-known/openid-configuration", (c) => {
   if (!isAuthFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
-  return auth.handler(c.req.raw);
+  return handleOAuthMetadataAlias(c.req.raw);
 });
 
 app.get("/.well-known/openid-configuration/*", (c) => {
   if (!isAuthFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
-  return auth.handler(c.req.raw);
+  return handleOAuthMetadataAlias(c.req.raw);
 });
 
 app.get("/.well-known/jwks.json", (c) => {
   if (!isAuthFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
-  return auth.handler(c.req.raw);
+  return auth.handler(rewriteWellKnownRequest(c.req.raw, "/api/auth/jwks"));
 });
 
 // Resource Server face (api.stepfield.dev)

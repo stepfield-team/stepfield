@@ -260,6 +260,8 @@ export const ReleaseGroupSchema = z.object({
   totalDurationMs: z.number().int().nullable(),
   hasGithubEvent: z.boolean(),
   githubUrl: z.string().nullable(),
+  isLatestCommit: z.boolean().optional(),
+  unmatchedReason: z.enum(["awaiting", "superseded", "no_host_build"]).nullable().optional(),
   startedAt: z.string(),
   finishedAt: z.string().nullable(),
   services: z.array(ReleaseServiceStateSchema),

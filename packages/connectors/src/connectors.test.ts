@@ -1117,6 +1117,68 @@ describe("advanced quota, paused, suspended & failure health detection", () => {
     assert.equal(realPaused?.metadata.healthCode, "paused");
   });
 
+  it("keeps Vercel projects healthy when latest production deploy was canceled but live URL serves 200 OK", async () => {
+    const vercel = getConnector("vercel", async (url, init) => {
+      const u = String(url);
+      if (u.includes("/v9/projects")) {
+        return new Response(
+          JSON.stringify({
+            projects: [
+              {
+                id: "prj_canceled_but_up",
+                name: "stepfield-web-test",
+                framework: "nextjs",
+                targets: {
+                  production: {
+                    url: "stepfield-web-test.vercel.app",
+                    readyState: "CANCELED",
+                  },
+                },
+              },
+              {
+                id: "prj_canceled_and_paused",
+                name: "paused-canceled",
+                framework: "nextjs",
+                targets: {
+                  production: {
+                    url: "paused-canceled.vercel.app",
+                    readyState: "CANCELED",
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/v2/user")) {
+        return new Response(JSON.stringify({ user: { id: "u_1", softBlock: null } }), {
+          status: 200,
+        });
+      }
+      if (u === "https://stepfield-web-test.vercel.app" && init?.method === "HEAD") {
+        return new Response(null, { status: 200 });
+      }
+      if (u === "https://paused-canceled.vercel.app" && init?.method === "HEAD") {
+        return new Response(null, {
+          status: 503,
+          headers: { "x-vercel-error": "DEPLOYMENT_PAUSED" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const resources = await vercel.listResources({ token: "v_tok" });
+    const up = resources.find((r) => r.externalId === "prj_canceled_but_up");
+    const paused = resources.find((r) => r.externalId === "prj_canceled_and_paused");
+
+    assert.equal(up?.status, "healthy");
+    assert.equal(up?.metadata.healthCode, null);
+    assert.equal(up?.metadata.latestProdState, "CANCELED");
+    assert.equal(paused?.status, "down");
+    assert.equal(paused?.metadata.healthCode, "paused");
+  });
+
   it("detects paused Supabase, budget-capped Upstash, billing-suspended Render, and crashed Railway services", async () => {
     const supabase = getConnector("supabase", async () =>
       new Response(

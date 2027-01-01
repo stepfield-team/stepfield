@@ -373,10 +373,19 @@ export function createVercelConnector(
             healthReason = "Vercel project not serving live production traffic";
           }
 
-          // Live read-only edge header check for READY projects: catches edge-enforced
-          // DEPLOYMENT_PAUSED (503) / DEPLOYMENT_DISABLED (402) from Fluid CPU limits even when
-          // /v9/projects still reports readyState === "READY".
-          if (status === "healthy" && liveUrl) {
+          // Live read-only edge header check for READY and CANCELED/in-flight projects:
+          // - Catches edge-enforced DEPLOYMENT_PAUSED (503) / DEPLOYMENT_DISABLED (402)
+          //   from Fluid CPU limits even when /v9/projects still reports readyState === "READY".
+          // - Confirms a canceled or building production deploy did NOT take down the
+          //   previously live deployment (if liveUrl returns 2xx-4xx without x-vercel-error).
+          if (
+            liveUrl &&
+            (status === "healthy" ||
+              prodState === "CANCELED" ||
+              prodState === "BUILDING" ||
+              prodState === "INITIALIZING" ||
+              prodState === "QUEUED")
+          ) {
             try {
               const probeRes = await fetchImpl(liveUrl, {
                 method: "HEAD",
@@ -404,6 +413,17 @@ export function createVercelConnector(
                 status = "down";
                 healthCode = "paused";
                 healthReason = `Vercel edge unavailable (${vercelErr})`;
+              } else if (
+                status === "degraded" &&
+                probeRes.status > 0 &&
+                probeRes.status < 500 &&
+                probeRes.status !== 402 &&
+                !vercelErr
+              ) {
+                // Live production URL is serving cleanly — previous build remains up.
+                status = "healthy";
+                healthCode = null;
+                healthReason = null;
               }
             } catch {
               // Ignore network/timeout/mock probe errors — never falsely downgrade healthy sites.
@@ -421,6 +441,7 @@ export function createVercelConnector(
               framework: p.framework ?? null,
               rootDirectory: p.rootDirectory ?? null,
               branch: p.link?.productionBranch ?? null,
+              latestProdState: prodState ?? null,
               paused: Boolean(p.paused),
               disabled: Boolean(p.disabled),
               softBlockReason: accountSoftBlock?.reason ?? null,

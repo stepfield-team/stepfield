@@ -188,4 +188,39 @@ describe("commit-grouped release correlation", () => {
     assert.equal(ds.status, "ready");
     assert.equal(ds.url, "https://stepfield.dev");
   });
+
+  it("stops flagging older or superseded GitHub-only commits as awaiting host", () => {
+    const now = Date.now();
+    const res = buildReleaseGroups({
+      projects,
+      services,
+      deployments: [
+        dep({
+          id: "gh_recent",
+          serviceId: "svc_repo",
+          provider: "github",
+          origin: "github_repo",
+          commitSha: "aaaa1110000",
+          status: "queued",
+          startedAt: new Date(now - 5 * 60_000),
+        }),
+        dep({
+          id: "gh_old_err",
+          serviceId: "svc_repo",
+          provider: "github",
+          origin: "github_repo",
+          commitSha: "f967e410000",
+          status: "error",
+          startedAt: new Date(now - 3 * 86_400_000),
+        }),
+      ],
+    });
+
+    const latest = res.items.find((i) => i.shortSha === "aaaa111");
+    const older = res.items.find((i) => i.shortSha === "f967e41");
+    assert.equal(latest?.isLatestCommit, true);
+    assert.equal(latest?.unmatchedReason, "awaiting");
+    assert.equal(older?.isLatestCommit, false);
+    assert.equal(older?.unmatchedReason, "superseded");
+  });
 });

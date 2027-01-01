@@ -127,7 +127,7 @@ export function createGovernanceRouter(api: ApiServices) {
     return c.json({
       endpoint: api.mcpResource,
       transport: "Streamable HTTP",
-      authMethod: "OAuth 2.1 + CIMD",
+      authMethod: "OAuth 2.1 (CIMD + DCR)",
       readOnlyMode: true,
       plan: planCtx.plan,
       canEditPolicies: planCtx.entitlements.customMcpPoliciesEnabled,

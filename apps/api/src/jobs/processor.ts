@@ -14,7 +14,7 @@ import {
   providerConnections,
   services,
 } from "@stepfield/db/schema";
-import { and, count, eq, ne } from "@stepfield/db/operators";
+import { and, count, desc, eq, ne } from "@stepfield/db/operators";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getOrgPlanContext } from "../lib/billing";
@@ -129,24 +129,80 @@ export async function upsertScopedDeployment(
 
   const isNewlyInserted = upserted?.id === depId;
 
-  // Open an incident automatically when a newly tracked production deployment errors.
-  if (isNewlyInserted && dep.status === "error" && dep.environment === "production") {
-    await api.db.insert(incidents).values({
-      id: randomUUID(),
-      organizationId,
-      projectId,
-      serviceId,
-      deploymentId: depId,
-      severity: "critical",
-      status: "open",
-      title: `Failed ${provider} production deployment`,
-      summary: dep.commitMessage
-        ? `Deployment ${dep.externalDeploymentId} failed after "${dep.commitMessage}".`
-        : `Deployment ${dep.externalDeploymentId} entered error state.`,
-      rootCauseCommitSha: dep.commitSha,
-      source: "deploy",
-      metadata: { provider, externalDeploymentId: dep.externalDeploymentId },
-    });
+  // Manage production deployment incidents:
+  // - For GitHub deployments, only flag an incident when the *latest* deployment failed.
+  // - When a newer production deployment succeeds, auto-resolve older open deploy incidents.
+  if (dep.environment === "production" && serviceId) {
+    if (dep.status === "ready") {
+      const [latestProd] = await api.db
+        .select({ id: deployments.id })
+        .from(deployments)
+        .where(
+          and(
+            eq(deployments.organizationId, organizationId),
+            eq(deployments.projectId, projectId),
+            eq(deployments.serviceId, serviceId),
+            eq(deployments.environment, "production"),
+          ),
+        )
+        .orderBy(desc(deployments.startedAt))
+        .limit(1);
+
+      if (latestProd?.id === (upserted?.id ?? depId)) {
+        const now = new Date();
+        await api.db
+          .update(incidents)
+          .set({ status: "resolved", resolvedAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(incidents.organizationId, organizationId),
+              eq(incidents.projectId, projectId),
+              eq(incidents.serviceId, serviceId),
+              eq(incidents.source, "deploy"),
+              ne(incidents.status, "resolved"),
+            ),
+          );
+      }
+    } else if (isNewlyInserted && dep.status === "error") {
+      const isGithub = origin === "github_repo" || provider === "github";
+      let shouldFlag = true;
+      if (isGithub) {
+        const [latestGh] = await api.db
+          .select({ id: deployments.id })
+          .from(deployments)
+          .where(
+            and(
+              eq(deployments.organizationId, organizationId),
+              eq(deployments.projectId, projectId),
+              eq(deployments.serviceId, serviceId),
+              eq(deployments.origin, "github_repo"),
+              eq(deployments.environment, "production"),
+            ),
+          )
+          .orderBy(desc(deployments.startedAt))
+          .limit(1);
+        shouldFlag = latestGh?.id === depId;
+      }
+
+      if (shouldFlag) {
+        await api.db.insert(incidents).values({
+          id: randomUUID(),
+          organizationId,
+          projectId,
+          serviceId,
+          deploymentId: depId,
+          severity: "critical",
+          status: "open",
+          title: `Failed ${provider} production deployment`,
+          summary: dep.commitMessage
+            ? `Deployment ${dep.externalDeploymentId} failed after "${dep.commitMessage}".`
+            : `Deployment ${dep.externalDeploymentId} entered error state.`,
+          rootCauseCommitSha: dep.commitSha,
+          source: "deploy",
+          metadata: { provider, externalDeploymentId: dep.externalDeploymentId },
+        });
+      }
+    }
   }
 }
 
