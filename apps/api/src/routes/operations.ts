@@ -965,8 +965,49 @@ export function createOperationsRouter(api: ApiServices) {
 
     return streamSSE(c, async (stream) => {
       const seenIds = new Set<string>();
+      const seenFingerprints = new Set<string>();
       let lastStatusKey = "";
+      let isInitialPoll = true;
+      let lastTailAtMs = Date.now() - 3_600_000;
       let closed = false;
+
+      const parseLiveHttpFields = (msg: string) => {
+        const trimmed = msg.trim();
+        if (!trimmed.startsWith("{")) return {};
+        try {
+          const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+          const req =
+            parsed.req && typeof parsed.req === "object"
+              ? (parsed.req as Record<string, unknown>)
+              : null;
+          const method =
+            typeof parsed.method === "string"
+              ? parsed.method
+              : typeof req?.method === "string"
+                ? req.method
+                : null;
+          const routePattern =
+            typeof parsed.routePattern === "string"
+              ? parsed.routePattern
+              : typeof parsed.path === "string"
+                ? parsed.path
+                : typeof req?.url === "string"
+                  ? req.url
+                  : null;
+          const statusRaw = Number(parsed.statusCode ?? parsed.status ?? NaN);
+          const statusCode =
+            Number.isInteger(statusRaw) && statusRaw >= 100 && statusRaw <= 599
+              ? statusRaw
+              : null;
+          const durationMs =
+            typeof parsed.durationMs === "number" && Number.isFinite(parsed.durationMs)
+              ? Math.round(parsed.durationMs)
+              : null;
+          return { method, routePattern, statusCode, durationMs };
+        } catch {
+          return {};
+        }
+      };
 
       const emitBatch = async () => {
         if (closed) return;
@@ -998,7 +1039,41 @@ export function createOperationsRouter(api: ApiServices) {
         const batch: LogEntry[] = [];
 
         if (targetSvc) {
-          const conn = conns.find((cn) => cn.provider === targetSvc.provider);
+          if (isInitialPoll && api.telemetry.clickhouse.isConfigured()) {
+            try {
+              const chPage = await api.telemetry.clickhouse.queryLogsPage({
+                orgId: actor.organizationId,
+                projectId,
+                serviceId: targetSvc.id,
+                since: new Date(Date.now() - 24 * 3_600_000),
+                limit,
+                offset: 0,
+              });
+              for (const row of chPage.items) {
+                batch.push({
+                  id: row.id,
+                  timestamp: row.timestamp,
+                  level: row.level,
+                  provider: row.provider,
+                  serviceId: row.serviceId,
+                  serviceName: row.serviceName || targetSvc.name,
+                  deploymentId: row.deploymentId,
+                  routePattern: row.routePattern,
+                  method: row.method,
+                  statusCode: row.statusCode,
+                  durationMs: row.durationMs,
+                  message: row.message,
+                });
+              }
+            } catch {
+              // Fall back to live connector tailing if ClickHouse query fails
+            }
+          }
+
+          const conn =
+            (targetSvc.providerConnectionId
+              ? conns.find((cn) => cn.id === targetSvc.providerConnectionId)
+              : undefined) ?? conns.find((cn) => cn.provider === targetSvc.provider);
           const connector = conn ? getConnector(targetSvc.provider as ProviderId) : null;
           if (conn && connector) {
             const liveState = await reconcileLiveServiceStatus(
@@ -1023,22 +1098,32 @@ export function createOperationsRouter(api: ApiServices) {
 
             try {
               const creds = await getFreshCredentials(api, conn);
+              const pollSince = isInitialPoll
+                ? new Date(Date.now() - 3_600_000)
+                : new Date(lastTailAtMs - 15_000);
+              const pollStartedMs = Date.now();
               const providerLogs = await connector.tailLogs(creds, {
                 resourceId: targetSvc.externalId,
                 deploymentId: deploymentId ?? liveState.deploymentId ?? undefined,
                 limit,
+                since: pollSince,
                 serviceKind: targetSvc.kind as import("@stepfield/connectors").SyncedService["kind"],
                 metadata: (targetSvc.metadata ?? {}) as Record<string, unknown>,
               });
+              lastTailAtMs = pollStartedMs;
               for (const item of providerLogs) {
+                const redacted = redactSecrets(item.message);
+                const parsedHttp = parseLiveHttpFields(redacted);
                 batch.push({
                   id: item.id,
                   timestamp: item.timestamp,
                   level: item.level,
                   provider: conn.provider,
+                  serviceId: targetSvc.id,
                   serviceName: targetSvc.name,
                   deploymentId: item.deploymentId,
-                  message: redactSecrets(item.message),
+                  ...parsedHttp,
+                  message: redacted,
                 });
               }
             } catch {
@@ -1047,10 +1132,13 @@ export function createOperationsRouter(api: ApiServices) {
           }
         }
 
+        isInitialPoll = false;
         batch.sort((a, b) => (a.timestamp > b.timestamp ? 1 : -1));
         const fresh = batch.filter((entry) => {
-          if (seenIds.has(entry.id)) return false;
+          const fp = `${entry.timestamp.slice(0, 19)}|${entry.message.slice(0, 160)}`;
+          if (seenIds.has(entry.id) || seenFingerprints.has(fp)) return false;
           seenIds.add(entry.id);
+          seenFingerprints.add(fp);
           return true;
         });
 
@@ -1212,15 +1300,19 @@ export function createOperationsRouter(api: ApiServices) {
         ),
     ]);
 
+    const connById = new Map<string, typeof providerConnections.$inferSelect>();
     const connByProvider = new Map<string, typeof providerConnections.$inferSelect>();
     for (const conn of conns) {
+      connById.set(conn.id, conn);
       if (!connByProvider.has(conn.provider)) connByProvider.set(conn.provider, conn);
     }
 
     if (serviceId) {
       const targetSvc = scopedSvcs[0];
       if (targetSvc) {
-        const conn = connByProvider.get(targetSvc.provider);
+        const conn =
+          (targetSvc.providerConnectionId ? connById.get(targetSvc.providerConnectionId) : undefined) ??
+          connByProvider.get(targetSvc.provider);
         const connector = conn ? getConnector(targetSvc.provider as ProviderId) : null;
         if (conn && connector) {
           try {
@@ -1236,6 +1328,7 @@ export function createOperationsRouter(api: ApiServices) {
               resourceId: targetSvc.externalId,
               deploymentId: targetDepId,
               limit,
+              since: effectiveSince,
               serviceKind: targetSvc.kind as import("@stepfield/connectors").SyncedService["kind"],
               metadata: (targetSvc.metadata ?? {}) as Record<string, unknown>,
             });
@@ -1245,6 +1338,7 @@ export function createOperationsRouter(api: ApiServices) {
                 timestamp: item.timestamp,
                 level: item.level,
                 provider: conn.provider,
+                serviceId: targetSvc.id,
                 serviceName: targetSvc.name,
                 deploymentId: item.deploymentId,
                 message: redactSecrets(item.message),
@@ -1256,8 +1350,25 @@ export function createOperationsRouter(api: ApiServices) {
         }
       }
       entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+      const allCount = entries.length;
+      const countsByLevel = {
+        all: allCount,
+        info: entries.filter((e) => e.level === "info").length,
+        warn: entries.filter((e) => e.level === "warn").length,
+        error: entries.filter((e) => e.level === "error").length,
+      };
+      const filtered = entries.filter((e) => {
+        if (level && e.level !== level) return false;
+        if (search && !e.message.toLowerCase().includes(search.toLowerCase())) return false;
+        return true;
+      });
       return c.json({
-        items: entries.slice(0, limit),
+        items: filtered.slice(0, limit),
+        page: 1,
+        pageSize: limit,
+        total: filtered.length,
+        totalPages: 1,
+        countsByLevel,
         retentionDays,
         planTier: planCtx.plan,
         source: "live_tail" as const,
@@ -1266,7 +1377,9 @@ export function createOperationsRouter(api: ApiServices) {
 
     if (projectId) {
       for (const svc of scopedSvcs.slice(0, 8)) {
-        const conn = connByProvider.get(svc.provider);
+        const conn =
+          (svc.providerConnectionId ? connById.get(svc.providerConnectionId) : undefined) ??
+          connByProvider.get(svc.provider);
         const connector = conn ? getConnector(svc.provider as ProviderId) : null;
         if (!conn || !connector) continue;
         try {
@@ -1275,6 +1388,7 @@ export function createOperationsRouter(api: ApiServices) {
             resourceId: svc.externalId,
             deploymentId,
             limit: Math.min(40, limit),
+            since: effectiveSince,
             serviceKind: svc.kind as import("@stepfield/connectors").SyncedService["kind"],
             metadata: (svc.metadata ?? {}) as Record<string, unknown>,
           });
@@ -1284,6 +1398,7 @@ export function createOperationsRouter(api: ApiServices) {
               timestamp: item.timestamp,
               level: item.level,
               provider: conn.provider,
+              serviceId: svc.id,
               serviceName: svc.name,
               deploymentId: item.deploymentId,
               message: redactSecrets(item.message),

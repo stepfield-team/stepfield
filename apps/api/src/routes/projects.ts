@@ -116,6 +116,8 @@ function serializeProject(
   row: typeof projects.$inferSelect,
   stats?: {
     services: number;
+    onlineServices?: number;
+    providers?: string[];
     deployments: number;
     openIncidents: number;
     latestDeploymentStatus: string | null;
@@ -147,13 +149,48 @@ function serializeProject(
       ? {
           counts: {
             services: stats.services,
+            ...(typeof stats.onlineServices === "number"
+              ? { onlineServices: stats.onlineServices }
+              : {}),
             deployments: stats.deployments,
             openIncidents: stats.openIncidents,
           },
+          ...(stats.providers ? { providers: stats.providers } : {}),
           latestDeploymentStatus: stats.latestDeploymentStatus,
           latestDeploymentAt: stats.latestDeploymentAt,
         }
       : {}),
+  };
+}
+
+function summarizeProjectProviders(
+  rows: ReadonlyArray<{ provider: string; kind: string; status: string }>,
+  hasRepo: boolean,
+): { services: number; onlineServices: number; providers: string[] } {
+  const nonRepo = rows.filter((r) => r.kind !== "repo");
+  const onlineServices = nonRepo.filter((r) => r.status === "healthy").length;
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  // Show runtime/hosting/data providers first, followed by GitHub repository link.
+  for (const r of nonRepo) {
+    if (!seen.has(r.provider)) {
+      seen.add(r.provider);
+      ordered.push(r.provider);
+    }
+  }
+  for (const r of rows) {
+    if (!seen.has(r.provider)) {
+      seen.add(r.provider);
+      ordered.push(r.provider);
+    }
+  }
+  if (hasRepo && !seen.has("github")) {
+    ordered.push("github");
+  }
+  return {
+    services: nonRepo.length,
+    onlineServices,
+    providers: ordered,
   };
 }
 
@@ -164,17 +201,27 @@ export function createProjectsRouter(api: ApiServices) {
     const actor = c.get("actor");
     const orgId = actor.organizationId;
 
-    const [rows, svcCounts, depCounts, incCounts, latestDeps] = await Promise.all([
+    const [rows, projectSvcRows, depCounts, incCounts, latestDeps] = await Promise.all([
       api.db
         .select()
         .from(projects)
         .where(eq(projects.organizationId, orgId))
         .orderBy(desc(projects.createdAt)),
       api.db
-        .select({ projectId: projectServices.projectId, v: count() })
+        .select({
+          projectId: projectServices.projectId,
+          provider: services.provider,
+          kind: services.kind,
+          status: services.status,
+        })
         .from(projectServices)
-        .where(eq(projectServices.organizationId, orgId))
-        .groupBy(projectServices.projectId),
+        .innerJoin(services, eq(projectServices.serviceId, services.id))
+        .where(
+          and(
+            eq(projectServices.organizationId, orgId),
+            eq(services.organizationId, orgId),
+          ),
+        ),
       api.db
         .select({ projectId: deployments.projectId, v: count() })
         .from(deployments)
@@ -197,9 +244,15 @@ export function createProjectsRouter(api: ApiServices) {
         .limit(250),
     ]);
 
-    const svcMap = new Map<string, number>();
-    for (const r of svcCounts) {
-      if (r.projectId) svcMap.set(r.projectId, Number(r.v));
+    const svcsByProject = new Map<
+      string,
+      Array<{ provider: string; kind: string; status: string }>
+    >();
+    for (const r of projectSvcRows) {
+      if (!r.projectId) continue;
+      const list = svcsByProject.get(r.projectId) ?? [];
+      list.push({ provider: r.provider, kind: r.kind, status: r.status });
+      svcsByProject.set(r.projectId, list);
     }
     const depMap = new Map<string, number>();
     for (const r of depCounts) {
@@ -226,10 +279,16 @@ export function createProjectsRouter(api: ApiServices) {
     return c.json({
       items: rows.map((r, i) => {
         const latest = latestMap.get(r.id);
+        const hasRepo = Boolean(
+          r.repoFullName || (Array.isArray(r.repositories) && r.repositories.length > 0),
+        );
+        const svcSummary = summarizeProjectProviders(svcsByProject.get(r.id) ?? [], hasRepo);
         return serializeProject(
           r,
           {
-            services: svcMap.get(r.id) ?? 0,
+            services: svcSummary.services,
+            onlineServices: svcSummary.onlineServices,
+            providers: svcSummary.providers,
             deployments: depMap.get(r.id) ?? 0,
             openIncidents: incMap.get(r.id) ?? 0,
             latestDeploymentStatus: latest?.status ?? null,
@@ -265,11 +324,22 @@ export function createProjectsRouter(api: ApiServices) {
       );
     }
 
-    const [svcCountRow, depCountRow, incCountRow, latestDepRows] = await Promise.all([
+    const [projectSvcRows, depCountRow, incCountRow, latestDepRows] = await Promise.all([
       api.db
-        .select({ v: count() })
+        .select({
+          provider: services.provider,
+          kind: services.kind,
+          status: services.status,
+        })
         .from(projectServices)
-        .where(and(eq(projectServices.organizationId, orgId), eq(projectServices.projectId, row.id))),
+        .innerJoin(services, eq(projectServices.serviceId, services.id))
+        .where(
+          and(
+            eq(projectServices.organizationId, orgId),
+            eq(projectServices.projectId, row.id),
+            eq(services.organizationId, orgId),
+          ),
+        ),
       api.db
         .select({ v: count() })
         .from(deployments)
@@ -293,11 +363,17 @@ export function createProjectsRouter(api: ApiServices) {
     ]);
 
     const backfillStatus = await getProjectBackfillStatus(api, row.id);
+    const hasRepo = Boolean(
+      row.repoFullName || (Array.isArray(row.repositories) && row.repositories.length > 0),
+    );
+    const svcSummary = summarizeProjectProviders(projectSvcRows, hasRepo);
     return c.json(
       serializeProject(
         row,
         {
-          services: Number(svcCountRow[0]?.v ?? 0),
+          services: svcSummary.services,
+          onlineServices: svcSummary.onlineServices,
+          providers: svcSummary.providers,
           deployments: Number(depCountRow[0]?.v ?? 0),
           openIncidents: Number(incCountRow[0]?.v ?? 0),
           latestDeploymentStatus: latestDepRows[0]?.status ?? null,

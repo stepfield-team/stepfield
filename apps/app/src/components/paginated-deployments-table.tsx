@@ -3,6 +3,7 @@ import type {
   ReleaseGroup,
   ReleaseScope,
   ReleaseServiceState,
+  Service,
 } from "@stepfield/contracts";
 import {
   Badge,
@@ -28,7 +29,7 @@ import {
   Layers,
   RotateCcw,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Search from "reicon-react/icons/Search";
 import { ProjectFilter } from "~/components/project-filter";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
@@ -36,21 +37,11 @@ import { DataTableSkeleton, DeploymentsListSkeleton } from "~/components/section
 import { TablePagination } from "~/components/table-pagination";
 import { EmptyState, StatusPill, formatRelative } from "~/components/ui";
 import { api } from "~/lib/api";
+import { buildProviderFilterOptions } from "~/lib/provider-filters";
 
 type ViewMode = "releases" | "events";
 type DepStatusFilter = "all" | "ready" | "building" | "error";
 type OriginFilter = "all" | "provider_sync" | "github_repo";
-
-const PROVIDER_FILTER_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: "all", label: "All providers" },
-  { id: "coolify", label: "Coolify" },
-  { id: "vercel", label: "Vercel" },
-  { id: "github", label: "GitHub" },
-  { id: "render", label: "Render" },
-  { id: "railway", label: "Railway" },
-  { id: "fly", label: "Fly.io" },
-  { id: "netlify", label: "Netlify" },
-];
 
 const ENV_FILTER_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "all", label: "All environments" },
@@ -401,6 +392,7 @@ function ReleaseGroupCard({
 export function PaginatedDeploymentsTable({
   orgId,
   projectId: fixedProjectId = null,
+  services: providedServices,
   title = "Deployments",
   subtitle,
   showProjectColumn = false,
@@ -409,6 +401,7 @@ export function PaginatedDeploymentsTable({
 }: {
   orgId: string | undefined;
   projectId?: string | null;
+  services?: Service[];
   title?: string;
   subtitle?: string;
   showProjectColumn?: boolean;
@@ -511,6 +504,14 @@ export function PaginatedDeploymentsTable({
         : false,
   });
 
+  const servicesQuery = useQuery({
+    queryKey: ["services", orgId, effectiveProjectId ?? "all"],
+    queryFn: () => api.listServices(orgId, effectiveProjectId),
+    enabled: Boolean(orgId && !providedServices),
+  });
+
+  const scopedServices = providedServices ?? servicesQuery.data?.items;
+
   const projectsQuery = useQuery({
     queryKey: ["projects", orgId],
     queryFn: () => api.listProjects(orgId),
@@ -523,6 +524,42 @@ export function PaginatedDeploymentsTable({
 
   const activeData = viewMode === "releases" ? releasesQuery.data : depsQuery.data;
   const activeVersions: ActiveServiceVersion[] = releasesQuery.data?.activeVersions ?? [];
+
+  const providerOptions = useMemo(() => {
+    const extra: string[] = [];
+    for (const v of activeVersions) extra.push(v.provider);
+    for (const g of releasesQuery.data?.items ?? []) {
+      if (g.hasGithubEvent) extra.push("github");
+      for (const s of g.services) {
+        if (s.role === "deployed") extra.push(s.provider);
+      }
+    }
+    for (const d of depsQuery.data?.items ?? []) {
+      extra.push(d.provider);
+    }
+    return buildProviderFilterOptions({
+      services: scopedServices ?? [],
+      extraProviders: extra,
+      mode: "deployments",
+      selectedProvider: providerFilter,
+    });
+  }, [scopedServices, activeVersions, releasesQuery.data?.items, depsQuery.data?.items, providerFilter]);
+
+  // Reset provider filter when switching project scope
+  useEffect(() => {
+    setProviderFilter("all");
+  }, [effectiveProjectId]);
+
+  useEffect(() => {
+    if (providerFilter === "all" || !scopedServices) return;
+    const valid = buildProviderFilterOptions({
+      services: scopedServices,
+      mode: "deployments",
+    });
+    if (!valid.some((o) => o.id === providerFilter)) {
+      setProviderFilter("all");
+    }
+  }, [scopedServices, providerFilter]);
   const liveDeploymentIds = new Set<string>();
   const liveShortShas = new Set<string>();
   for (const v of activeVersions) {
@@ -677,13 +714,23 @@ export function PaginatedDeploymentsTable({
           )}
 
           <Select value={providerFilter} onValueChange={setProviderFilter}>
-            <SelectTrigger size="xs" className="w-36" aria-label="Filter by provider">
+            <SelectTrigger size="xs" className="w-40" aria-label="Filter by provider">
               <SelectValue placeholder="All providers" />
             </SelectTrigger>
             <SelectContent>
-              {PROVIDER_FILTER_OPTIONS.map((opt) => (
+              {providerOptions.map((opt) => (
                 <SelectItem key={opt.id} value={opt.id}>
-                  {opt.label}
+                  {opt.id === "all" ? (
+                    opt.label
+                  ) : (
+                    <span className="inline-flex items-center gap-2">
+                      <BrandMark
+                        id={opt.id as BrandMarkId}
+                        className="size-3.5 shrink-0 text-foreground"
+                      />
+                      <span className="truncate">{opt.label}</span>
+                    </span>
+                  )}
                 </SelectItem>
               ))}
             </SelectContent>

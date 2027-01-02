@@ -289,22 +289,29 @@ describe("@stepfield/ai redaction & read-only query planner", () => {
     );
   });
 
-  it("registers all 15 read-only observability tools including custom_telemetry_search", () => {
+  it("registers all 19 read-only observability tools with full MCP parity", () => {
     const toolNames = STEPFIELD_READ_ONLY_TOOL_DEFS.map((t) => t.name);
-    assert.equal(toolNames.length, 15);
+    assert.equal(toolNames.length, 19);
     for (const expected of [
       "get_trace",
       "search_traces",
       "cluster_error_logs",
       "query_metrics",
+      "get_service_metrics",
       "get_release_diff",
+      "get_commit_changes",
       "get_resource_health",
       "get_edge_and_dns_health",
       "correlate_incident",
+      "get_analytics_summary",
+      "get_spend_summary",
       "custom_telemetry_search",
     ]) {
       assert.ok(toolNames.includes(expected), `missing tool: ${expected}`);
     }
+
+    const spendPlan = buildReadOnlyQueryPlan("Why did my cloud spend and overages jump this month?", 2);
+    assert.ok(spendPlan.steps.some((s) => s.toolName === "get_spend_summary"));
   });
 
   it("validates custom_telemetry_search, get_trace, and query_metrics allowlists", async () => {
@@ -357,5 +364,41 @@ describe("@stepfield/ai redaction & read-only query planner", () => {
     });
     assert.equal(okCustom.ok, true);
     assert.equal(okCustom.serialized.includes("secretpw"), false);
+
+    // Validate get_commit_changes SHA check and secret redaction
+    const badSha = await executeReadOnlyTool(fakeCtx, "get_commit_changes", {
+      commitSha: "not-a-sha!",
+    });
+    assert.equal(badSha.ok, false);
+
+    const okCommit = await executeReadOnlyTool(
+      {
+        ...fakeCtx,
+        fetchCommitChanges: async ({ commitSha }) => ({
+          found: true,
+          commit: {
+            repo: "acme/api",
+            sha: commitSha,
+            shortSha: commitSha.slice(0, 7),
+            message: "fix: pool sizing",
+            stats: { total: 12, additions: 8, deletions: 4 },
+            files: [
+              {
+                filename: "src/db.ts",
+                status: "modified",
+                additions: 8,
+                deletions: 4,
+                patchPreview: "+const url = 'postgres://u:supersecretpw@host/db';",
+              },
+            ],
+          },
+        }),
+      },
+      "get_commit_changes",
+      { commitSha: "abcdef123456" },
+    );
+    assert.equal(okCommit.ok, true);
+    assert.equal(okCommit.serialized.includes("supersecretpw"), false);
+    assert.ok(okCommit.serialized.includes("src/db.ts"));
   });
 });

@@ -1,3 +1,4 @@
+import { MCP_TOOL_CATALOG } from "@stepfield/contracts";
 import {
   PLAN_ENTITLEMENTS,
   PLAN_RANK,
@@ -108,7 +109,7 @@ const PLAN_FEATURES: Record<PlanTier, { heading: string | null; items: string[] 
     items: [
       "50 AI credits/month (7-day chat history)",
       "Up to 250K logs/month (7-day retention)",
-      "Read-only Remote MCP (10 tools)",
+      `Read-only Remote MCP (${MCP_TOOL_CATALOG.length} tools)`,
       "AES-256-GCM credential vault & live board",
     ],
   },

@@ -31,7 +31,14 @@ import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { LogsStreamSkeleton } from "~/components/section-skeletons";
 import { TablePagination } from "~/components/table-pagination";
 import { EmptyState, StatusPill } from "~/components/ui";
+import {
+  formatLogMessagePreview,
+  formatTimestampCompact,
+  prettyFormatLog,
+  statusBadgeTone,
+} from "~/lib/log-format";
 import { api } from "~/lib/api";
+import { buildProviderFilterOptions } from "~/lib/provider-filters";
 
 type LogLevelFilter = "all" | "info" | "warn" | "error";
 type LogStatusClassFilter = "all" | "2xx" | "3xx" | "4xx" | "5xx";
@@ -45,63 +52,6 @@ const RANGE_OPTIONS: ReadonlyArray<{ id: LogRangeFilter; label: string }> = [
   { id: "30d", label: "Last 30 days" },
   { id: "all", label: "All retained" },
 ];
-
-const PROVIDER_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: "all", label: "All providers" },
-  { id: "coolify", label: "Coolify" },
-  { id: "vercel", label: "Vercel" },
-  { id: "render", label: "Render" },
-  { id: "railway", label: "Railway" },
-  { id: "fly", label: "Fly.io" },
-  { id: "supabase", label: "Supabase" },
-  { id: "github", label: "GitHub" },
-];
-
-const logTime = new Intl.DateTimeFormat([], {
-  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
-});
-const logDate = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
-
-function formatTimestampCompact(iso: string): { time: string; date: string } {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return { time: iso, date: "" };
-  return { time: logTime.format(dt), date: logDate.format(dt) };
-}
-
-function formatLogMessagePreview(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{")) return trimmed;
-  try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    const msg = typeof parsed.msg === "string" ? parsed.msg : typeof parsed.message === "string" ? parsed.message : null;
-    const req = parsed.req && typeof parsed.req === "object" ? (parsed.req as Record<string, unknown>) : null;
-    const method = typeof parsed.method === "string" ? parsed.method : typeof req?.method === "string" ? req.method : null;
-    const url = typeof parsed.path === "string" ? parsed.path : typeof req?.url === "string" ? req.url : null;
-    if (msg && method && url) return `${msg} · ${method} ${url}`;
-    if (msg) return msg;
-    if (method && url) return `${method} ${url}`;
-  } catch {
-    // Keep raw message if partial/non-JSON
-  }
-  return trimmed;
-}
-
-function prettyFormatLog(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{")) return trimmed;
-  try {
-    return JSON.stringify(JSON.parse(trimmed), null, 2);
-  } catch {
-    return trimmed;
-  }
-}
-
-function statusBadgeTone(code: number): string {
-  if (code >= 500) return "border-status-alert/35 bg-status-alert/12 text-status-alert";
-  if (code >= 400) return "border-status-warn/35 bg-status-warn/12 text-status-warn";
-  if (code >= 300) return "border-sf-line-strong bg-sf-chip text-muted-foreground";
-  return "border-status-ok/35 bg-status-ok/12 text-status-ok";
-}
 
 export function PaginatedLogsTable({
   orgId,
@@ -162,9 +112,10 @@ export function PaginatedLogsTable({
     pageSize,
   ]);
 
-  // Reset selected service when switching project scope
+  // Reset selected service & provider when switching project scope
   useEffect(() => {
     setServiceId(initialServiceId);
+    setProvider("all");
   }, [effectiveProjectId, initialServiceId]);
 
   const servicesQuery = useQuery({
@@ -219,6 +170,17 @@ export function PaginatedLogsTable({
   });
 
   const items = logsQuery.data?.items ?? [];
+
+  const providerOptions = useMemo(
+    () =>
+      buildProviderFilterOptions({
+        services: providedServices ?? servicesQuery.data?.items ?? [],
+        extraProviders: items.map((entry) => entry.provider),
+        mode: "logs",
+        selectedProvider: provider,
+      }),
+    [providedServices, servicesQuery.data?.items, items, provider],
+  );
   const total = logsQuery.data?.total ?? items.length;
   const totalPages = logsQuery.data?.totalPages ?? 1;
   const counts = logsQuery.data?.countsByLevel ?? {
@@ -395,13 +357,23 @@ export function PaginatedLogsTable({
           </Select>
 
           <Select value={provider} onValueChange={setProvider}>
-            <SelectTrigger size="xs" className="w-36" aria-label="Filter by provider">
+            <SelectTrigger size="xs" className="w-40" aria-label="Filter by provider">
               <SelectValue placeholder="All providers" />
             </SelectTrigger>
             <SelectContent>
-              {PROVIDER_OPTIONS.map((opt) => (
+              {providerOptions.map((opt) => (
                 <SelectItem key={opt.id} value={opt.id}>
-                  {opt.label}
+                  {opt.id === "all" ? (
+                    opt.label
+                  ) : (
+                    <span className="inline-flex items-center gap-2">
+                      <BrandMark
+                        id={opt.id as BrandMarkId}
+                        className="size-3.5 shrink-0 text-foreground"
+                      />
+                      <span className="truncate">{opt.label}</span>
+                    </span>
+                  )}
                 </SelectItem>
               ))}
             </SelectContent>

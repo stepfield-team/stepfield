@@ -39,7 +39,53 @@ import { streamSSE } from "hono/streaming";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getOrgPlanContext } from "../lib/billing";
+import { fetchOrgCommitChanges } from "../lib/commit-changes";
 import { requireOrgAuth } from "../middleware/auth";
+import { computeAnalyticsSummary, computeServiceMetricsDetail } from "./analytics";
+
+async function buildCompactAnalyticsForAi(
+  api: ApiServices,
+  organizationId: string,
+  args: {
+    range: "24h" | "7d" | "14d" | "30d";
+    projectId?: string | null;
+    layer?: "overview" | "api" | "frontend" | "database" | "cache" | "jobs";
+  },
+): Promise<Record<string, unknown>> {
+  const summary = await computeAnalyticsSummary(
+    api,
+    organizationId,
+    args.range,
+    args.projectId ?? null,
+    args.layer ? { layer: args.layer } : undefined,
+  );
+  const { series: _httpSeries, ...httpRest } = summary.httpApi;
+  const { series: _dbSeries, ...dbRest } = summary.database;
+  const { series: _cacheSeries, ...cacheRest } = summary.cache;
+  const { series: _jobsSeries, ...jobsRest } = summary.jobs;
+  const { heatmap: _synHeatmap, ...syntheticRest } = summary.synthetic;
+  const { series: _computeSeries, ...computeRest } = summary.compute;
+
+  return {
+    range: summary.range,
+    granularity: summary.granularity,
+    projectId: args.projectId ?? null,
+    layer: args.layer ?? "overview",
+    kpis: summary.kpis,
+    dora: summary.dora,
+    telemetryEngine: summary.telemetryEngine,
+    activeSpikes: summary.activeSpikes,
+    riskRadar: summary.riskRadar,
+    providerNotices: summary.providerNotices,
+    httpApi: { ...httpRest, endpoints: summary.httpApi.endpoints.slice(0, 8) },
+    database: dbRest,
+    cache: cacheRest,
+    jobs: jobsRest,
+    synthetic: syntheticRest,
+    compute: computeRest,
+    projectBreakdown: summary.projectBreakdown.slice(0, 10),
+  };
+}
 
 function serializeChat(row: typeof aiChats.$inferSelect): AiChatSummary {
   const modelId: AiModelId =
@@ -396,8 +442,23 @@ export function createAiRouter(api: ApiServices) {
       chat.reviewMode === "triage"
         ? chat.reviewMode
         : "inspect");
-    const effectiveProjectId =
+    let effectiveProjectId =
       parsed.data.projectId !== undefined ? parsed.data.projectId : chat.projectId;
+    if (effectiveProjectId) {
+      const [validProj] = await api.db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(
+          and(
+            eq(projects.id, effectiveProjectId),
+            eq(projects.organizationId, actor.organizationId),
+          ),
+        )
+        .limit(1);
+      if (!validProj) {
+        effectiveProjectId = null;
+      }
+    }
 
     const planLimits = getPlanProtectionLimits(planCtx.plan);
     if (parsed.data.content.length > planLimits.maxPromptChars) {
@@ -679,6 +740,31 @@ export function createAiRouter(api: ApiServices) {
             organizationId: actor.organizationId,
             orgSlug: orgRow.slug,
             projectId: effectiveProjectId,
+            fetchCommitChanges: async ({ commitSha, projectId: pid, repo }) => {
+              const res = await fetchOrgCommitChanges(api, actor.organizationId, {
+                commitSha,
+                projectId: pid ?? effectiveProjectId,
+                repo,
+              });
+              return res.found
+                ? { found: true, commit: res.commit as unknown as Record<string, unknown> }
+                : { found: false, reason: res.reason };
+            },
+            fetchServiceMetrics: async ({ serviceId, range }) => {
+              const detail = await computeServiceMetricsDetail(
+                api,
+                actor.organizationId,
+                serviceId,
+                range,
+              );
+              return detail ? (detail as unknown as Record<string, unknown>) : null;
+            },
+            fetchAnalyticsSummary: async ({ range, projectId: pid, layer }) =>
+              buildCompactAnalyticsForAi(api, actor.organizationId, {
+                range,
+                projectId: pid ?? effectiveProjectId,
+                layer,
+              }),
           },
           history: priorMessages
             .filter((m) => m.content.trim().length > 0 && m.content !== parsed.data.content)
@@ -1101,6 +1187,31 @@ export function createAiRouter(api: ApiServices) {
             organizationId: actor.organizationId,
             orgSlug: orgRow.slug,
             projectId: chat.projectId,
+            fetchCommitChanges: async ({ commitSha, projectId: pid, repo }) => {
+              const res = await fetchOrgCommitChanges(api, actor.organizationId, {
+                commitSha,
+                projectId: pid ?? chat.projectId,
+                repo,
+              });
+              return res.found
+                ? { found: true, commit: res.commit as unknown as Record<string, unknown> }
+                : { found: false, reason: res.reason };
+            },
+            fetchServiceMetrics: async ({ serviceId, range }) => {
+              const detail = await computeServiceMetricsDetail(
+                api,
+                actor.organizationId,
+                serviceId,
+                range,
+              );
+              return detail ? (detail as unknown as Record<string, unknown>) : null;
+            },
+            fetchAnalyticsSummary: async ({ range, projectId: pid, layer }) =>
+              buildCompactAnalyticsForAi(api, actor.organizationId, {
+                range,
+                projectId: pid ?? chat.projectId,
+                layer,
+              }),
           },
           history: priorMessages.slice(0, -1).map((m) => ({
             role: m.role === "assistant" ? "assistant" : "user",

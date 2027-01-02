@@ -1,5 +1,7 @@
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import {
+  MCP_PROMPT_CATALOG,
+  MCP_RESOURCE_CATALOG,
   MCP_SCOPES,
   MCP_TOOL_CATALOG,
   UpdateAgentPolicySchema,
@@ -128,6 +130,7 @@ export function createGovernanceRouter(api: ApiServices) {
       endpoint: api.mcpResource,
       transport: "Streamable HTTP",
       authMethod: "OAuth 2.1 (CIMD + DCR)",
+      serverVersion: "2.0.0",
       readOnlyMode: true,
       plan: planCtx.plan,
       canEditPolicies: planCtx.entitlements.customMcpPoliciesEnabled,
@@ -141,6 +144,11 @@ export function createGovernanceRouter(api: ApiServices) {
         : null,
       scopes,
       tools,
+      prompts: MCP_PROMPT_CATALOG.map((p) => ({ ...p })),
+      resources: MCP_RESOURCE_CATALOG.map((r) => ({
+        ...r,
+        requiredScopes: [...r.requiredScopes],
+      })),
       summary: {
         totalTools: tools.length,
         availableTools,

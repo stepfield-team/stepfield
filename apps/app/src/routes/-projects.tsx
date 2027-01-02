@@ -1,17 +1,17 @@
+import { PROVIDER_CATALOG } from "@stepfield/connectors/catalog";
 import { GitBranch } from "@stepfield/icons/GitBranch";
 import { Badge, Button, Card, Input, SegmentedTabs } from "@stepfield/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import ArrowRight from "reicon-react/icons/ArrowRight";
-import Folder from "reicon-react/icons/Folder";
 import FolderAdd from "reicon-react/icons/FolderAdd";
 import Key from "reicon-react/icons/Key";
 import Search from "reicon-react/icons/Search";
 import Warning from "reicon-react/icons/Warning";
 import { ConnectProviderDialog } from "~/components/connect-provider-dialog";
 import { CreateProjectDialog } from "~/components/create-project-dialog";
-import { BrandMark } from "~/components/provider-marks";
+import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { ProjectsGridSkeleton } from "~/components/section-skeletons";
 import {
   EmptyState,
@@ -22,6 +22,10 @@ import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { authClient } from "~/lib/auth-client";
 import { buildWorkspacePath } from "~/lib/workspace-routes";
+
+const PROVIDER_NAMES = new Map<string, string>(
+  PROVIDER_CATALOG.map((entry) => [entry.id, entry.name]),
+);
 
 type EnvFilter = "all" | "production" | "staging" | "preview" | "development";
 
@@ -327,77 +331,144 @@ export function ProjectsPage() {
             const openInc = proj.counts?.openIncidents ?? 0;
             const depCount = proj.counts?.deployments ?? 0;
             const svcCount = proj.counts?.services ?? 0;
+            const onlineCount = proj.counts?.onlineServices;
+            const projectProviders =
+              proj.providers && proj.providers.length > 0
+                ? proj.providers
+                : proj.repoFullName
+                  ? (["github"] as const)
+                  : [];
+            const shownProviders = projectProviders.slice(0, 6);
+            const extraProviders = projectProviders.length - shownProviders.length;
+            const hasHealthRatio =
+              typeof onlineCount === "number" && svcCount > 0;
+            const allOnline = hasHealthRatio && onlineCount === svcCount;
+
             return (
               <WorkspaceLink
                 key={proj.id}
                 href={buildWorkspacePath(activeSlug, `projects/${proj.slug}`)}
-                className="group flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 transition-colors hover:border-sf-line-strong hover:bg-sf-panel-hover"
+                className="group flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4 transition-[border-color,background-color,transform] duration-150 ease-sf hover:-translate-y-px hover:border-sf-line-strong hover:bg-sf-panel-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
-                <div>
+                <div className="space-y-3">
+                  {/* Top identity row */}
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-sf-line bg-sf-control text-foreground">
-                        <Folder size={16} aria-hidden />
-                      </span>
-                      <div className="min-w-0">
-                        <h2 className="truncate text-[14px] font-medium text-foreground">
-                          {proj.name}
-                        </h2>
-                        <p className="truncate font-mono text-xs text-muted-foreground">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[15px]/5 font-semibold tracking-[-0.015em] text-foreground">
+                        {proj.name}
+                      </h2>
+                      {proj.repoFullName ? (
+                        <div className="mt-1 flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                          <GitBranch size={12} className="shrink-0 opacity-80" aria-hidden />
+                          <span className="truncate">{proj.repoFullName}</span>
+                          {(proj.repositories?.length ?? 0) > 1 ? (
+                            <span className="shrink-0 rounded border border-sf-line bg-sf-control px-1 py-0.5 text-xs/none text-muted-foreground">
+                              +{(proj.repositories?.length ?? 1) - 1}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
                           {proj.slug}
                         </p>
-                      </div>
+                      )}
                     </div>
-                    <Badge variant="neutral" size="sm">
-                      {proj.environment}
-                    </Badge>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {openInc > 0 ? (
+                        <Badge variant="alert" size="sm" radius="md">
+                          <Warning size={12} weight="Filled" aria-hidden />
+                          <span className="font-mono tabular-nums">{openInc}</span>
+                        </Badge>
+                      ) : null}
+                      <Badge variant="neutral" size="sm" radius="md" className="capitalize">
+                        {proj.environment}
+                      </Badge>
+                    </div>
                   </div>
 
                   {proj.description ? (
-                    <p className="mt-2.5 line-clamp-2 text-[12.5px]/snug text-muted-foreground">
+                    <p className="line-clamp-1 text-xs/relaxed text-muted-foreground">
                       {proj.description}
                     </p>
                   ) : null}
 
-                  {proj.repoFullName ? (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                      <GitBranch size={13} className="shrink-0" aria-hidden />
-                      <span className="truncate">{proj.repoFullName}</span>
-                      {(proj.repositories?.length ?? 0) > 1 ? (
-                        <Badge variant="neutral" size="sm">
-                          +{(proj.repositories?.length ?? 1) - 1}
-                        </Badge>
-                      ) : null}
-                    </div>
-                  ) : null}
+                  {/* Connected stack provider icons + online ratio */}
+                  <div className="flex items-center justify-between gap-3 pt-0.5">
+                    {shownProviders.length > 0 ? (
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        aria-label="Connected service providers"
+                      >
+                        {shownProviders.map((providerId) => {
+                          const label = PROVIDER_NAMES.get(providerId) ?? providerId;
+                          return (
+                            <span
+                              key={providerId}
+                              title={label}
+                              className="inline-flex size-7 items-center justify-center rounded-lg border border-sf-line bg-sf-control text-foreground transition-colors group-hover:border-sf-line-strong"
+                            >
+                              <BrandMark
+                                id={providerId as BrandMarkId}
+                                className="size-3.5 shrink-0"
+                              />
+                              <span className="sr-only">{label}</span>
+                            </span>
+                          );
+                        })}
+                        {extraProviders > 0 ? (
+                          <span
+                            title={`${extraProviders} more provider${extraProviders === 1 ? "" : "s"}`}
+                            className="inline-flex h-7 items-center justify-center rounded-lg border border-sf-line bg-sf-inset px-2 font-mono text-xs tabular-nums text-muted-foreground"
+                          >
+                            +{extraProviders}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">No services mapped</span>
+                    )}
+
+                    <span
+                      className={`shrink-0 font-mono text-xs tabular-nums ${
+                        hasHealthRatio
+                          ? allOnline
+                            ? "text-status-ok"
+                            : "text-status-warn"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      {hasHealthRatio
+                        ? `${onlineCount}/${svcCount} online`
+                        : `${svcCount} ${svcCount === 1 ? "service" : "services"}`}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="mt-4 space-y-2.5 border-t border-sf-line pt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                {/* Footer: latest deploy status, deploy count, and arrow */}
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-sf-line pt-3 text-xs">
+                  <div className="flex min-w-0 items-center gap-2">
                     {proj.latestDeploymentStatus ? (
                       <StatusPill status={proj.latestDeploymentStatus} />
                     ) : (
-                      <span className="text-muted-foreground">No deployments yet</span>
+                      <span className="text-muted-foreground">No deploys yet</span>
                     )}
-                    <span className="font-mono tabular-nums text-muted-foreground">
-                      {formatRelative(proj.latestDeploymentAt)}
-                    </span>
+                    {proj.latestDeploymentAt ? (
+                      <span className="truncate font-mono tabular-nums text-muted-foreground">
+                        {formatRelative(proj.latestDeploymentAt)}
+                      </span>
+                    ) : null}
                   </div>
 
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <div className="flex items-center gap-3 font-mono tabular-nums">
-                      <span>{svcCount} svc</span>
-                      <span>{depCount} dep</span>
-                      {openInc > 0 ? (
-                        <span className="inline-flex items-center gap-1 text-accent-ink">
-                          <Warning size={13} weight="Filled" aria-hidden />
-                          {openInc}
-                        </span>
-                      ) : null}
-                    </div>
+                  <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                    {depCount > 0 ? (
+                      <span className="font-mono tabular-nums">
+                        {depCount} {depCount === 1 ? "deploy" : "deploys"}
+                      </span>
+                    ) : null}
                     <ArrowRight
                       size={14}
-                      className="transition-transform group-hover:translate-x-0.5"
+                      className="transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
                       aria-hidden
                     />
                   </div>

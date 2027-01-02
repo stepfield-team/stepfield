@@ -32,26 +32,15 @@ const AGENT_CONFIGS: Record<
   claude: {
     id: "claude",
     label: "Claude Code",
-    file: "~/.claude.json",
-    snippet: `{
-  "mcpServers": {
-    "stepfield": {
-      "type": "http",
-      "url": "https://api.stepfield.dev/mcp",
-      "headers": {
-        "Authorization": "Bearer \${STEPFIELD_MCP_TOKEN}"
-      }
-    }
-  }
-}`,
+    file: "CLI",
+    snippet: `claude mcp add --transport http stepfield https://api.stepfield.dev/mcp`,
   },
   codex: {
     id: "codex",
     label: "OpenAI Codex",
     file: "~/.codex/config.toml",
     snippet: `[mcp_servers.stepfield]
-url = "https://api.stepfield.dev/mcp"
-bearer_token_env_var = "STEPFIELD_MCP_TOKEN"`,
+url = "https://api.stepfield.dev/mcp"`,
   },
   cursor: {
     id: "cursor",
@@ -60,10 +49,8 @@ bearer_token_env_var = "STEPFIELD_MCP_TOKEN"`,
     snippet: `{
   "mcpServers": {
     "stepfield": {
-      "url": "https://api.stepfield.dev/mcp",
-      "headers": {
-        "Authorization": "Bearer \${STEPFIELD_MCP_TOKEN}"
-      }
+      "type": "http",
+      "url": "https://api.stepfield.dev/mcp"
     }
   }
 }`,
@@ -73,27 +60,35 @@ bearer_token_env_var = "STEPFIELD_MCP_TOKEN"`,
 const MCP_TOOLS = [
   {
     tool: "stepfield_topology_get",
-    desc: "Mapped services, URLs, and live health.",
+    desc: "Services, health reasons, and dependency edges.",
   },
   {
-    tool: "stepfield_analytics_get",
-    desc: "Traffic, errors, uptime, and deploy metrics.",
+    tool: "stepfield_correlate_incident",
+    desc: "Blast radius, deploys, routes, clusters, and trace IDs.",
   },
   {
-    tool: "stepfield_deployments_list",
-    desc: "Recent production and preview releases.",
+    tool: "stepfield_release_diff",
+    desc: "Pre/post deploy latency & 5xx regressions.",
+  },
+  {
+    tool: "stepfield_commit_changes",
+    desc: "Read-only changed files & PRs (secret-redacted).",
   },
   {
     tool: "stepfield_logs_tail",
-    desc: "Redacted build and runtime logs.",
+    desc: "ClickHouse-backed redacted logs & error clusters.",
   },
   {
-    tool: "stepfield_release_trace",
-    desc: "Open incidents tied to commit SHAs.",
+    tool: "stepfield_metrics_query",
+    desc: "VictoriaMetrics compute, HTTP, DB, cache & job series.",
+  },
+  {
+    tool: "stepfield_telemetry_search",
+    desc: "Parameterized search across logs, traces, and routes.",
   },
   {
     tool: "stepfield_spend_summary",
-    desc: "Monthly spend snapshots across providers.",
+    desc: "Cross-provider spend, plan tiers, and overage meters.",
   },
 ];
 
@@ -273,7 +268,7 @@ export function McpView() {
                     Read-only tools
                   </span>
                   <span className="rounded-full bg-card px-2.5 py-0.5 font-mono text-xs text-muted-foreground">
-                    6 tools · read-only
+                    20 tools · 5 prompts · 3 resources
                   </span>
                 </div>
 

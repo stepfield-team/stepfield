@@ -11,7 +11,7 @@ import type {
   RiskRadarItem,
   SyntheticAnalytics,
 } from "@stepfield/contracts";
-import { Badge, Button, Card } from "@stepfield/ui";
+import { Badge, Button, Card, SegmentedTabs } from "@stepfield/ui";
 import {
   Activity,
   AlertTriangle,
@@ -941,28 +941,17 @@ export function EndpointPerformanceTable({
           </div>
         </div>
 
-        <div className="inline-flex rounded-lg border border-sf-line bg-sf-inset p-0.5">
-          {(
-            [
-              { id: "latency" as const, label: "Slowest" },
-              { id: "errors" as const, label: "Errors" },
-              { id: "volume" as const, label: "Volume" },
-            ] as const
-          ).map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setSortBy(s.id)}
-              className={`h-6 cursor-pointer rounded-md px-2 text-xs font-medium transition-colors ${
-                sortBy === s.id
-                  ? "bg-sf-elevated text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          ariaLabel="Sort endpoints"
+          size="xs"
+          value={sortBy}
+          onValueChange={setSortBy}
+          items={[
+            { id: "latency", label: "Slowest" },
+            { id: "errors", label: "Errors" },
+            { id: "volume", label: "Volume" },
+          ]}
+        />
       </div>
 
       {sorted.length === 0 ? (
@@ -975,10 +964,19 @@ export function EndpointPerformanceTable({
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-170 table-fixed text-left text-xs">
+            <colgroup>
+              <col className="w-[40%]" />
+              <col className="w-[16%]" />
+              <col className="w-[10%]" />
+              <col className="w-[9%]" />
+              <col className="w-[10%]" />
+              <col className="w-[15%]" />
+            </colgroup>
             <thead>
               <tr className="border-b border-sf-line bg-sf-inset/45 text-muted-foreground">
                 <th className="px-4 py-2 font-medium">Endpoint</th>
+                <th className="px-3 py-2 font-medium">Service</th>
                 <th className="px-3 py-2 text-right font-medium">Calls</th>
                 <th className="px-3 py-2 text-right font-medium">Err %</th>
                 <th className="px-3 py-2 text-right font-medium">vs 24h</th>
@@ -1007,8 +1005,8 @@ export function EndpointPerformanceTable({
                       ep.isRegressed ? "bg-status-alert/4" : ""
                     }`}
                   >
-                    <td className="max-w-72 px-4 py-2.5">
-                      <div className="flex items-center gap-2">
+                    <td className="px-4 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
                         <span
                           className={`inline-flex w-13 shrink-0 justify-center rounded-md border px-1.5 py-0.5 font-mono text-xs font-medium ${methodBadgeClass(ep.method)}`}
                         >
@@ -1018,7 +1016,7 @@ export function EndpointPerformanceTable({
                           <WorkspaceLink
                             href={routeLogsUrl}
                             title={`Inspect ${ep.routePattern} logs`}
-                            className="inline-flex min-w-0 items-center gap-1 truncate font-mono font-medium text-foreground hover:text-accent"
+                            className="inline-flex min-w-0 flex-1 items-center gap-1 font-mono font-medium text-foreground hover:text-accent"
                           >
                             <span className="truncate">{ep.routePattern}</span>
                             <ArrowUpRight className="size-3 shrink-0 opacity-60" aria-hidden />
@@ -1026,7 +1024,7 @@ export function EndpointPerformanceTable({
                         ) : (
                           <span
                             title={ep.routePattern}
-                            className="truncate font-mono font-medium text-foreground"
+                            className="min-w-0 flex-1 truncate font-mono font-medium text-foreground"
                           >
                             {ep.routePattern}
                           </span>
@@ -1038,10 +1036,14 @@ export function EndpointPerformanceTable({
                           </Button>
                         )}
                       </div>
-                      <p className="mt-0.5 truncate pl-15 font-mono text-xs text-muted-foreground">
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span
+                        title={ep.repoFilePath ? `${ep.serviceName} · ${ep.repoFilePath}` : ep.serviceName}
+                        className="block truncate font-mono text-xs text-muted-foreground"
+                      >
                         {ep.serviceName}
-                        {ep.repoFilePath ? ` · ${ep.repoFilePath}` : ""}
-                      </p>
+                      </span>
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono tabular-nums text-foreground">
                       {formatCompactNumber(ep.requestCount)}
@@ -1076,7 +1078,7 @@ export function EndpointPerformanceTable({
                         <span className="text-muted-foreground/70">—</span>
                       )}
                     </td>
-                    <td className="w-40 px-4 py-2.5 text-right">
+                    <td className="px-4 py-2.5 text-right">
                       <div className="font-mono tabular-nums text-foreground">
                         <span className="text-muted-foreground">{formatMs(ep.p50Ms)}</span>
                         <span className="mx-1 text-muted-foreground/60">/</span>

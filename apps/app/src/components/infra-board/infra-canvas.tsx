@@ -1585,7 +1585,7 @@ function InfraCanvasInner({
       {/* Animated Right-Hand Slide-Over Service Inspector Drawer */}
       <div
         aria-hidden={!drawerOpen}
-        className={`pointer-events-none absolute inset-y-0 right-0 z-40 flex w-full justify-end transition-opacity duration-200 ease-sf sm:w-96 ${
+        className={`pointer-events-none absolute inset-y-0 right-0 z-40 flex w-full justify-end transition-opacity duration-200 ease-sf sm:w-108 ${
           drawerOpen ? "opacity-100" : "opacity-0"
         }`}
       >
@@ -1599,7 +1599,9 @@ function InfraCanvasInner({
           {drawerNode ? (
             <ServiceInspectorDrawer
               orgId={orgId}
+              orgSlug={orgSlug}
               projectId={projectId}
+              projectSlug={boardQueryKeyId}
               node={drawerNode}
               isOpen={drawerOpen}
               initialTab={drawerInitialTab}

@@ -275,7 +275,7 @@ export function OverviewSkeleton() {
   );
 }
 
-/** Skeleton matching the Projects card grid. */
+/** Skeleton matching the redesigned Projects card grid (title/repo, provider icons strip, footer). */
 export function ProjectsGridSkeleton({ count = 6 }: { count?: number }) {
   return (
     <div
@@ -288,29 +288,33 @@ export function ProjectsGridSkeleton({ count = 6 }: { count?: number }) {
           key={i}
           className="flex flex-col justify-between rounded-xl border border-sf-line bg-sf-panel p-4"
         >
-          <div>
+          <div className="space-y-3">
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Bar className="size-8 rounded-lg" delayMs={i * 65} />
-                <div className="space-y-1.5">
-                  <Bar className="h-3.5 w-28 rounded-full" delayMs={i * 65 + 25} />
-                  <Bar className="h-3 w-20 rounded-full" delayMs={i * 65 + 45} />
-                </div>
+              <div className="space-y-1.5">
+                <Bar className="h-4 w-32 rounded-full" delayMs={i * 65} />
+                <Bar className="h-3 w-40 rounded-full" delayMs={i * 65 + 30} />
               </div>
-              <Bar className="h-5 w-18 rounded-full" delayMs={i * 65 + 60} />
+              <Bar className="h-5 w-18 rounded-md" delayMs={i * 65 + 55} />
             </div>
-            <Bar className="mt-3 h-3 w-4/5 rounded-full" delayMs={i * 65 + 70} />
-            <Bar className="mt-2.5 h-3 w-36 rounded-full" delayMs={i * 65 + 90} />
+            <div className="flex items-center justify-between gap-3 pt-0.5">
+              <div className="flex items-center gap-1.5">
+                {[0, 1, 2, 3].map((chip) => (
+                  <Bar
+                    key={chip}
+                    className="size-7 rounded-lg"
+                    delayMs={i * 65 + 65 + chip * 20}
+                  />
+                ))}
+              </div>
+              <Bar className="h-3 w-16 rounded-full" delayMs={i * 65 + 145} />
+            </div>
           </div>
-          <div className="mt-4 space-y-2.5 border-t border-sf-line pt-3">
-            <div className="flex items-center justify-between">
-              <Bar className="h-5 w-16 rounded-full" delayMs={i * 65 + 100} />
-              <Bar className="h-3 w-12" delayMs={i * 65 + 115} />
+          <div className="mt-4 flex items-center justify-between gap-2 border-t border-sf-line pt-3">
+            <div className="flex items-center gap-2">
+              <Bar className="h-5 w-16 rounded-md" delayMs={i * 65 + 155} />
+              <Bar className="h-3 w-12 rounded-full" delayMs={i * 65 + 170} />
             </div>
-            <div className="flex items-center justify-between">
-              <Bar className="h-3 w-28 rounded-full" delayMs={i * 65 + 125} />
-              <Bar className="size-3.5 rounded-full" delayMs={i * 65 + 135} />
-            </div>
+            <Bar className="h-3 w-18 rounded-full" delayMs={i * 65 + 185} />
           </div>
         </div>
       ))}

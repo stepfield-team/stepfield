@@ -3,8 +3,10 @@ import { Badge, Button, Card, SegmentedTabs, toast } from "@stepfield/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  BookOpen,
   Check,
   Copy,
+  Database,
   ExternalLink,
   Lock,
   Pause,
@@ -26,18 +28,23 @@ type ToolAvailabilityFilter = "all" | "available" | "restricted";
 const GROUP_META: ReadonlyArray<{ id: McpToolGroup; label: string; description: string }> = [
   {
     id: "topology",
-    label: "Topology & releases",
-    description: "Service map, deployments, analytics, and commit correlation.",
+    label: "Topology, releases & incidents",
+    description: "Projects, service dependency graph, commit-grouped releases, diffs, GitHub commit inspection, and incident correlation.",
+  },
+  {
+    id: "metrics",
+    label: "Metrics, APM & health",
+    description: "HTTP route latency, VictoriaMetrics time-series, single-service deep dives, DB/cache/probe health, and Cloudflare edge telemetry.",
   },
   {
     id: "telemetry",
     label: "Logs & traces",
-    description: "Redacted runtime logs, trace waterfalls, error clusters, and structured search.",
+    description: "ClickHouse-backed redacted logs, trace waterfalls, error clusters, and parameterized telemetry search.",
   },
   {
     id: "spend",
-    label: "Spend",
-    description: "Cross-provider infrastructure billing snapshots.",
+    label: "Spend & quotas",
+    description: "Cross-provider infrastructure billing snapshots, plan tiers, and overage meters.",
   },
 ];
 
@@ -244,6 +251,11 @@ export function McpWorkspacePanel({
               <Badge variant="outline" size="sm" radius="md">
                 {overview.summary.availableTools}/{overview.summary.totalTools} tools ready
               </Badge>
+              {overview.serverVersion ? (
+                <Badge variant="outline" size="sm" radius="md">
+                  v{overview.serverVersion}
+                </Badge>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -532,6 +544,91 @@ export function McpWorkspacePanel({
           </div>
         )}
       </section>
+
+      {/* Built-in SRE Prompts & Live Resources */}
+      {(overview.prompts && overview.prompts.length > 0) ||
+      (overview.resources && overview.resources.length > 0) ? (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {overview.prompts && overview.prompts.length > 0 ? (
+            <section className="space-y-2.5" aria-labelledby="mcp-prompts-heading">
+              <div className="flex items-center gap-2">
+                <BookOpen className="size-4 text-muted-foreground" aria-hidden />
+                <h2
+                  id="mcp-prompts-heading"
+                  className="text-[14px] font-semibold text-foreground"
+                >
+                  SRE playbooks
+                </h2>
+                <Badge variant="outline" size="sm" radius="md">
+                  {overview.prompts.length} prompts
+                </Badge>
+              </div>
+              <div className="space-y-2">
+                {overview.prompts.map((prompt) => (
+                  <Card
+                    key={prompt.name}
+                    padding="compact"
+                    className="space-y-1 border-sf-line bg-sf-panel"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-foreground">
+                        {prompt.title}
+                      </span>
+                      <code className="rounded-md border border-sf-line bg-sf-inset px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                        /{prompt.name}
+                      </code>
+                    </div>
+                    <p className="text-xs/relaxed text-muted-foreground">
+                      {prompt.description}
+                    </p>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {overview.resources && overview.resources.length > 0 ? (
+            <section className="space-y-2.5" aria-labelledby="mcp-resources-heading">
+              <div className="flex items-center gap-2">
+                <Database className="size-4 text-muted-foreground" aria-hidden />
+                <h2
+                  id="mcp-resources-heading"
+                  className="text-[14px] font-semibold text-foreground"
+                >
+                  Live context resources
+                </h2>
+                <Badge variant="outline" size="sm" radius="md">
+                  {overview.resources.length} URIs
+                </Badge>
+              </div>
+              <div className="space-y-2">
+                {overview.resources.map((res) => (
+                  <Card
+                    key={res.uri}
+                    padding="compact"
+                    className="space-y-1.5 border-sf-line bg-sf-panel"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-foreground">
+                        {res.title}
+                      </span>
+                      <Badge variant="neutral" size="sm" radius="md">
+                        {res.mimeType}
+                      </Badge>
+                    </div>
+                    <code className="block truncate font-mono text-xs text-accent-ink">
+                      {res.uri}
+                    </code>
+                    <p className="text-xs/relaxed text-muted-foreground">
+                      {res.description}
+                    </p>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Recent Agent Activity */}
       <section className="space-y-2.5" aria-labelledby="mcp-activity-heading">

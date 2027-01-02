@@ -22,6 +22,8 @@ export interface SegmentedTabsProps<T extends string = string> {
   onValueChange: (value: T) => void;
   ariaLabel: string;
   size?: "xs" | "sm" | "md";
+  /** Stretches the tab bar across 100% width with equal-width segments. */
+  fullWidth?: boolean;
   className?: string;
 }
 
@@ -35,6 +37,7 @@ export function SegmentedTabs<T extends string = string>({
   onValueChange,
   ariaLabel,
   size = "sm",
+  fullWidth = false,
   className,
 }: SegmentedTabsProps<T>) {
   const layoutId = useId();
@@ -55,7 +58,10 @@ export function SegmentedTabs<T extends string = string>({
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex w-fit max-w-full items-center overflow-x-auto border border-[var(--sf-line-strong,rgba(255,255,255,0.1))] bg-[var(--sf-inset,var(--muted))] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        fullWidth
+          ? "grid w-full grid-flow-col auto-cols-fr items-center"
+          : "inline-flex w-fit max-w-full items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        "border border-[var(--sf-line-strong,rgba(255,255,255,0.1))] bg-[var(--sf-inset,var(--muted))] p-0.5",
         trackRadius,
         className,
       )}
@@ -70,7 +76,8 @@ export function SegmentedTabs<T extends string = string>({
             aria-selected={selected}
             onClick={() => onValueChange(item.id)}
             className={cn(
-              "relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-selected:text-foreground",
+              "relative inline-flex cursor-pointer items-center justify-center gap-1.5 font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-selected:text-foreground",
+              fullWidth ? "w-full min-w-0 px-2" : "shrink-0",
               thumbRadius,
               btnHeight,
             )}

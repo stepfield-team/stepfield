@@ -8,6 +8,7 @@ import type {
 import {
   Badge,
   Button,
+  Input,
   SegmentedTabs,
   Select,
   SelectContent,
@@ -16,20 +17,28 @@ import {
   SelectValue,
   Skeleton,
 } from "@stepfield/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Cpu,
   ExternalLink,
   HardDrive,
   Network,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
-  Trash2,
+  RotateCcw,
   Unlink,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Search from "reicon-react/icons/Search";
 import {
   MiniGlowSparkline,
   QuotaRunwayBar,
@@ -45,8 +54,17 @@ import {
 } from "~/components/framework-marks";
 import { BrandMark, type BrandMarkId } from "~/components/provider-marks";
 import { StatusPill, formatRelative } from "~/components/ui";
+import { WorkspaceLink } from "~/components/workspace-link";
 import { api } from "~/lib/api";
 import { CONSOLE_CONFIG } from "~/lib/config";
+import {
+  formatLogMessagePreview,
+  formatTimestampCompact,
+  levelBadgeTone,
+  prettyFormatLog,
+  statusBadgeTone,
+} from "~/lib/log-format";
+import { buildProjectPath } from "~/lib/workspace-routes";
 
 export type DrawerTab = "metrics" | "deployments" | "logs" | "details";
 
@@ -77,9 +95,21 @@ interface LiveStreamStatus {
   serviceStatus: string;
 }
 
+type LogLevelFilter = "all" | "info" | "warn" | "error";
+type LogRangeFilter = "1h" | "6h" | "24h" | "7d";
+
+const LOG_RANGE_OPTIONS: ReadonlyArray<{ id: LogRangeFilter; label: string }> = [
+  { id: "1h", label: "1h" },
+  { id: "6h", label: "6h" },
+  { id: "24h", label: "24h" },
+  { id: "7d", label: "7d" },
+];
+
 export function ServiceInspectorDrawer({
   orgId,
+  orgSlug,
   projectId,
+  projectSlug,
   node,
   isOpen = true,
   initialTab,
@@ -93,7 +123,9 @@ export function ServiceInspectorDrawer({
   onNotice,
 }: {
   orgId: string;
+  orgSlug?: string;
   projectId: string;
+  projectSlug?: string;
   node: BoardNode;
   isOpen?: boolean;
   initialTab?: DrawerTab;
@@ -107,8 +139,6 @@ export function ServiceInspectorDrawer({
   onNotice: (notice: { kind: "ok" | "error"; text: string }) => void;
 }) {
   const queryClient = useQueryClient();
-  const logViewportRef = useRef<HTMLDivElement>(null);
-  const stickToBottomRef = useRef(true);
 
   const providerLabel = PROVIDER_LABELS[node.provider] ?? node.provider;
   const [tab, setTab] = useState<DrawerTab>("metrics");
@@ -124,20 +154,61 @@ export function ServiceInspectorDrawer({
   const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "error">(
     "idle",
   );
+  const [streamPaused, setStreamPaused] = useState(false);
   const [streamNonce, setStreamNonce] = useState(0);
   const [liveStatus, setLiveStatus] = useState<LiveStreamStatus | null>(null);
+  const [logSearch, setLogSearch] = useState("");
+  const [debouncedLogSearch, setDebouncedLogSearch] = useState("");
+  const [logLevel, setLogLevel] = useState<LogLevelFilter>("all");
+  const [logRange, setLogRange] = useState<LogRangeFilter>("24h");
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedLogSearch(logSearch.trim());
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [logSearch]);
 
   useEffect(() => {
     setStreamedLogs([]);
     setLiveStatus(null);
     setStreamState("idle");
-    stickToBottomRef.current = true;
+    setStreamPaused(false);
+    setExpandedLogId(null);
+    setLogSearch("");
+    setDebouncedLogSearch("");
+    setLogLevel("all");
   }, [node.id]);
 
   useEffect(() => {
     if (!initialTab || initialTabNonce <= 0) return;
     setTab(initialTab);
   }, [initialTab, initialTabNonce]);
+
+  const logsHistoryQuery = useQuery({
+    queryKey: [
+      "service-drawer-logs",
+      orgId,
+      projectId,
+      node.id,
+      logRange,
+      logLevel,
+      debouncedLogSearch,
+    ],
+    queryFn: () =>
+      api.listLogs(orgId, projectId, {
+        serviceId: node.id,
+        range: logRange,
+        level: logLevel === "all" ? null : logLevel,
+        search: debouncedLogSearch || null,
+        pageSize: 100,
+      }),
+    enabled: Boolean(isOpen && orgId && node.id && tab === "logs"),
+    placeholderData: keepPreviousData,
+    staleTime: 10_000,
+  });
 
   const isActiveBuild =
     node.latestDeploymentStatus === "building" ||
@@ -151,6 +222,7 @@ export function ServiceInspectorDrawer({
 
   const shouldStreamLogs = Boolean(
     isOpen &&
+      !streamPaused &&
       orgId &&
       projectId &&
       node.id &&
@@ -227,21 +299,76 @@ export function ServiceInspectorDrawer({
     };
   }, [shouldStreamLogs, projectId, node.id, orgId, queryClient, streamNonce]);
 
-  useEffect(() => {
-    if (tab !== "logs" || !stickToBottomRef.current) return;
-    const el = logViewportRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [streamedLogs, tab]);
-
   const serviceDeps = projectDeployments.filter((d) => d.serviceId === node.id);
+
+  // Merge indexed/retained logs from `/logs` with live SSE stream updates (newest-first, deduped).
+  const mergedLogs = useMemo(() => {
+    const historyItems = logsHistoryQuery.data?.items ?? [];
+    const byKey = new Map<string, LogEntry>();
+    const seenFp = new Set<string>();
+
+    const pushItem = (entry: LogEntry) => {
+      const fp = `${entry.timestamp.slice(0, 19)}|${entry.message.slice(0, 160)}`;
+      if (byKey.has(entry.id) || seenFp.has(fp)) return;
+      byKey.set(entry.id, entry);
+      seenFp.add(fp);
+    };
+
+    // Prefer ClickHouse / `/logs` records first for richer HTTP route/status metadata,
+    // then layer newer live-streamed entries on top.
+    for (const entry of historyItems) pushItem(entry);
+    for (const entry of streamedLogs) pushItem(entry);
+
+    const needle = debouncedLogSearch.toLowerCase();
+    return Array.from(byKey.values())
+      .filter((entry) => {
+        if (logLevel !== "all" && entry.level !== logLevel) return false;
+        if (needle) {
+          const hay = [
+            entry.message,
+            entry.routePattern ?? "",
+            entry.method ?? "",
+            entry.statusCode != null ? String(entry.statusCode) : "",
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0))
+      .slice(0, 150);
+  }, [logsHistoryQuery.data?.items, streamedLogs, logLevel, debouncedLogSearch]);
+
+  const logCounts = logsHistoryQuery.data?.countsByLevel ?? {
+    all: mergedLogs.length,
+    info: mergedLogs.filter((l) => l.level === "info").length,
+    warn: mergedLogs.filter((l) => l.level === "warn").length,
+    error: mergedLogs.filter((l) => l.level === "error").length,
+  };
+
   const latestFailureLog = useMemo(() => {
     for (let i = streamedLogs.length - 1; i >= 0; i--) {
       if (streamedLogs[i]!.level === "error") return streamedLogs[i]!;
     }
+    const hist = logsHistoryQuery.data?.items ?? [];
+    for (let i = 0; i < hist.length; i++) {
+      if (hist[i]!.level === "error") return hist[i]!;
+    }
     return null;
-  }, [streamedLogs]);
+  }, [streamedLogs, logsHistoryQuery.data?.items]);
+
+  const hasLogFilters = Boolean(logSearch.trim() || logLevel !== "all" || logRange !== "24h");
+  const fullLogsHref =
+    orgSlug && projectSlug
+      ? `${buildProjectPath(orgSlug, projectSlug, "logs")}?service=${encodeURIComponent(node.id)}`
+      : null;
+
+  async function copyLogEntry(entry: LogEntry) {
+    await navigator.clipboard.writeText(prettyFormatLog(entry.message));
+    setCopiedLogId(entry.id);
+    window.setTimeout(() => setCopiedLogId(null), 1500);
+  }
 
   const unlinkMutation = useMutation({
     mutationFn: () => api.removeBoardService(projectId, node.id, orgId),
@@ -326,7 +453,7 @@ export function ServiceInspectorDrawer({
   return (
     <aside
       aria-label={`Inspect ${node.label}`}
-      className="flex h-full w-full flex-col border-l border-sf-line bg-sf-panel sm:w-96"
+      className="flex h-full w-full flex-col border-l border-sf-line bg-sf-panel sm:w-108"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-3 border-b border-sf-line px-4 py-3.5">
@@ -414,14 +541,14 @@ export function ServiceInspectorDrawer({
         </div>
       ) : null}
 
-      {/* Tabs */}
+      {/* Tabs — full end-to-end width */}
       <div className="border-b border-sf-line px-4 py-2.5">
         <SegmentedTabs
           ariaLabel="Service inspector sections"
           size="xs"
+          fullWidth
           value={tab}
           onValueChange={setTab}
-          className="w-full justify-between"
           items={[
             { id: "metrics", label: "Metrics" },
             { id: "deployments", label: "Deploys" },
@@ -667,85 +794,290 @@ export function ServiceInspectorDrawer({
             )}
           </div>
         ) : tab === "logs" ? (
-          <div className="flex h-full flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex h-full min-h-0 flex-col gap-2.5">
+            {/* Live status bar & quick actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span
-                  className={`size-2 rounded-full ${
-                    streamState === "live"
-                      ? "animate-pulse bg-status-ok"
-                      : streamState === "connecting"
-                        ? "bg-status-warn"
-                        : "bg-muted-foreground/50"
+                  className={`size-2 shrink-0 rounded-full ${
+                    streamPaused
+                      ? "bg-muted-foreground/45"
+                      : streamState === "live"
+                        ? "bg-status-ok"
+                        : streamState === "connecting"
+                          ? "bg-status-warn"
+                          : "bg-muted-foreground/50"
                   }`}
                 />
                 <span>
-                  {streamState === "live"
-                    ? "Streaming live"
-                    : streamState === "connecting"
-                      ? "Connecting stream…"
-                      : "Stream paused"}
+                  {streamPaused
+                    ? "Paused"
+                    : streamState === "live"
+                      ? "Streaming live"
+                      : streamState === "connecting"
+                        ? "Connecting…"
+                        : logsHistoryQuery.data?.source === "clickhouse"
+                          ? "Indexed logs"
+                          : "Ready"}
                 </span>
-              </span>
+                {mergedLogs.length > 0 ? (
+                  <span className="font-mono tabular-nums text-muted-foreground/80">
+                    · {mergedLogs.length}
+                  </span>
+                ) : null}
+              </div>
 
-              <div className="flex items-center gap-1.5">
-                {streamedLogs.length > 0 ? (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setStreamedLogs([])}
-                  >
-                    <Trash2 className="size-3" aria-hidden />
-                    Clear
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setStreamPaused((p) => !p)}
+                  aria-label={streamPaused ? "Resume live stream" : "Pause live stream"}
+                >
+                  {streamPaused ? (
+                    <Play className="size-3" aria-hidden />
+                  ) : (
+                    <Pause className="size-3" aria-hidden />
+                  )}
+                  <span>{streamPaused ? "Resume" : "Pause"}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    void logsHistoryQuery.refetch();
+                    if (streamPaused) setStreamPaused(false);
+                    setStreamNonce((n) => n + 1);
+                  }}
+                  aria-label="Refresh logs"
+                >
+                  <RefreshCw
+                    className={`size-3 ${logsHistoryQuery.isFetching ? "animate-spin" : ""}`}
+                    aria-hidden
+                  />
+                </Button>
+                {fullLogsHref ? (
+                  <Button asChild variant="secondary" size="xs">
+                    <WorkspaceLink href={fullLogsHref}>
+                      <span>Full logs</span>
+                      <ArrowUpRight className="size-3" aria-hidden />
+                    </WorkspaceLink>
                   </Button>
                 ) : null}
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => setStreamNonce((n) => n + 1)}
-                >
-                  <RefreshCw className="size-3" aria-hidden />
-                  Reconnect
-                </Button>
               </div>
             </div>
 
-            <div
-              ref={logViewportRef}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                stickToBottomRef.current =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 36;
-              }}
-              className="min-h-64 flex-1 overflow-y-auto rounded-xl border border-sf-line bg-sf-inset p-3 font-mono text-xs leading-relaxed"
-            >
-              {streamedLogs.length === 0 ? (
-                <p className="py-6 text-center text-muted-foreground">
-                  {streamState === "connecting"
-                    ? `Connecting to ${providerLabel} log stream…`
-                    : `No build or runtime logs returned by ${providerLabel} yet.`}
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {streamedLogs.map((log) => (
-                    <p key={log.id} className="break-words text-foreground/90">
-                      <span className="text-muted-foreground">
-                        {log.timestamp.slice(11, 19)}{" "}
-                      </span>
-                      <span
-                        className={
-                          log.level === "error"
-                            ? "text-status-alert"
-                            : log.level === "warn"
-                              ? "text-status-warn"
-                              : ""
-                        }
-                      >
-                        {log.message}
-                      </span>
-                    </p>
+            {/* Search + Range + Level Filter */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <Search
+                    size={13}
+                    weight="Outline"
+                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <Input
+                    type="search"
+                    size="sm"
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="Search logs, routes, errors…"
+                    className="pl-7"
+                    aria-label="Search service logs"
+                  />
+                </div>
+                <Select
+                  value={logRange}
+                  onValueChange={(v) => setLogRange(v as LogRangeFilter)}
+                >
+                  <SelectTrigger size="sm" className="w-20 shrink-0" aria-label="Log time range">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {LOG_RANGE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <SegmentedTabs
+                ariaLabel="Filter logs by severity"
+                size="xs"
+                fullWidth
+                value={logLevel}
+                onValueChange={setLogLevel}
+                items={[
+                  { id: "all", label: "All", count: logCounts.all },
+                  { id: "info", label: "Info", count: logCounts.info },
+                  { id: "warn", label: "Warn", count: logCounts.warn },
+                  { id: "error", label: "Error", count: logCounts.error },
+                ]}
+              />
+            </div>
+
+            {/* Log Entries Stream */}
+            <div className="min-h-64 flex-1 overflow-y-auto rounded-xl border border-sf-line bg-sf-inset">
+              {logsHistoryQuery.isLoading && mergedLogs.length === 0 ? (
+                <div className="divide-y divide-sf-line p-2">
+                  {[0, 1, 2, 3, 4].map((i) => (
+                    <div key={i} className="space-y-1.5 px-2 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <Skeleton className="h-3 w-14 rounded" delayMs={i * 45} />
+                        <Skeleton className="h-4 w-10 rounded" delayMs={i * 45 + 20} />
+                        <Skeleton className="h-3 w-24 rounded" delayMs={i * 45 + 35} />
+                      </div>
+                      <Skeleton className="h-3 w-full rounded" delayMs={i * 45 + 50} />
+                    </div>
                   ))}
                 </div>
+              ) : mergedLogs.length === 0 ? (
+                <div className="flex flex-col items-center justify-center px-4 py-10 text-center">
+                  <p className="text-[13px] font-medium text-foreground">
+                    {hasLogFilters
+                      ? "No matching logs"
+                      : streamState === "connecting"
+                        ? `Fetching ${providerLabel} logs…`
+                        : "No logs collected yet"}
+                  </p>
+                  <p className="mt-1 max-w-[32ch] text-xs text-muted-foreground">
+                    {hasLogFilters
+                      ? "Try widening the time window or clearing your search and level filters."
+                      : `No runtime or build logs have been indexed for ${node.label} in the last ${logRange}.`}
+                  </p>
+                  {hasLogFilters ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      className="mt-3"
+                      onClick={() => {
+                        setLogSearch("");
+                        setDebouncedLogSearch("");
+                        setLogLevel("all");
+                        setLogRange("24h");
+                      }}
+                    >
+                      <RotateCcw className="size-3" aria-hidden />
+                      Reset filters
+                    </Button>
+                  ) : null}
+                </div>
+              ) : (
+                <ul className="divide-y divide-sf-line font-mono text-xs">
+                  {mergedLogs.map((log) => {
+                    const isExpanded = expandedLogId === log.id;
+                    const { time, date } = formatTimestampCompact(log.timestamp);
+                    const preview = formatLogMessagePreview(log.message);
+                    const levelShort =
+                      log.level === "error" ? "ERR" : log.level === "warn" ? "WRN" : "INF";
+
+                    return (
+                      <li key={log.id} className={isExpanded ? "bg-sf-panel/75" : ""}>
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          onClick={() => setExpandedLogId(isExpanded ? null : log.id)}
+                          className="flex w-full cursor-pointer flex-col gap-1.5 px-3 py-2.5 text-left transition-colors hover:bg-sf-hover/70 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {isExpanded ? (
+                                <ChevronDown
+                                  className="size-3 shrink-0 text-muted-foreground"
+                                  aria-hidden
+                                />
+                              ) : (
+                                <ChevronRight
+                                  className="size-3 shrink-0 text-muted-foreground"
+                                  aria-hidden
+                                />
+                              )}
+                              <span
+                                title={log.timestamp}
+                                className="shrink-0 tabular-nums text-muted-foreground"
+                              >
+                                {time}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded border px-1.5 py-0.5 font-sans text-xs/none font-medium ${levelBadgeTone(
+                                  log.level,
+                                )}`}
+                              >
+                                {levelShort}
+                              </span>
+                              {typeof log.statusCode === "number" ? (
+                                <span
+                                  className={`shrink-0 rounded border px-1.5 py-0.5 text-xs/none tabular-nums ${statusBadgeTone(
+                                    log.statusCode,
+                                  )}`}
+                                >
+                                  {log.statusCode}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            {typeof log.durationMs === "number" ? (
+                              <span className="shrink-0 tabular-nums text-muted-foreground">
+                                {Math.round(log.durationMs)}ms
+                              </span>
+                            ) : date ? (
+                              <span className="shrink-0 text-muted-foreground/75">{date}</span>
+                            ) : null}
+                          </div>
+
+                          {log.routePattern ? (
+                            <p className="truncate pl-4.5 text-xs text-accent-ink">
+                              {log.method ? `${log.method} ` : ""}
+                              {log.routePattern}
+                            </p>
+                          ) : null}
+
+                          <p
+                            className={`pl-4.5 break-words text-xs/relaxed ${
+                              isExpanded ? "" : "line-clamp-2"
+                            } ${
+                              log.level === "error"
+                                ? "text-status-alert"
+                                : log.level === "warn"
+                                  ? "text-status-warn"
+                                  : "text-foreground/90"
+                            }`}
+                          >
+                            {preview}
+                          </p>
+                        </button>
+
+                        {isExpanded ? (
+                          <div className="border-t border-sf-line bg-background/70 px-3 py-2.5 font-sans">
+                            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                              <span className="truncate font-mono">
+                                {date} · {time} UTC
+                              </span>
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => void copyLogEntry(log)}
+                              >
+                                {copiedLogId === log.id ? (
+                                  <Check className="size-3 text-status-ok" aria-hidden />
+                                ) : (
+                                  <Copy className="size-3" aria-hidden />
+                                )}
+                                <span>{copiedLogId === log.id ? "Copied" : "Copy"}</span>
+                              </Button>
+                            </div>
+                            <pre className="max-h-56 overflow-auto rounded-lg border border-sf-line bg-sf-inset p-2.5 font-mono text-xs/relaxed whitespace-pre-wrap break-all text-foreground">
+                              {prettyFormatLog(log.message)}
+                            </pre>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </div>
           </div>

@@ -437,3 +437,166 @@ export async function listGitHubRepos(
     pushedAt: repo.pushed_at ?? null,
   }));
 }
+
+export interface GitHubCommitFileChange {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  previousFilename: string | null;
+  patchPreview: string | null;
+  patchRedacted: boolean;
+}
+
+export interface GitHubCommitPullRequest {
+  number: number;
+  title: string;
+  state: string;
+  htmlUrl: string;
+  mergedAt: string | null;
+}
+
+export interface GitHubCommitChanges {
+  repo: string;
+  sha: string;
+  shortSha: string;
+  message: string;
+  authorName: string | null;
+  authorLogin: string | null;
+  committedAt: string | null;
+  htmlUrl: string | null;
+  stats: {
+    total: number;
+    additions: number;
+    deletions: number;
+  };
+  pullRequests: GitHubCommitPullRequest[];
+  files: GitHubCommitFileChange[];
+  totalFileCount: number;
+  truncatedFiles: boolean;
+}
+
+const SENSITIVE_FILE_RE =
+  /(^|\/)(\.env($|\.)|.*secret.*|.*credential.*|.*private[_-]?key.*|id_rsa|id_ed25519)|\.(pem|key|p12|pfx|jks|keystore|kdbx)$/i;
+
+/**
+ * Strictly read-only commit inspection via GitHub REST API.
+ * Never returns patch text for environment/key/secret files and bounds
+ * per-file previews so AI/MCP payloads stay compact and safe.
+ */
+export async function getGitHubCommitChanges(
+  creds: ConnectorCredentials,
+  repoFullName: string,
+  commitSha: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GitHubCommitChanges | null> {
+  const cleanRepo = repoFullName.trim().replace(/^\/+|\/+$/g, "");
+  const cleanSha = commitSha.trim();
+  if (!cleanRepo.includes("/") || !/^[0-9a-f]{6,40}$/i.test(cleanSha)) {
+    return null;
+  }
+
+  const [owner, repo] = cleanRepo.split("/", 2);
+  if (!owner || !repo) return null;
+  const base = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(cleanSha)}`;
+
+  const [commitRes, pullsRes] = await Promise.all([
+    fetchImpl(base, { headers: ghHeaders(creds.token) }),
+    fetchImpl(`${base}/pulls?per_page=5`, { headers: ghHeaders(creds.token) }).catch(() => null),
+  ]);
+
+  if (!commitRes.ok) {
+    if (commitRes.status === 404 || commitRes.status === 422 || commitRes.status === 403) {
+      return null;
+    }
+    throw new Error(`GitHub commit lookup failed (${commitRes.status})`);
+  }
+
+  const payload = (await commitRes.json()) as {
+    sha?: string;
+    html_url?: string;
+    commit?: {
+      message?: string;
+      author?: { name?: string; date?: string };
+      committer?: { name?: string; date?: string };
+    };
+    author?: { login?: string } | null;
+    stats?: { total?: number; additions?: number; deletions?: number };
+    files?: Array<{
+      filename?: string;
+      status?: string;
+      additions?: number;
+      deletions?: number;
+      changes?: number;
+      previous_filename?: string;
+      patch?: string;
+    }>;
+  };
+
+  let pullRequests: GitHubCommitPullRequest[] = [];
+  if (pullsRes?.ok) {
+    try {
+      const rawPrs = (await pullsRes.json()) as Array<{
+        number?: number;
+        title?: string;
+        state?: string;
+        html_url?: string;
+        merged_at?: string | null;
+      }>;
+      if (Array.isArray(rawPrs)) {
+        pullRequests = rawPrs
+          .filter((pr) => typeof pr.number === "number" && typeof pr.title === "string")
+          .slice(0, 5)
+          .map((pr) => ({
+            number: pr.number!,
+            title: pr.title!.slice(0, 160),
+            state: pr.state ?? "closed",
+            htmlUrl: pr.html_url ?? "",
+            mergedAt: pr.merged_at ?? null,
+          }));
+      }
+    } catch {
+      // Best-effort PR lookup; ignore parse errors
+    }
+  }
+
+  const allFiles = Array.isArray(payload.files) ? payload.files : [];
+  const MAX_FILES = 40;
+  const files: GitHubCommitFileChange[] = allFiles.slice(0, MAX_FILES).map((file) => {
+    const filename = file.filename ?? "";
+    const sensitive = SENSITIVE_FILE_RE.test(filename);
+    const rawPatch = !sensitive && typeof file.patch === "string" ? file.patch : null;
+    return {
+      filename,
+      status: file.status ?? "modified",
+      additions: file.additions ?? 0,
+      deletions: file.deletions ?? 0,
+      changes: file.changes ?? (file.additions ?? 0) + (file.deletions ?? 0),
+      previousFilename: file.previous_filename ?? null,
+      patchPreview: rawPatch ? rawPatch.slice(0, 500) : null,
+      patchRedacted: sensitive,
+    };
+  });
+
+  const fullSha = payload.sha ?? cleanSha;
+  return {
+    repo: `${owner}/${repo}`,
+    sha: fullSha,
+    shortSha: fullSha.slice(0, 7),
+    message: (payload.commit?.message ?? "").slice(0, 600),
+    authorName: payload.commit?.author?.name ?? payload.commit?.committer?.name ?? null,
+    authorLogin: payload.author?.login ?? null,
+    committedAt: payload.commit?.author?.date ?? payload.commit?.committer?.date ?? null,
+    htmlUrl: payload.html_url ?? null,
+    stats: {
+      total: payload.stats?.total ?? 0,
+      additions: payload.stats?.additions ?? 0,
+      deletions: payload.stats?.deletions ?? 0,
+    },
+    pullRequests,
+    files,
+    totalFileCount: allFiles.length,
+    truncatedFiles: allFiles.length > MAX_FILES,
+  };
+}

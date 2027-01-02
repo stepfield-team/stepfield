@@ -870,7 +870,11 @@ function ServiceCard({
           : "Storage"
         : kind === "cache"
           ? "Memory"
-          : "Compute";
+          : kind === "dns"
+            ? "DNS"
+            : kind === "observability"
+              ? "Events"
+              : "Compute";
   const fallbackPerf =
     isDurableRunner(service) || kind === "worker"
       ? "Failed"
@@ -878,9 +882,11 @@ function ServiceCard({
         ? "Conns"
         : kind === "cache"
           ? "Hit rate"
-          : kind === "api" || kind === "proxy"
-            ? "p95"
-            : "Latency";
+          : kind === "dns" || kind === "observability"
+            ? "Status"
+            : kind === "api" || kind === "proxy"
+              ? "p95"
+              : "Latency";
   const needsAgentHint =
     service.provider === "coolify" &&
     (kind === "database" || kind === "db_proxy" || kind === "cache") &&

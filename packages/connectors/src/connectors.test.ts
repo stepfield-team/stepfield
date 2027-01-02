@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { PROVIDER_IDS } from "@stepfield/contracts";
 import { PROVIDER_CATALOG, getProviderCatalogEntry } from "./catalog";
 import { createCloudflareDnsConnector } from "./cloudflare-dns";
-import { createGitHubConnector } from "./github";
+import { createGitHubConnector, getGitHubCommitChanges } from "./github";
 import { getConnector } from "./index";
 import { normalizeRoutePattern, parseLogEndpointMetrics } from "./log-apm";
 import {
@@ -159,6 +159,72 @@ describe("GitHub connector", () => {
     assert.equal(deps[0]?.status, "building");
     assert.equal(deps[0]?.commitMessage, "fix: live builds");
     assert.equal(deps[1]?.externalDeploymentId, "gh-dep-501");
+  });
+
+  it("inspects commit changed files read-only while redacting .env and key file patches", async () => {
+    const result = await getGitHubCommitChanges(
+      { token: "ghp_test" },
+      "stepfield/api",
+      "abc1234567890",
+      async (url) => {
+        const target = String(url);
+        if (target.includes("/pulls")) {
+          return new Response(
+            JSON.stringify([
+              {
+                number: 42,
+                title: "Tune connection pool",
+                state: "closed",
+                html_url: "https://github.com/stepfield/api/pull/42",
+                merged_at: "2026-12-20T10:00:00Z",
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            sha: "abc1234567890deadbeef",
+            html_url: "https://github.com/stepfield/api/commit/abc1234",
+            commit: {
+              message: "fix: pool limit",
+              author: { name: "Abhas", date: "2026-12-20T09:55:00Z" },
+            },
+            author: { login: "abhas" },
+            stats: { total: 10, additions: 7, deletions: 3 },
+            files: [
+              {
+                filename: "src/db.ts",
+                status: "modified",
+                additions: 5,
+                deletions: 2,
+                changes: 7,
+                patch: "@@ -1,2 +1,5 @@\n+const max = 20;",
+              },
+              {
+                filename: ".env.production",
+                status: "modified",
+                additions: 2,
+                deletions: 1,
+                changes: 3,
+                patch: "+DATABASE_URL=postgres://secret@host/db",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    );
+
+    assert.ok(result);
+    assert.equal(result.shortSha, "abc1234");
+    assert.equal(result.pullRequests[0]?.number, 42);
+    assert.equal(result.files.length, 2);
+    assert.equal(result.files[0]?.patchRedacted, false);
+    assert.ok(result.files[0]?.patchPreview?.includes("max = 20"));
+    assert.equal(result.files[1]?.filename, ".env.production");
+    assert.equal(result.files[1]?.patchRedacted, true);
+    assert.equal(result.files[1]?.patchPreview, null);
   });
 });
 

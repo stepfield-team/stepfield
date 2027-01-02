@@ -61,10 +61,12 @@ export const ProjectSchema = z.object({
   counts: z
     .object({
       services: z.number().int(),
+      onlineServices: z.number().int().optional(),
       deployments: z.number().int(),
       openIncidents: z.number().int(),
     })
     .optional(),
+  providers: z.array(ProviderIdSchema).optional(),
   latestDeploymentStatus: z.string().nullable().optional(),
   latestDeploymentAt: z.string().nullable().optional(),
 });

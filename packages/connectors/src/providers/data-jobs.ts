@@ -1860,8 +1860,38 @@ export function createInngestConnector(
       });
     },
 
-    async tailLogs() {
-      return [];
+    async tailLogs(creds, options): Promise<ConnectorLogEntry[]> {
+      const limit = Math.min(options?.limit ?? 40, 50);
+      const runs = await this.listDeployments(creds, {
+        resourceId: options?.resourceId,
+        limit,
+      });
+      return runs.map((run) => {
+        const rawStatus =
+          typeof run.metadata.rawStatus === "string"
+            ? run.metadata.rawStatus
+            : run.status.toUpperCase();
+        const durMs =
+          typeof run.metadata.durationMs === "number"
+            ? run.metadata.durationMs
+            : run.finishedAt
+              ? Math.max(0, run.finishedAt.getTime() - run.startedAt.getTime())
+              : null;
+        const durSuffix = durMs !== null ? ` · ${Math.round(durMs)}ms` : "";
+        return {
+          id: `inngest-run-${run.externalDeploymentId}`,
+          timestamp: run.startedAt.toISOString(),
+          level:
+            run.status === "error"
+              ? "error"
+              : run.status === "canceled"
+                ? "warn"
+                : "info",
+          serviceName: run.serviceExternalId ?? options?.resourceId ?? "inngest",
+          deploymentId: run.externalDeploymentId,
+          message: `[${rawStatus}] ${run.commitMessage ?? "Inngest run"}${durSuffix} (${run.externalDeploymentId.slice(0, 12)})`,
+        };
+      });
     },
 
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {
@@ -2204,8 +2234,35 @@ export function createTriggerDevConnector(
       }));
     },
 
-    async tailLogs() {
-      return [];
+    async tailLogs(creds, options): Promise<ConnectorLogEntry[]> {
+      const limit = Math.min(options?.limit ?? 40, 50);
+      const runs = await this.listDeployments(creds, {
+        resourceId: options?.resourceId,
+        limit,
+      });
+      return runs.map((run) => {
+        const rawStatus =
+          typeof run.metadata.rawStatus === "string"
+            ? run.metadata.rawStatus
+            : run.status.toUpperCase();
+        const durMs = run.finishedAt
+          ? Math.max(0, run.finishedAt.getTime() - run.startedAt.getTime())
+          : null;
+        const durSuffix = durMs !== null ? ` · ${Math.round(durMs)}ms` : "";
+        return {
+          id: `trigger-run-${run.externalDeploymentId}`,
+          timestamp: run.startedAt.toISOString(),
+          level:
+            run.status === "error"
+              ? "error"
+              : run.status === "canceled"
+                ? "warn"
+                : "info",
+          serviceName: run.serviceExternalId ?? options?.resourceId ?? "trigger_dev",
+          deploymentId: run.externalDeploymentId,
+          message: `[${rawStatus}] ${run.commitMessage ?? "Trigger.dev run"}${durSuffix} (${run.externalDeploymentId.slice(0, 12)})`,
+        };
+      });
     },
 
     async fetchAnalytics(creds, options): Promise<ConnectorAnalyticsSample[]> {

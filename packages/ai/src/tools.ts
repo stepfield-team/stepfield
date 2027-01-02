@@ -5,17 +5,26 @@ import type {
   AiReviewPlanItem,
 } from "@stepfield/contracts/ai";
 import type { StepfieldDb } from "@stepfield/db/client";
-import { and, desc, eq, gte, inArray } from "@stepfield/db/operators";
+import { and, desc, eq, gte, inArray, ne } from "@stepfield/db/operators";
 import {
   deployments,
   incidents,
+  monitors,
   projects,
   projectServices,
+  serviceEdges,
   services,
+  spendSnapshots,
   syntheticProbes,
 } from "@stepfield/db/schema";
 import { escapePromLabel, escapePromRegex, type StepfieldTelemetryEngine } from "@stepfield/telemetry";
 import { sanitizeToolOutput } from "./redactor";
+
+export interface CommitChangesLookupResult {
+  found: boolean;
+  commit?: Record<string, unknown>;
+  reason?: string;
+}
 
 export interface StepfieldToolContext {
   db: StepfieldDb;
@@ -23,6 +32,20 @@ export interface StepfieldToolContext {
   organizationId: string;
   orgSlug: string;
   projectId: string | null;
+  fetchCommitChanges?: (args: {
+    commitSha: string;
+    projectId?: string | null;
+    repo?: string | null;
+  }) => Promise<CommitChangesLookupResult>;
+  fetchServiceMetrics?: (args: {
+    serviceId: string;
+    range: "24h" | "7d" | "14d" | "30d";
+  }) => Promise<Record<string, unknown> | null>;
+  fetchAnalyticsSummary?: (args: {
+    range: "24h" | "7d" | "14d" | "30d";
+    projectId?: string | null;
+    layer?: "overview" | "api" | "frontend" | "database" | "cache" | "jobs";
+  }) => Promise<Record<string, unknown> | null>;
 }
 
 export interface StepfieldToolDefinition {
@@ -57,7 +80,7 @@ export const STEPFIELD_READ_ONLY_TOOL_DEFS: readonly StepfieldToolDefinition[] =
   {
     name: "get_topology",
     description:
-      "Returns mapped read-only services, providers, status, regions, and URLs for the organization or active project.",
+      "Returns mapped read-only services, providers, status/health reasons, URLs, regions, latest commit SHAs, and dependency graph edges (blast radius) for the organization or active project.",
     parameters: {
       type: "object",
       properties: {
@@ -254,7 +277,7 @@ export const STEPFIELD_READ_ONLY_TOOL_DEFS: readonly StepfieldToolDefinition[] =
   {
     name: "query_metrics",
     description:
-      "Queries bounded VictoriaMetrics time-series using allowlisted infrastructure, HTTP, database, cache, and job templates.",
+      "Queries bounded VictoriaMetrics time-series using allowlisted compute, HTTP, database, cache, job, and synthetic probe templates.",
     parameters: {
       type: "object",
       properties: {
@@ -266,12 +289,18 @@ export const STEPFIELD_READ_ONLY_TOOL_DEFS: readonly StepfieldToolDefinition[] =
             "disk_pct",
             "http_rps",
             "http_5xx_rate",
+            "http_p95_ms",
             "db_connections",
             "db_cache_hit",
             "db_deadlocks",
+            "db_storage_bytes",
             "cache_hit_pct",
             "cache_ops",
+            "cache_p99_ms",
             "jobs_failed",
+            "jobs_queued",
+            "synthetic_ttfb_ms",
+            "synthetic_uptime_pct",
           ],
           description: "Allowlisted canonical metric template",
         },
@@ -284,6 +313,24 @@ export const STEPFIELD_READ_ONLY_TOOL_DEFS: readonly StepfieldToolDefinition[] =
         },
       },
       required: ["metric"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_service_metrics",
+    description:
+      "Deep-dives a single service's telemetry: compute/DB/cache time-series summary, HTTP endpoints, active spike incidents, and provider-specific diagnostics (e.g., Upstash top/slow commands, Inngest registered functions, health reason).",
+    parameters: {
+      type: "object",
+      properties: {
+        serviceId: { type: "string", description: "Target service ID from get_topology" },
+        range: {
+          type: "string",
+          enum: ["24h", "7d", "14d", "30d"],
+          description: "Time window for metrics (default 24h)",
+        },
+      },
+      required: ["serviceId"],
       additionalProperties: false,
     },
   },
@@ -305,6 +352,26 @@ export const STEPFIELD_READ_ONLY_TOOL_DEFS: readonly StepfieldToolDefinition[] =
           description: "Comparison window in hours around the release (default 6)",
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_commit_changes",
+    description:
+      "Inspects changed files, additions/deletions, commit message, author, associated PRs, and redacted diff previews for a deployed Git commit SHA via strictly read-only GitHub API. Sensitive secret/env file patches are never returned.",
+    parameters: {
+      type: "object",
+      properties: {
+        commitSha: {
+          type: "string",
+          description: "6-to-40 character hex commit SHA from a deployment or incident",
+        },
+        repo: {
+          type: "string",
+          description: "Optional owner/repo override if the commit spans multiple repositories",
+        },
+      },
+      required: ["commitSha"],
       additionalProperties: false,
     },
   },
@@ -359,6 +426,37 @@ export const STEPFIELD_READ_ONLY_TOOL_DEFS: readonly StepfieldToolDefinition[] =
           description: "Lookback window in hours (default 24)",
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_analytics_summary",
+    description:
+      "Returns a unified production analytics snapshot: KPIs, DORA delivery metrics, active telemetry spikes, risk radar, provider notices, and compact HTTP/DB/cache/jobs/synthetic/compute summaries across the workspace or a project.",
+    parameters: {
+      type: "object",
+      properties: {
+        range: {
+          type: "string",
+          enum: ["24h", "7d", "14d", "30d"],
+          description: "Analytics lookback range (default 7d)",
+        },
+        layer: {
+          type: "string",
+          enum: ["overview", "api", "frontend", "database", "cache", "jobs"],
+          description: "Optional infrastructure layer focus",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_spend_summary",
+    description:
+      "Returns cross-provider infrastructure spend snapshots, plan tiers, overages, and quota meters for the workspace or active project.",
+    parameters: {
+      type: "object",
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -457,12 +555,18 @@ const ALLOWLISTED_METRIC_TEMPLATES: Readonly<Record<string, { label: string; uni
     unit: "%",
     build: (s) => `(sum(sf_http_5xx{${s}}) / clamp_min(sum(sf_http_requests{${s}}), 1)) * 100`,
   },
+  http_p95_ms: { label: "HTTP p95 latency", unit: "ms", build: (s) => `avg(sf_http_p95_ms{${s}})` },
   db_connections: { label: "DB active connections", unit: "conn", build: (s) => `sum(sf_db_connections_active{${s}})` },
   db_cache_hit: { label: "DB cache hit ratio", unit: "%", build: (s) => `avg(sf_db_cache_hit_pct{${s}})` },
   db_deadlocks: { label: "DB deadlocks", unit: "locks", build: (s) => `sum(sf_db_deadlocks{${s}})` },
+  db_storage_bytes: { label: "DB storage bytes", unit: "bytes", build: (s) => `max(sf_db_storage_bytes{${s}})` },
   cache_hit_pct: { label: "Cache hit ratio", unit: "%", build: (s) => `avg(sf_cache_hit_pct{${s}})` },
   cache_ops: { label: "Cache ops", unit: "ops", build: (s) => `sum(sf_cache_ops{${s}})` },
+  cache_p99_ms: { label: "Cache p99 latency", unit: "ms", build: (s) => `max(sf_cache_latency_p99_ms{${s}})` },
   jobs_failed: { label: "Failed background jobs", unit: "jobs", build: (s) => `sum(sf_jobs_failed{${s}})` },
+  jobs_queued: { label: "Queued background jobs", unit: "jobs", build: (s) => `sum(sf_jobs_queued{${s}})` },
+  synthetic_ttfb_ms: { label: "Synthetic probe TTFB", unit: "ms", build: (s) => `avg(sf_synthetic_ttfb_ms{${s}})` },
+  synthetic_uptime_pct: { label: "Synthetic uptime", unit: "%", build: (s) => `avg(sf_synthetic_uptime_pct{${s}})` },
 };
 
 function buildVmSelector(
@@ -639,6 +743,37 @@ export async function executeReadOnlyTool(
       const healthy = rows.filter((s) => s.status === "healthy").length;
       const degradedOrDown = rows.filter((s) => s.status === "degraded" || s.status === "down");
 
+      const edgeRows = await ctx.db
+        .select({
+          projectId: serviceEdges.projectId,
+          sourceServiceId: serviceEdges.sourceServiceId,
+          targetServiceId: serviceEdges.targetServiceId,
+          edgeKind: serviceEdges.edgeKind,
+        })
+        .from(serviceEdges)
+        .where(
+          requestedProjectId
+            ? and(
+                eq(serviceEdges.organizationId, ctx.organizationId),
+                eq(serviceEdges.projectId, requestedProjectId),
+              )
+            : eq(serviceEdges.organizationId, ctx.organizationId),
+        )
+        .limit(120);
+
+      const svcNameById = new Map(rows.map((s) => [s.id, s.name]));
+      const visibleIds = new Set(rows.map((s) => s.id));
+      const edges = edgeRows
+        .filter((e) => visibleIds.has(e.sourceServiceId) && visibleIds.has(e.targetServiceId))
+        .map((e) => ({
+          projectId: e.projectId,
+          sourceServiceId: e.sourceServiceId,
+          sourceName: svcNameById.get(e.sourceServiceId) ?? e.sourceServiceId,
+          targetServiceId: e.targetServiceId,
+          targetName: svcNameById.get(e.targetServiceId) ?? e.targetServiceId,
+          edgeKind: e.edgeKind,
+        }));
+
       for (const svc of degradedOrDown.slice(0, 3)) {
         citations.push({
           label: `${svc.name} (${svc.status})`,
@@ -651,22 +786,34 @@ export async function executeReadOnlyTool(
         totalServices: rows.length,
         healthyServices: healthy,
         unhealthyServices: degradedOrDown.length,
-        services: rows.map((s) => ({
-          id: s.id,
-          name: s.name,
-          provider: s.provider,
-          kind: s.kind,
-          status: s.status,
-          region: s.region,
-          url: s.url,
-          lastSeenAt: s.lastSeenAt.toISOString(),
-        })),
+        edgeCount: edges.length,
+        services: rows.map((s) => {
+          const meta = (s.metadata ?? {}) as Record<string, unknown>;
+          return {
+            id: s.id,
+            projectId: s.projectId,
+            name: s.name,
+            provider: s.provider,
+            kind: s.kind,
+            status: s.status,
+            healthCode: typeof meta.healthCode === "string" ? meta.healthCode : null,
+            healthReason: typeof meta.healthReason === "string" ? meta.healthReason : null,
+            framework: typeof meta.framework === "string" ? meta.framework : null,
+            rootDirectory: typeof meta.rootDirectory === "string" ? meta.rootDirectory : null,
+            latestCommitSha:
+              typeof meta.latestCommitSha === "string" ? meta.latestCommitSha.slice(0, 7) : null,
+            region: s.region,
+            url: s.url,
+            lastSeenAt: s.lastSeenAt.toISOString(),
+          };
+        }),
+        edges,
       });
 
       return {
         toolName,
         args: rawArgs,
-        summary: `${healthy}/${rows.length} services healthy`,
+        summary: `${healthy}/${rows.length} services healthy · ${edges.length} edge(s)`,
         inputPreview,
         outputLines: rows
           .slice(0, 6)
@@ -686,7 +833,10 @@ export async function executeReadOnlyTool(
           : null;
       const scopedIds = await resolveScopedServiceIds(ctx);
 
-      const conds = [eq(deployments.organizationId, ctx.organizationId)];
+      const conds = [
+        eq(deployments.organizationId, ctx.organizationId),
+        ne(deployments.origin, "legacy_unscoped"),
+      ];
       if (statusFilter) conds.push(eq(deployments.status, statusFilter));
       if (scopedIds !== null) {
         if (scopedIds.length === 0) {
@@ -706,12 +856,20 @@ export async function executeReadOnlyTool(
         conds.push(inArray(deployments.serviceId, scopedIds));
       }
 
-      const rows = await ctx.db
-        .select()
-        .from(deployments)
-        .where(and(...conds))
-        .orderBy(desc(deployments.startedAt))
-        .limit(limit);
+      const [rows, svcRows] = await Promise.all([
+        ctx.db
+          .select()
+          .from(deployments)
+          .where(and(...conds))
+          .orderBy(desc(deployments.startedAt))
+          .limit(limit),
+        ctx.db
+          .select({ id: services.id, name: services.name })
+          .from(services)
+          .where(eq(services.organizationId, ctx.organizationId))
+          .limit(100),
+      ]);
+      const svcNameById = new Map(svcRows.map((s) => [s.id, s.name]));
 
       if (rows.length > 0) {
         citations.push({
@@ -727,11 +885,14 @@ export async function executeReadOnlyTool(
         failedCount,
         deployments: rows.map((d) => ({
           id: d.id,
+          serviceId: d.serviceId,
+          serviceName: d.serviceId ? (svcNameById.get(d.serviceId) ?? null) : null,
           provider: d.provider,
           environment: d.environment,
           status: d.status,
           commitSha: d.commitSha?.slice(0, 7) ?? null,
           commitMessage: d.commitMessage,
+          durationMs: d.durationMs,
           url: d.url,
           startedAt: d.startedAt.toISOString(),
           finishedAt: d.finishedAt?.toISOString() ?? null,
@@ -1305,6 +1466,223 @@ export async function executeReadOnlyTool(
       };
     }
 
+    if (toolName === "get_service_metrics") {
+      const serviceId =
+        typeof rawArgs.serviceId === "string" ? rawArgs.serviceId.trim() : "";
+      if (!serviceId) {
+        return {
+          toolName,
+          args: rawArgs,
+          summary: "Missing serviceId",
+          inputPreview,
+          outputLines: ["Provide a serviceId from get_topology."],
+          serialized: JSON.stringify({ error: "Missing required serviceId." }),
+          citations,
+          durationMs: Date.now() - started,
+          ok: false,
+        };
+      }
+      const rangeRaw = typeof rawArgs.range === "string" ? rawArgs.range : "24h";
+      const range: "24h" | "7d" | "14d" | "30d" =
+        rangeRaw === "7d" || rangeRaw === "14d" || rangeRaw === "30d" ? rangeRaw : "24h";
+
+      const [svc] = await ctx.db
+        .select()
+        .from(services)
+        .where(
+          and(
+            eq(services.organizationId, ctx.organizationId),
+            eq(services.id, serviceId),
+          ),
+        )
+        .limit(1);
+
+      if (!svc) {
+        return {
+          toolName,
+          args: rawArgs,
+          summary: "Service not found",
+          inputPreview,
+          outputLines: [`No service with id "${serviceId}" in this workspace.`],
+          serialized: JSON.stringify({ error: "Service not found in this workspace." }),
+          citations,
+          durationMs: Date.now() - started,
+          ok: false,
+        };
+      }
+
+      const detail = ctx.fetchServiceMetrics
+        ? await ctx.fetchServiceMetrics({ serviceId, range }).catch(() => null)
+        : null;
+
+      const meta = (svc.metadata ?? {}) as Record<string, unknown>;
+      const providerDiagnostics: Record<string, unknown> = {};
+      for (const key of [
+        "healthCode",
+        "healthReason",
+        "latestCommitSha",
+        "framework",
+        "rootDirectory",
+        "topCommands",
+        "slowCommands",
+        "luaScripts",
+        "registeredFunctions",
+        "accountUsage",
+        "throughputRpm",
+        "hitRatePct",
+        "memoryUsedBytes",
+        "memoryLimitBytes",
+        "storageUsedBytes",
+        "activeConnections",
+        "maxConnections",
+      ]) {
+        if (meta[key] !== undefined && meta[key] !== null) {
+          providerDiagnostics[key] = meta[key];
+        }
+      }
+
+      citations.push({
+        label: svc.name,
+        href: `/${ctx.orgSlug}/connections`,
+        kind: "service",
+      });
+
+      const compactDetail =
+        detail && typeof detail === "object"
+          ? {
+              ...detail,
+              series: Array.isArray((detail as { series?: unknown[] }).series)
+                ? (detail as { series: unknown[] }).series.slice(-16)
+                : undefined,
+            }
+          : null;
+
+      const safe = sanitizeToolOutput({
+        service: {
+          id: svc.id,
+          name: svc.name,
+          provider: svc.provider,
+          kind: svc.kind,
+          status: svc.status,
+          region: svc.region,
+          url: svc.url,
+          lastSeenAt: svc.lastSeenAt.toISOString(),
+        },
+        range,
+        providerDiagnostics,
+        telemetryDetail: compactDetail,
+      });
+
+      return {
+        toolName,
+        args: rawArgs,
+        summary: `${svc.name} (${svc.provider} · ${svc.status}) metrics (${range})`,
+        inputPreview,
+        outputLines: [
+          `${svc.name} [${svc.provider}/${svc.kind}] status=${svc.status}`,
+          typeof meta.healthReason === "string" ? `health: ${meta.healthReason}` : `diagnostics keys: ${Object.keys(providerDiagnostics).length}`,
+        ],
+        serialized: safe.serialized,
+        citations,
+        durationMs: Date.now() - started,
+        ok: true,
+      };
+    }
+
+    if (toolName === "get_commit_changes") {
+      const commitSha =
+        typeof rawArgs.commitSha === "string" ? rawArgs.commitSha.trim() : "";
+      const repo =
+        typeof rawArgs.repo === "string" && rawArgs.repo.trim()
+          ? rawArgs.repo.trim()
+          : null;
+      if (!/^[0-9a-f]{6,40}$/i.test(commitSha)) {
+        return {
+          toolName,
+          args: rawArgs,
+          summary: "Invalid commitSha format",
+          inputPreview,
+          outputLines: ["Expected a 6-to-40 character hexadecimal commit SHA."],
+          serialized: JSON.stringify({ error: "Expected a 6-to-40 character hex commit SHA." }),
+          citations,
+          durationMs: Date.now() - started,
+          ok: false,
+        };
+      }
+      if (!ctx.fetchCommitChanges) {
+        const safe = sanitizeToolOutput({
+          found: false,
+          reason: "GitHub commit lookup is not wired in this runtime context.",
+        });
+        return {
+          toolName,
+          args: rawArgs,
+          summary: "Commit lookup unavailable",
+          inputPreview,
+          outputLines: ["GitHub commit lookup is not enabled in this runtime."],
+          serialized: safe.serialized,
+          citations,
+          durationMs: Date.now() - started,
+          ok: true,
+        };
+      }
+
+      const lookup = await ctx.fetchCommitChanges({
+        commitSha,
+        projectId: ctx.projectId,
+        repo,
+      });
+      if (!lookup.found || !lookup.commit) {
+        const safe = sanitizeToolOutput({
+          found: false,
+          commitSha,
+          reason: lookup.reason ?? "Commit not found in connected repositories.",
+        });
+        return {
+          toolName,
+          args: rawArgs,
+          summary: `Commit ${commitSha.slice(0, 7)} not found`,
+          inputPreview,
+          outputLines: [lookup.reason ?? "Commit not found in connected repositories."],
+          serialized: safe.serialized,
+          citations,
+          durationMs: Date.now() - started,
+          ok: true,
+        };
+      }
+
+      const commitObj = lookup.commit as {
+        repo?: string;
+        shortSha?: string;
+        message?: string;
+        stats?: { additions?: number; deletions?: number };
+        files?: Array<{ filename?: string; status?: string; additions?: number; deletions?: number }>;
+      };
+      const fileList = Array.isArray(commitObj.files) ? commitObj.files : [];
+      citations.push({
+        label: `Commit ${commitObj.shortSha ?? commitSha.slice(0, 7)}`,
+        href: `/${ctx.orgSlug}/deployments`,
+        kind: "deployment",
+      });
+      const safe = sanitizeToolOutput({ found: true, commit: lookup.commit });
+      return {
+        toolName,
+        args: rawArgs,
+        summary: `${commitObj.shortSha ?? commitSha.slice(0, 7)}: ${fileList.length} file(s) (+${commitObj.stats?.additions ?? 0}/-${commitObj.stats?.deletions ?? 0})`,
+        inputPreview,
+        outputLines: [
+          `${commitObj.repo ?? "repo"}@${commitObj.shortSha ?? commitSha.slice(0, 7)} — ${(commitObj.message ?? "").split("\n")[0]?.slice(0, 60)}`,
+          ...fileList
+            .slice(0, 5)
+            .map((f) => `${(f.status ?? "M").slice(0, 1).toUpperCase()} ${f.filename ?? ""} (+${f.additions ?? 0}/-${f.deletions ?? 0})`),
+        ],
+        serialized: safe.serialized,
+        citations,
+        durationMs: Date.now() - started,
+        ok: true,
+      };
+    }
+
     if (toolName === "get_release_diff") {
       const hours = Math.min(168, Math.max(1, Number(rawArgs.hours ?? 6) || 6));
       const scopedIds = await resolveScopedServiceIds(ctx);
@@ -1459,6 +1837,7 @@ export async function executeReadOnlyTool(
                 provider: services.provider,
                 kind: services.kind,
                 status: services.status,
+                metadata: services.metadata,
               })
               .from(services)
               .where(eq(services.organizationId, ctx.organizationId))
@@ -1472,6 +1851,7 @@ export async function executeReadOnlyTool(
                   provider: services.provider,
                   kind: services.kind,
                   status: services.status,
+                  metadata: services.metadata,
                 })
                 .from(services)
                 .where(
@@ -1481,6 +1861,27 @@ export async function executeReadOnlyTool(
                   ),
                 )
                 .limit(60);
+
+      const ruleRows = await ctx.db
+        .select({
+          id: monitors.id,
+          name: monitors.name,
+          state: monitors.state,
+          config: monitors.config,
+          lastSeen: monitors.lastSeen,
+          serviceId: projectServices.serviceId,
+          projectId: projectServices.projectId,
+        })
+        .from(monitors)
+        .innerJoin(projectServices, eq(monitors.linkId, projectServices.id))
+        .where(
+          and(
+            eq(monitors.organizationId, ctx.organizationId),
+            eq(monitors.kind, "rule"),
+            ...(ctx.projectId ? [eq(projectServices.projectId, ctx.projectId)] : []),
+          ),
+        )
+        .limit(40);
 
       const probeConds = [
         eq(syntheticProbes.organizationId, ctx.organizationId),
@@ -1543,18 +1944,46 @@ export async function executeReadOnlyTool(
 
       const failingProbes = probes.filter((p) => !p.ok).length;
       const tlsWarnings = probes.filter((p) => p.tlsWarning !== null).length;
+      const firingRules = ruleRows.filter((r) => r.state === "firing" || r.state === "alerting").length;
+      const svcNameMap = new Map(svcRows.map((s) => [s.id, s.name]));
+
       const safe = sanitizeToolOutput({
-        resources: svcRows.filter((s) => ["database", "cache", "queue", "worker"].includes(s.kind)),
+        resources: svcRows
+          .filter((s) => ["database", "db_proxy", "cache", "queue", "worker"].includes(s.kind))
+          .map((s) => {
+            const meta = (s.metadata ?? {}) as Record<string, unknown>;
+            return {
+              id: s.id,
+              name: s.name,
+              provider: s.provider,
+              kind: s.kind,
+              status: s.status,
+              healthReason: typeof meta.healthReason === "string" ? meta.healthReason : null,
+              slowCommandsCount: Array.isArray(meta.slowCommands) ? meta.slowCommands.length : undefined,
+              registeredFunctionsCount: Array.isArray(meta.registeredFunctions)
+                ? meta.registeredFunctions.length
+                : undefined,
+            };
+          }),
         syntheticProbes: probes,
+        alertRules: ruleRows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          state: r.state,
+          serviceId: r.serviceId,
+          serviceName: svcNameMap.get(r.serviceId) ?? null,
+          config: r.config,
+          lastSeen: r.lastSeen?.toISOString() ?? null,
+        })),
         metrics: vmMetrics,
       });
       return {
         toolName,
         args: rawArgs,
-        summary: `${probes.length} probe(s) (${failingProbes} failing, ${tlsWarnings} TLS warn)`,
+        summary: `${probes.length} probe(s) (${failingProbes} failing, ${tlsWarnings} TLS warn) · ${ruleRows.length} rule(s) (${firingRules} firing)`,
         inputPreview,
         outputLines: [
-          `Probes: ${probes.length - failingProbes}/${probes.length} ok · TLS warnings: ${tlsWarnings}`,
+          `Probes: ${probes.length - failingProbes}/${probes.length} ok · TLS warnings: ${tlsWarnings} · Alert rules: ${ruleRows.length} (${firingRules} firing)`,
           ...Object.entries(vmMetrics)
             .filter(([, v]) => v !== null)
             .map(([k, v]) => `${k}=${v}`),
@@ -1696,89 +2125,167 @@ export async function executeReadOnlyTool(
       const since = new Date(until.getTime() - hours * 3_600_000);
       const baselineSince = new Date(since.getTime() - hours * 3_600_000);
 
-      const [recentDeploys, routes, clusters, errSpans, probeRows] = await Promise.all([
-        ctx.db
-          .select({
-            id: deployments.id,
-            serviceId: deployments.serviceId,
-            provider: deployments.provider,
-            status: deployments.status,
-            commitSha: deployments.commitSha,
-            commitMessage: deployments.commitMessage,
-            startedAt: deployments.startedAt,
-          })
-          .from(deployments)
-          .where(
-            and(
-              eq(deployments.organizationId, ctx.organizationId),
-              ...(anchorServiceId
-                ? [eq(deployments.serviceId, anchorServiceId)]
-                : scopedIds && scopedIds.length > 0
-                  ? [inArray(deployments.serviceId, scopedIds)]
-                  : []),
-            ),
-          )
-          .orderBy(desc(deployments.startedAt))
-          .limit(6),
-        ctx.telemetry.clickhouse.isConfigured()
-          ? ctx.telemetry.clickhouse
-              .queryRouteStats({
-                orgId: ctx.organizationId,
-                serviceIds: anchorServiceId ? [anchorServiceId] : (scopedIds ?? undefined),
-                since,
-                until,
-                baselineSince,
-                limit: 8,
-              })
-              .catch(() => [])
-          : Promise.resolve([]),
-        ctx.telemetry.clickhouse.isConfigured()
-          ? ctx.telemetry.clickhouse
-              .queryErrorClusters({
-                orgId: ctx.organizationId,
-                projectId: ctx.projectId,
-                serviceId: anchorServiceId,
-                serviceIds: anchorServiceId ? undefined : (scopedIds ?? undefined),
-                since,
-                level: "error",
-                limit: 3,
-              })
-              .catch(() => [])
-          : Promise.resolve([]),
-        ctx.telemetry.clickhouse.isConfigured()
-          ? ctx.telemetry.clickhouse
-              .querySpans({
-                orgId: ctx.organizationId,
-                projectId: ctx.projectId,
-                serviceId: anchorServiceId ?? undefined,
-                serviceIds: anchorServiceId ? undefined : (scopedIds ?? undefined),
-                since,
-                route: focusRoute,
-                errorOnly: true,
-                limit: 5,
-              })
-              .catch(() => [])
-          : Promise.resolve([]),
-        ctx.db
-          .select({
-            serviceId: syntheticProbes.serviceId,
-            url: syntheticProbes.url,
-            ok: syntheticProbes.ok,
-            statusCode: syntheticProbes.statusCode,
-            sslDaysRemaining: syntheticProbes.sslDaysRemaining,
-            checkedAt: syntheticProbes.checkedAt,
-          })
-          .from(syntheticProbes)
-          .where(
-            and(
-              eq(syntheticProbes.organizationId, ctx.organizationId),
-              gte(syntheticProbes.checkedAt, since),
-              ...(anchorServiceId ? [eq(syntheticProbes.serviceId, anchorServiceId)] : []),
-            ),
-          )
-          .orderBy(desc(syntheticProbes.checkedAt))
-          .limit(10),
-      ]);
+      const [recentDeploys, routes, clusters, errSpans, probeRows, orgServices, orgEdges, ruleRows] =
+        await Promise.all([
+          ctx.db
+            .select({
+              id: deployments.id,
+              serviceId: deployments.serviceId,
+              provider: deployments.provider,
+              status: deployments.status,
+              commitSha: deployments.commitSha,
+              commitMessage: deployments.commitMessage,
+              startedAt: deployments.startedAt,
+            })
+            .from(deployments)
+            .where(
+              and(
+                eq(deployments.organizationId, ctx.organizationId),
+                ...(anchorServiceId
+                  ? [eq(deployments.serviceId, anchorServiceId)]
+                  : scopedIds && scopedIds.length > 0
+                    ? [inArray(deployments.serviceId, scopedIds)]
+                    : []),
+              ),
+            )
+            .orderBy(desc(deployments.startedAt))
+            .limit(6),
+          ctx.telemetry.clickhouse.isConfigured()
+            ? ctx.telemetry.clickhouse
+                .queryRouteStats({
+                  orgId: ctx.organizationId,
+                  serviceIds: anchorServiceId ? [anchorServiceId] : (scopedIds ?? undefined),
+                  since,
+                  until,
+                  baselineSince,
+                  limit: 8,
+                })
+                .catch(() => [])
+            : Promise.resolve([]),
+          ctx.telemetry.clickhouse.isConfigured()
+            ? ctx.telemetry.clickhouse
+                .queryErrorClusters({
+                  orgId: ctx.organizationId,
+                  projectId: ctx.projectId,
+                  serviceId: anchorServiceId,
+                  serviceIds: anchorServiceId ? undefined : (scopedIds ?? undefined),
+                  since,
+                  level: "error",
+                  limit: 3,
+                })
+                .catch(() => [])
+            : Promise.resolve([]),
+          ctx.telemetry.clickhouse.isConfigured()
+            ? ctx.telemetry.clickhouse
+                .querySpans({
+                  orgId: ctx.organizationId,
+                  projectId: ctx.projectId,
+                  serviceId: anchorServiceId ?? undefined,
+                  serviceIds: anchorServiceId ? undefined : (scopedIds ?? undefined),
+                  since,
+                  route: focusRoute,
+                  errorOnly: true,
+                  limit: 5,
+                })
+                .catch(() => [])
+            : Promise.resolve([]),
+          ctx.db
+            .select({
+              serviceId: syntheticProbes.serviceId,
+              url: syntheticProbes.url,
+              ok: syntheticProbes.ok,
+              statusCode: syntheticProbes.statusCode,
+              sslDaysRemaining: syntheticProbes.sslDaysRemaining,
+              checkedAt: syntheticProbes.checkedAt,
+            })
+            .from(syntheticProbes)
+            .where(
+              and(
+                eq(syntheticProbes.organizationId, ctx.organizationId),
+                gte(syntheticProbes.checkedAt, since),
+                ...(anchorServiceId ? [eq(syntheticProbes.serviceId, anchorServiceId)] : []),
+              ),
+            )
+            .orderBy(desc(syntheticProbes.checkedAt))
+            .limit(10),
+          ctx.db
+            .select({
+              id: services.id,
+              name: services.name,
+              provider: services.provider,
+              kind: services.kind,
+              status: services.status,
+              metadata: services.metadata,
+            })
+            .from(services)
+            .where(eq(services.organizationId, ctx.organizationId))
+            .limit(80),
+          ctx.db
+            .select({
+              sourceServiceId: serviceEdges.sourceServiceId,
+              targetServiceId: serviceEdges.targetServiceId,
+              edgeKind: serviceEdges.edgeKind,
+            })
+            .from(serviceEdges)
+            .where(
+              ctx.projectId
+                ? and(
+                    eq(serviceEdges.organizationId, ctx.organizationId),
+                    eq(serviceEdges.projectId, ctx.projectId),
+                  )
+                : eq(serviceEdges.organizationId, ctx.organizationId),
+            )
+            .limit(120),
+          ctx.db
+            .select({
+              id: monitors.id,
+              name: monitors.name,
+              state: monitors.state,
+              serviceId: projectServices.serviceId,
+              lastSeen: monitors.lastSeen,
+            })
+            .from(monitors)
+            .innerJoin(projectServices, eq(monitors.linkId, projectServices.id))
+            .where(
+              and(
+                eq(monitors.organizationId, ctx.organizationId),
+                eq(monitors.kind, "rule"),
+              ),
+            )
+            .limit(30),
+        ]);
+
+      const svcById = new Map(orgServices.map((s) => [s.id, s]));
+      const anchorSvc = anchorServiceId ? svcById.get(anchorServiceId) ?? null : null;
+      const anchorMeta = (anchorSvc?.metadata ?? {}) as Record<string, unknown>;
+      const upstream = anchorServiceId
+        ? orgEdges
+            .filter((e) => e.targetServiceId === anchorServiceId)
+            .map((e) => {
+              const s = svcById.get(e.sourceServiceId);
+              return {
+                serviceId: e.sourceServiceId,
+                name: s?.name ?? e.sourceServiceId,
+                provider: s?.provider ?? null,
+                status: s?.status ?? null,
+                edgeKind: e.edgeKind,
+              };
+            })
+        : [];
+      const downstream = anchorServiceId
+        ? orgEdges
+            .filter((e) => e.sourceServiceId === anchorServiceId)
+            .map((e) => {
+              const s = svcById.get(e.targetServiceId);
+              return {
+                serviceId: e.targetServiceId,
+                name: s?.name ?? e.targetServiceId,
+                provider: s?.provider ?? null,
+                status: s?.status ?? null,
+                edgeKind: e.edgeKind,
+              };
+            })
+        : [];
 
       if (targetIncident) {
         citations.push({
@@ -1796,12 +2303,46 @@ export async function executeReadOnlyTool(
               summary: targetIncident.summary,
               severity: targetIncident.severity,
               status: targetIncident.status,
+              serviceId: targetIncident.serviceId,
+              serviceName: targetIncident.serviceId
+                ? (svcById.get(targetIncident.serviceId)?.name ?? null)
+                : null,
               rootCauseCommitSha: targetIncident.rootCauseCommitSha,
               detectedAt: targetIncident.detectedAt.toISOString(),
             }
           : null,
+        anchorService: anchorSvc
+          ? {
+              id: anchorSvc.id,
+              name: anchorSvc.name,
+              provider: anchorSvc.provider,
+              kind: anchorSvc.kind,
+              status: anchorSvc.status,
+              healthCode: typeof anchorMeta.healthCode === "string" ? anchorMeta.healthCode : null,
+              healthReason:
+                typeof anchorMeta.healthReason === "string" ? anchorMeta.healthReason : null,
+            }
+          : null,
+        blastRadius: {
+          upstreamCount: upstream.length,
+          downstreamCount: downstream.length,
+          upstream,
+          downstream,
+        },
+        activeAlertRules: ruleRows
+          .filter((r) => !anchorServiceId || r.serviceId === anchorServiceId || r.state === "firing")
+          .slice(0, 10)
+          .map((r) => ({
+            id: r.id,
+            name: r.name,
+            state: r.state,
+            serviceId: r.serviceId,
+            serviceName: svcById.get(r.serviceId)?.name ?? null,
+            lastSeen: r.lastSeen?.toISOString() ?? null,
+          })),
         precedingDeployments: recentDeploys.map((d) => ({
           ...d,
+          serviceName: d.serviceId ? (svcById.get(d.serviceId)?.name ?? null) : null,
           commitSha: d.commitSha?.slice(0, 7) ?? null,
           startedAt: d.startedAt.toISOString(),
         })),
@@ -1838,6 +2379,122 @@ export async function executeReadOnlyTool(
           targetIncident ? `Incident: ${targetIncident.title.slice(0, 48)}` : "No matching incident row",
           `Sample error trace: ${sampleTraceId ? sampleTraceId.slice(0, 12) : "none"} · clusters: ${clusters.length}`,
         ],
+        serialized: safe.serialized,
+        citations,
+        durationMs: Date.now() - started,
+        ok: true,
+      };
+    }
+
+    if (toolName === "get_analytics_summary") {
+      const rangeRaw = typeof rawArgs.range === "string" ? rawArgs.range : "7d";
+      const range: "24h" | "7d" | "14d" | "30d" =
+        rangeRaw === "24h" || rangeRaw === "14d" || rangeRaw === "30d" ? rangeRaw : "7d";
+      const layerRaw = typeof rawArgs.layer === "string" ? rawArgs.layer : undefined;
+      const layer =
+        layerRaw === "overview" ||
+        layerRaw === "api" ||
+        layerRaw === "frontend" ||
+        layerRaw === "database" ||
+        layerRaw === "cache" ||
+        layerRaw === "jobs"
+          ? layerRaw
+          : undefined;
+
+      if (!ctx.fetchAnalyticsSummary) {
+        const safe = sanitizeToolOutput({
+          available: false,
+          note: "Analytics summary is not wired in this runtime context.",
+        });
+        return {
+          toolName,
+          args: rawArgs,
+          summary: "Analytics summary unavailable",
+          inputPreview,
+          outputLines: ["Analytics summary callback not configured."],
+          serialized: safe.serialized,
+          citations,
+          durationMs: Date.now() - started,
+          ok: true,
+        };
+      }
+
+      const summary = await ctx.fetchAnalyticsSummary({
+        range,
+        projectId: ctx.projectId,
+        layer,
+      });
+      if (!summary) {
+        const safe = sanitizeToolOutput({ available: false, note: "No analytics data." });
+        return {
+          toolName,
+          args: rawArgs,
+          summary: "No analytics data",
+          inputPreview,
+          outputLines: ["No analytics snapshot available."],
+          serialized: safe.serialized,
+          citations,
+          durationMs: Date.now() - started,
+          ok: true,
+        };
+      }
+
+      const kpis = (summary.kpis ?? {}) as Record<string, unknown>;
+      const spikes = Array.isArray(summary.activeSpikes) ? summary.activeSpikes.length : 0;
+      const risks = Array.isArray(summary.riskRadar) ? summary.riskRadar.length : 0;
+      const safe = sanitizeToolOutput(summary);
+      return {
+        toolName,
+        args: rawArgs,
+        summary: `Analytics (${range}): ${String(kpis.onlineServices ?? "?")}/${String(kpis.totalServices ?? "?")} online · ${spikes} spike(s) · ${risks} risk(s)`,
+        inputPreview,
+        outputLines: [
+          `Services: ${String(kpis.onlineServices ?? "—")}/${String(kpis.totalServices ?? "—")} online · Open incidents: ${String(kpis.openIncidents ?? 0)}`,
+          `Deploys (${range}): ${String(kpis.totalDeployments ?? 0)} · Active spikes: ${spikes} · Risk radar: ${risks}`,
+        ],
+        serialized: safe.serialized,
+        citations,
+        durationMs: Date.now() - started,
+        ok: true,
+      };
+    }
+
+    if (toolName === "get_spend_summary") {
+      const conds = [eq(spendSnapshots.organizationId, ctx.organizationId)];
+      if (ctx.projectId) conds.push(eq(spendSnapshots.projectId, ctx.projectId));
+
+      const rows = await ctx.db
+        .select()
+        .from(spendSnapshots)
+        .where(and(...conds))
+        .orderBy(desc(spendSnapshots.periodStart))
+        .limit(40);
+
+      const totalCents = rows.reduce((sum, r) => sum + r.amountCents, 0);
+      const safe = sanitizeToolOutput({
+        projectId: ctx.projectId,
+        totalCents,
+        totalUsd: Number((totalCents / 100).toFixed(2)),
+        snapshotCount: rows.length,
+        snapshots: rows.map((r) => ({
+          id: r.id,
+          projectId: r.projectId,
+          provider: r.provider,
+          currency: r.currency,
+          amountCents: r.amountCents,
+          breakdown: r.breakdown ?? {},
+          periodStart: r.periodStart.toISOString(),
+          periodEnd: r.periodEnd.toISOString(),
+        })),
+      });
+      return {
+        toolName,
+        args: rawArgs,
+        summary: `$${(totalCents / 100).toFixed(2)} across ${rows.length} spend snapshot(s)`,
+        inputPreview,
+        outputLines: rows
+          .slice(0, 5)
+          .map((r) => `${r.provider.padEnd(14)} $${(r.amountCents / 100).toFixed(2)} ${r.currency}`),
         serialized: safe.serialized,
         citations,
         durationMs: Date.now() - started,
@@ -1964,6 +2621,14 @@ export function buildReadOnlyQueryPlan(
       args: { hours: 6 },
       reason: "Compare the latest release against prior active versions and post-deploy latency/errors.",
     });
+    const shaMatch = prompt.match(/\b([0-9a-f]{7,40})\b/i);
+    if (shaMatch?.[1]) {
+      steps.push({
+        toolName: "get_commit_changes",
+        args: { commitSha: shaMatch[1] },
+        reason: `Inspect files changed in commit ${shaMatch[1].slice(0, 7)} via read-only GitHub API.`,
+      });
+    }
   }
   if (/\b(trace|waterfall|span|slowest)\b/.test(lower)) {
     steps.push({
@@ -1998,6 +2663,20 @@ export function buildReadOnlyQueryPlan(
       toolName: "get_edge_and_dns_health",
       args: { hours: 24 },
       reason: "Compare Cloudflare DNS/edge 5xx metrics against origin behavior.",
+    });
+  }
+  if (/\b(spend|cost|billing|overage|quota|budget|price|usd)\b/.test(lower)) {
+    steps.push({
+      toolName: "get_spend_summary",
+      args: {},
+      reason: "Inspect cross-provider infrastructure spend snapshots, plan tiers, and overage meters.",
+    });
+  }
+  if (/\b(summary|overview|audit|dora|kpi|risk|radar|report|health check)\b/.test(lower)) {
+    steps.push({
+      toolName: "get_analytics_summary",
+      args: { range: "7d" },
+      reason: "Fetch unified production KPIs, DORA metrics, active spikes, and risk radar.",
     });
   }
   if (/\b(service|provider|health|status|topology|online|infra)\b/.test(lower) || steps.length === 0) {

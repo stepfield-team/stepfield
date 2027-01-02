@@ -183,7 +183,11 @@ export function ProjectDetailPage({
   const servicesQuery = useQuery({
     queryKey: ["services", orgId, resolvedProjectId],
     queryFn: () => api.listServices(orgId, resolvedProjectId!),
-    enabled: Boolean(orgId && resolvedProjectId && (isAnalyticsView(tab) || tab === "logs" || tab === "settings")),
+    enabled: Boolean(
+      orgId &&
+        resolvedProjectId &&
+        (isAnalyticsView(tab) || tab === "deployments" || tab === "logs" || tab === "settings"),
+    ),
   });
 
   const incidentsQuery = useQuery({
@@ -417,6 +421,7 @@ export function ProjectDetailPage({
             key={`deps:${project.id}`}
             orgId={orgId}
             projectId={project.id}
+            services={projectSvcs}
             title="Deployments"
             subtitle={`Tracked releases for ${project.name}`}
             headerAction={
