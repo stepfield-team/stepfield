@@ -1,5 +1,10 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { bearerHeaders, providerFetch, safeIsoDate } from "../http";
+import {
+  bearerHeaders,
+  isDisallowedBaseUrlHost,
+  providerFetch,
+  safeIsoDate,
+} from "../http";
 import type {
   ConnectorAnalyticsSample,
   ConnectorCredentials,
@@ -2100,13 +2105,13 @@ function normalizeCoolifyBaseUrl(raw: string | undefined): {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("Coolify instance URL must use http:// or https://.");
   }
-  const hostLower = parsed.hostname.toLowerCase();
-  if (
-    hostLower === "169.254.169.254" ||
-    hostLower.startsWith("169.254.") ||
-    hostLower === "metadata.google.internal"
-  ) {
-    throw new Error("Coolify instance URL cannot target cloud metadata endpoints.");
+  if (parsed.username || parsed.password) {
+    throw new Error("Coolify instance URL must not contain embedded credentials.");
+  }
+  if (isDisallowedBaseUrlHost(parsed.hostname)) {
+    throw new Error(
+      "Coolify instance URL must be a publicly reachable domain (private, local, and internal network hosts are blocked).",
+    );
   }
   const cleanPath = parsed.pathname.replace(/\/+$/, "").replace(/\/api\/v1$/i, "");
   const origin = `${parsed.origin}${cleanPath}`;

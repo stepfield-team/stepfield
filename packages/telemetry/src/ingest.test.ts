@@ -2,14 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import snappy from "snappyjs";
-import { parsePush, type IngestScope } from "./ingest";
+import { parsePush, sanitizeDimensions, type IngestScope } from "./ingest";
 import { wire, decodeWire, MAX_BODY } from "./wire";
 import {
   computeLogFingerprint,
+  extractLogBatchDedupeKeys,
   extractTraceContextFromLog,
   normalizeLogBatch,
 } from "./log-parser";
-import { buildCustomSearchSql } from "./stores/clickhouse";
+import { buildCustomSearchSql, createClickHouseStore } from "./stores/clickhouse";
 import { serializeVictoriaMetricsJsonLines } from "./stores/victoriametrics";
 
 const now = Date.now();
@@ -370,4 +371,110 @@ test("buildCustomSearchSql parameterizes tenant-scoped queries and blocks inject
       },
     }),
   );
+});
+
+test("sanitizeDimensions drops high-cardinality labels and bounds extra label count", () => {
+  const cleaned = sanitizeDimensions({
+    region: "iad",
+    env: "prod",
+    pod_name: "api-7f9b",
+    container_id: "c123",
+    instance: "10.0.0.4:3000",
+    commit_sha: "abcdef1",
+    deployment_id: "dpl_9",
+    uuid: "550e8400-e29b-41d4-a716-446655440000",
+    client_ip: "203.0.113.10",
+    k1: "a",
+    k2: "b",
+    k3: "c",
+    k4: "d",
+    k5: "e",
+    k6: "f",
+    k7: "g",
+    k8: "h",
+    k9: "i",
+  });
+  assert.equal(cleaned.region, "iad");
+  assert.equal(cleaned.env, "prod");
+  assert.equal(cleaned.pod_name, undefined);
+  assert.equal(cleaned.container_id, undefined);
+  assert.equal(cleaned.instance, undefined);
+  assert.equal(cleaned.commit_sha, undefined);
+  assert.equal(cleaned.deployment_id, undefined);
+  assert.equal(cleaned.uuid, undefined);
+  assert.equal(cleaned.client_ip, undefined);
+  assert.ok(Object.keys(cleaned).length <= 8);
+});
+
+test("extractLogBatchDedupeKeys matches normalizeLogBatch newSeenKeys 1:1", () => {
+  const rawLogs = [
+    {
+      id: "coolify-log-0",
+      timestamp: new Date(now - 2000).toISOString(),
+      level: "info" as const,
+      serviceName: "checkout",
+      deploymentId: null,
+      message: "GET /health 200 12ms",
+    },
+    {
+      id: "coolify-log-1",
+      timestamp: new Date(now - 2000).toISOString(),
+      level: "info" as const,
+      serviceName: "checkout",
+      deploymentId: null,
+      message: "GET /health 200 12ms",
+    },
+    {
+      id: "provider-unique-42",
+      timestamp: new Date(now - 1000).toISOString(),
+      level: "error" as const,
+      serviceName: "checkout",
+      deploymentId: null,
+      message: "Connection reset",
+    },
+  ];
+  const precomputed = extractLogBatchDedupeKeys(rawLogs, scope.serviceId);
+  const normalized = normalizeLogBatch({ ...scope, logs: rawLogs });
+  assert.deepEqual(precomputed, normalized.newSeenKeys);
+});
+
+test("ClickHouse store enables async_insert on writes and server-side guardrails on reads", async () => {
+  const urls: string[] = [];
+  const store = createClickHouseStore({
+    url: "http://127.0.0.1:8123",
+    database: "stepfield_telemetry",
+    fetchImpl: async (input) => {
+      urls.push(String(input));
+      return new Response("", { status: 200 });
+    },
+  });
+  await store.insertLogs([
+    {
+      id: "sf_1",
+      org_id: "org",
+      project_id: "proj",
+      service_id: "svc",
+      provider: "coolify",
+      service_name: "api",
+      deployment_id: "",
+      level: "info",
+      route_pattern: "/health",
+      method: "GET",
+      status_code: 200,
+      duration_ms: 10,
+      message: "ok",
+      ts: new Date(now),
+      expires_at: new Date(now + 86_400_000),
+    },
+  ]);
+  await store.queryLogs({ orgId: "org", since: new Date(now - 3600_000), search: "timeout" });
+
+  const writeParams = new URL(urls[0]!).searchParams;
+  assert.equal(writeParams.get("async_insert"), "1");
+  assert.equal(writeParams.get("wait_for_async_insert"), "0");
+
+  const readParams = new URL(urls[1]!).searchParams;
+  assert.equal(readParams.get("max_execution_time"), "6");
+  assert.equal(readParams.get("max_memory_usage"), "2147483648");
+  assert.equal(readParams.get("cancel_http_readonly_queries_on_client_close"), "1");
 });

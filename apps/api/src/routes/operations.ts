@@ -964,12 +964,49 @@ export function createOperationsRouter(api: ApiServices) {
     const limit = Math.min(Number(c.req.query("limit") ?? 80), 150);
 
     return streamSSE(c, async (stream) => {
+      const MAX_SEEN_ENTRIES = 2_000;
       const seenIds = new Set<string>();
       const seenFingerprints = new Set<string>();
+      const rememberBounded = (set: Set<string>, value: string) => {
+        if (set.size >= MAX_SEEN_ENTRIES) {
+          const oldest = set.values().next().value;
+          if (oldest !== undefined) set.delete(oldest);
+        }
+        set.add(value);
+      };
       let lastStatusKey = "";
       let isInitialPoll = true;
       let lastTailAtMs = Date.now() - 3_600_000;
       let closed = false;
+      let busy = false;
+      let pollTimer: ReturnType<typeof setInterval> | null = null;
+      let hbTimer: ReturnType<typeof setInterval> | null = null;
+      let resolveDone: (() => void) | null = null;
+
+      const teardown = () => {
+        if (closed) return;
+        closed = true;
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        if (hbTimer) {
+          clearInterval(hbTimer);
+          hbTimer = null;
+        }
+        resolveDone?.();
+      };
+
+      const safeWriteSSE = async (payload: { event: string; data: string }) => {
+        if (closed) return false;
+        try {
+          await stream.writeSSE(payload);
+          return true;
+        } catch {
+          teardown();
+          return false;
+        }
+      };
 
       const parseLiveHttpFields = (msg: string) => {
         const trimmed = msg.trim();
@@ -1010,7 +1047,9 @@ export function createOperationsRouter(api: ApiServices) {
       };
 
       const emitBatch = async () => {
-        if (closed) return;
+        if (closed || busy) return;
+        busy = true;
+        try {
         const [svcRows, conns] = await Promise.all([
           serviceId
             ? api.db
@@ -1085,7 +1124,7 @@ export function createOperationsRouter(api: ApiServices) {
             const statusKey = `${liveState.status ?? ""}:${liveState.serviceStatus}`;
             if (statusKey !== lastStatusKey) {
               lastStatusKey = statusKey;
-              await stream.writeSSE({
+              await safeWriteSSE({
                 event: "status",
                 data: JSON.stringify({
                   serviceId: targetSvc.id,
@@ -1137,42 +1176,48 @@ export function createOperationsRouter(api: ApiServices) {
         const fresh = batch.filter((entry) => {
           const fp = `${entry.timestamp.slice(0, 19)}|${entry.message.slice(0, 160)}`;
           if (seenIds.has(entry.id) || seenFingerprints.has(fp)) return false;
-          seenIds.add(entry.id);
-          seenFingerprints.add(fp);
+          rememberBounded(seenIds, entry.id);
+          rememberBounded(seenFingerprints, fp);
           return true;
         });
 
         if (fresh.length > 0 && !closed) {
-          await stream.writeSSE({
+          await safeWriteSSE({
             event: "logs",
             data: JSON.stringify({ items: fresh }),
           });
         }
+        } finally {
+          busy = false;
+        }
       };
 
-      await stream.writeSSE({
-        event: "connected",
-        data: JSON.stringify({ serviceId, projectId }),
-      });
+      if (
+        !(await safeWriteSSE({
+          event: "connected",
+          data: JSON.stringify({ serviceId, projectId }),
+        }))
+      ) {
+        return;
+      }
 
       await emitBatch();
+      if (closed) return;
 
-      const pollTimer = setInterval(() => {
+      pollTimer = setInterval(() => {
         void emitBatch();
-      }, 2500);
+      }, 4_000);
 
-      const hbTimer = setInterval(() => {
+      hbTimer = setInterval(() => {
         if (!closed) {
-          void stream.writeSSE({ event: "heartbeat", data: "{}" });
+          void safeWriteSSE({ event: "heartbeat", data: "{}" });
         }
       }, 20_000);
 
       await new Promise<void>((resolve) => {
+        resolveDone = resolve;
         stream.onAbort(() => {
-          closed = true;
-          clearInterval(pollTimer);
-          clearInterval(hbTimer);
-          resolve();
+          teardown();
         });
       });
     });

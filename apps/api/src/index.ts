@@ -11,6 +11,7 @@ import { parseKekRing } from "@stepfield/crypto";
 import { createDb } from "@stepfield/db/client";
 import { createTelemetryEngine } from "@stepfield/telemetry";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import type { ApiEnvVariables, ApiServices } from "./context";
 import { createResendEmailSender } from "./email";
@@ -45,7 +46,10 @@ const trustedOrigins = Array.from(
   ]),
 );
 
-const dbBundle = createDb({ connectionString: env.DATABASE_URL });
+const dbBundle = createDb({
+  connectionString: env.DATABASE_URL,
+  maxConnections: env.DB_POOL_MAX,
+});
 const redis = createStepfieldRedis(env.REDIS_URL);
 const telemetry = createTelemetryEngine({
   victoriaMetricsUrl: env.VICTORIA_METRICS_URL,
@@ -55,19 +59,20 @@ const telemetry = createTelemetryEngine({
   clickhouseDatabase: env.CLICKHOUSE_DATABASE,
 });
 const worker = env.STEPFIELD_PROCESS_ROLE === "worker";
-const channel = "stepfield:worker:events";
-const events = new StepfieldEventBus(
-  worker
-    ? (event) => {
-        void redis.publish(channel, JSON.stringify(event)).catch(() => undefined);
-      }
-    : undefined,
-);
-const subscriber = env.STEPFIELD_PROCESS_ROLE === "api" ? redis.duplicate() : null;
+const instanceId = randomUUID();
+const channel = "stepfield:events:v1";
+const events = new StepfieldEventBus((event) => {
+  void redis
+    .publish(channel, JSON.stringify({ origin: instanceId, event }))
+    .catch(() => undefined);
+});
+const subscriber = worker ? null : redis.duplicate();
 if (subscriber) {
   subscriber.on("message", (_, raw) => {
     try {
-      events.publish(JSON.parse(raw));
+      const parsed = JSON.parse(raw) as { origin?: string; event?: Parameters<typeof events.emitLocal>[0] };
+      if (!parsed?.event || parsed.origin === instanceId) return;
+      events.emitLocal(parsed.event);
     } catch {
       /* Ignore malformed bus traffic. */
     }
@@ -275,6 +280,9 @@ app.use("*", async (c, next) => {
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
   c.header("Referrer-Policy", "no-referrer");
+  if (isProduction) {
+    c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
 
   const startMs = performance.now();
   await next();
@@ -485,6 +493,25 @@ const v1Router = createApiV1Router(services, apiOrigin);
 app.use("/api/v1/*", async (c, next) => {
   if (!isApiFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
   await next();
+});
+// Enforce bounded request bodies globally (ingest enforces its own streaming MAX_BODY cap).
+app.use(
+  "/api/v1/webhooks/*",
+  bodyLimit({
+    maxSize: 2 * 1024 * 1024,
+    onError: (c) => c.json({ error: "payload_too_large" }, 413),
+  }),
+);
+app.use("/api/v1/*", async (c, next) => {
+  if (c.req.path.startsWith("/api/v1/ingest/") || c.req.path.startsWith("/api/v1/webhooks/")) {
+    await next();
+    return;
+  }
+  return bodyLimit({
+    maxSize: 4 * 1024 * 1024,
+    onError: (ctx) =>
+      ctx.json({ error: { code: "payload_too_large", message: "Request body exceeds 4 MiB limit." } }, 413),
+  })(c, next);
 });
 app.route("/api/v1", v1Router);
 

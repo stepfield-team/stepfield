@@ -11,30 +11,52 @@ export function createStreamRouter(api: ApiServices) {
     const actor = c.get("actor");
 
     return streamSSE(c, async (stream) => {
-      await stream.writeSSE({
-        event: "connected",
-        data: JSON.stringify(makeStreamEvent(actor.organizationId, "connected")),
+      let closed = false;
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
+      let unsubscribe: (() => void) | null = null;
+      let resolveDone: (() => void) | null = null;
+
+      const teardown = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        unsubscribe?.();
+        unsubscribe = null;
+        resolveDone?.();
+      };
+
+      const safeWrite = (event: string, data: string) => {
+        if (closed) return;
+        void stream.writeSSE({ event, data }).catch(() => {
+          teardown();
+        });
+      };
+
+      await stream
+        .writeSSE({
+          event: "connected",
+          data: JSON.stringify(makeStreamEvent(actor.organizationId, "connected")),
+        })
+        .catch(() => {
+          teardown();
+        });
+      if (closed) return;
+
+      unsubscribe = api.events.subscribe(actor.organizationId, (event) => {
+        safeWrite(event.type, JSON.stringify(event));
       });
 
-      const unsubscribe = api.events.subscribe(actor.organizationId, (event) => {
-        void stream.writeSSE({
-          event: event.type,
-          data: JSON.stringify(event),
-        });
-      });
-
-      const heartbeat = setInterval(() => {
-        void stream.writeSSE({
-          event: "heartbeat",
-          data: JSON.stringify(makeStreamEvent(actor.organizationId, "heartbeat")),
-        });
+      heartbeat = setInterval(() => {
+        safeWrite("heartbeat", JSON.stringify(makeStreamEvent(actor.organizationId, "heartbeat")));
       }, 25_000);
 
       await new Promise<void>((resolve) => {
+        resolveDone = resolve;
         stream.onAbort(() => {
-          clearInterval(heartbeat);
-          unsubscribe();
-          resolve();
+          teardown();
         });
       });
     });

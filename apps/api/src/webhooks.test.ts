@@ -4,16 +4,35 @@ import { describe, it } from "node:test";
 import type { ApiServices } from "./context";
 import { createWebhooksRouter } from "./routes/webhooks";
 
-function makeStubApi(oauthEnv: ApiServices["oauthEnv"]): ApiServices {
+function makeStubApi(
+  oauthEnv: ApiServices["oauthEnv"],
+  options?: { onSelect?: () => void; rateCount?: number },
+): ApiServices {
   const db = {
-    select: () => ({
-      from: () => ({
-        where: () => Promise.resolve([]),
-      }),
-    }),
+    select: () => {
+      options?.onSelect?.();
+      return {
+        from: () => ({
+          where: () => Promise.resolve([]),
+        }),
+      };
+    },
   };
+  const redis =
+    options?.rateCount !== undefined
+      ? {
+          multi: () => ({
+            incr: () => ({
+              expire: () => ({
+                exec: () => Promise.resolve([[null, options.rateCount]]),
+              }),
+            }),
+          }),
+        }
+      : undefined;
   return {
     db: db as unknown as ApiServices["db"],
+    redis: redis as unknown as ApiServices["redis"],
     oauthEnv,
     kekRing: null,
     dodoBilling: { isWebhookConfigured: () => false } as unknown as ApiServices["dodoBilling"],
@@ -104,5 +123,42 @@ describe("app-level webhook endpoints", () => {
       body: "{}",
     });
     assert.equal(res.status, 400);
+  });
+
+  it("verifies app-level GitHub ping without scanning connections in Postgres", async () => {
+    let selectCalls = 0;
+    const secret = "gh_app_whsec_fast";
+    const router = createWebhooksRouter(
+      makeStubApi({ githubAppWebhookSecret: secret }, { onSelect: () => selectCalls++ }),
+    );
+    const payload = JSON.stringify({ zen: "Fast path." });
+    const sig = `sha256=${createHmac("sha256", secret).update(payload).digest("hex")}`;
+    const res = await router.request("/github", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "ping",
+        "x-hub-signature-256": sig,
+      },
+      body: payload,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(selectCalls, 0);
+  });
+
+  it("enforces per-IP rate limiting on webhook endpoints", async () => {
+    const router = createWebhooksRouter(
+      makeStubApi({ githubAppWebhookSecret: "secret" }, { rateCount: 121 }),
+    );
+    const res = await router.request("/github", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "203.0.113.55",
+      },
+      body: "{}",
+    });
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("retry-after"), "60");
   });
 });

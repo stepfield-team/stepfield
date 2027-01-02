@@ -158,3 +158,17 @@ test("migration 0018 uses idempotent DDL for AI workspace chats and credit ledge
   assert.match(sql, /"ai_credit_ledger"/i);
   assert.match(sql, /"ai_usage_monthly"/i);
 });
+
+test("migration 0019 uses idempotent CREATE INDEX IF NOT EXISTS for high-traffic multi-tenant paths", () => {
+  const sql = readFileSync(
+    resolve(drizzleDir, "0019_scale_indexes.sql"),
+    "utf8",
+  );
+  const createIdx = sql.match(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!IF NOT EXISTS)/gi) ?? [];
+  assert.equal(createIdx.length, 0, "all CREATE INDEX statements in 0019 must use IF NOT EXISTS");
+  assert.match(sql, /provider_connections_provider_status_idx/i);
+  assert.match(sql, /deployments_org_inflight_status_idx/i);
+  assert.match(sql, /services_provider_external_idx/i);
+  assert.match(sql, /audit_events_org_actor_type_created_idx/i);
+  assert.match(sql, /projects_repo_full_name_idx/i);
+});

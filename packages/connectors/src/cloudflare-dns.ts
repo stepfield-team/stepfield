@@ -1,3 +1,4 @@
+import { withDefaultTimeout } from "./http";
 import type {
   ConnectorAnalyticsSample,
   ConnectorCredentials,
@@ -15,8 +16,9 @@ const CF_API = "https://api.cloudflare.com/client/v4";
  * Never requests or invokes DNS writes, Workers, R2, Pages, or Billing endpoints.
  */
 export function createCloudflareDnsConnector(
-  fetchImpl: typeof fetch = fetch,
+  rawFetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
+  const fetchImpl = withDefaultTimeout(rawFetchImpl);
   return {
     provider: "cloudflare_dns",
     fetchImpl,

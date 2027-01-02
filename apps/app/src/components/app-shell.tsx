@@ -699,7 +699,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     source.addEventListener("chat.updated", () =>
       scheduleInvalidate(["ai-chats", "ai-chat"]),
     );
-    source.addEventListener("billing.updated", () =>
+    source.addEventListener("billing.updated", (event) => {
+      try {
+        const parsed = JSON.parse((event as MessageEvent<string>).data) as {
+          payload?: { source?: string };
+        };
+        if (parsed?.payload?.source === "ai_credits") {
+          scheduleInvalidate(["ai-credits", "billing"]);
+          return;
+        }
+      } catch {
+        // Fall through to full plan invalidation on non-JSON payloads
+      }
       scheduleInvalidate([
         "billing",
         "ai-credits",
@@ -711,8 +722,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         "policies",
         "audit",
         "logs",
-      ]),
-    );
+      ]);
+    });
     source.onerror = () => setLiveStatus("offline");
 
     return () => {

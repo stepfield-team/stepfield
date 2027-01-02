@@ -31,7 +31,7 @@ import {
 import { isWithinLimit } from "@stepfield/contracts/billing";
 import { buildVaultAad, encryptSecret } from "@stepfield/crypto";
 import { organization, projects, providerConnections } from "@stepfield/db/schema";
-import { and, count, desc, eq, inArray } from "@stepfield/db/operators";
+import { and, count, desc, eq, inArray, sql } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
@@ -55,6 +55,7 @@ import {
   saveOAuthState,
   type OAuthFlowMode,
 } from "../lib/oauth-state";
+import { assertSafePublicUrl } from "../lib/safe-url";
 import { requireOrgAuth } from "../middleware/auth";
 
 function inferAuthMethod(scopes: string[]): AuthMethod {
@@ -610,10 +611,30 @@ export function createConnectionsRouter(api: ApiServices) {
       const intent = c.req.query("intent") === "install" ? "install" : "default";
       const replaceConnectionId = c.req.query("replaceConnectionId")?.trim() || undefined;
       const regionUrlRaw = c.req.query("regionUrl")?.trim();
-      const regionUrl =
-        regionUrlRaw && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/.*)?$/.test(regionUrlRaw)
-          ? regionUrlRaw
-          : undefined;
+      let regionUrl: string | undefined;
+      if (regionUrlRaw) {
+        try {
+          const safe = await assertSafePublicUrl(regionUrlRaw, {
+            requireHttps: true,
+            allowIpLiterals: false,
+          });
+          regionUrl = `${safe.url.origin}${safe.url.pathname}`.replace(/\/+$/, "");
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                code: "invalid_region_url",
+                message:
+                  err instanceof Error
+                    ? err.message
+                    : "Region URL must be a publicly reachable HTTPS host.",
+                requestId,
+              },
+            },
+            400,
+          );
+        }
+      }
 
       const state = generateOAuthState();
       const attemptId = generateOAuthAttemptId();
@@ -1235,6 +1256,32 @@ export function createConnectionsRouter(api: ApiServices) {
     }
 
     const { provider, displayName, credentials, scopes, replaceConnectionId } = parsed.data;
+    if (credentials.regionUrl?.trim()) {
+      const normalizedCandidate = /^https?:\/\//i.test(credentials.regionUrl.trim())
+        ? credentials.regionUrl.trim()
+        : `https://${credentials.regionUrl.trim()}`;
+      try {
+        await assertSafePublicUrl(normalizedCandidate, {
+          allowHttp: provider === "coolify",
+          requireHttps: provider !== "coolify",
+          allowIpLiterals: false,
+        });
+      } catch (err) {
+        return c.json(
+          {
+            error: {
+              code: "invalid_url",
+              message:
+                err instanceof Error
+                  ? err.message
+                  : "Provider instance URL must be a publicly reachable host.",
+              requestId,
+            },
+          },
+          400,
+        );
+      }
+    }
     const connector = getConnector(provider);
     const storedCredentials = { ...credentials, authMethod: "token" as const };
 
@@ -1313,48 +1360,58 @@ export function createConnectionsRouter(api: ApiServices) {
       savedRow = updated;
     } else {
       const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
-      const [connCountRow] = await api.db
-        .select({ v: count() })
-        .from(providerConnections)
-        .where(eq(providerConnections.organizationId, actor.organizationId));
-      const currentConnCount = Number(connCountRow?.v ?? 0);
-
-      if (!isWithinLimit(currentConnCount, planCtx.entitlements.maxConnectionsPerOrg)) {
-        return c.json(
-          {
-            error: {
-              code: "plan_limit_reached",
-              message: `Your ${planCtx.entitlements.name} plan includes up to ${planCtx.entitlements.maxConnectionsPerOrg} connected providers. Upgrade to connect more.`,
-              requestId,
-              plan: planCtx.plan,
-              used: currentConnCount,
-              limit: planCtx.entitlements.maxConnectionsPerOrg,
-            },
-          },
-          403,
-        );
-      }
-
       outcomeAction = "created";
       const id = randomUUID();
       try {
-        const [created] = await api.db
-          .insert(providerConnections)
-          .values({
-            id,
-            organizationId: actor.organizationId,
-            provider,
-            displayName,
-            externalAccountId,
-            scopes: taggedScopes,
-            encryptedPayload: envelope.encryptedPayload,
-            wrappedDek: envelope.wrappedDek,
-            kmsKeyVersion: envelope.kmsKeyVersion,
-            status: "active",
-            createdByUserId: actor.userId,
-          })
-          .returning();
-        savedRow = created;
+        const txResult = await api.db.transaction(async (tx) => {
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext(${`quota:conn:${actor.organizationId}`}))`,
+          );
+          const [connCountRow] = await tx
+            .select({ v: count() })
+            .from(providerConnections)
+            .where(eq(providerConnections.organizationId, actor.organizationId));
+          const currentConnCount = Number(connCountRow?.v ?? 0);
+
+          if (!isWithinLimit(currentConnCount, planCtx.entitlements.maxConnectionsPerOrg)) {
+            return { limitReached: true as const, used: currentConnCount };
+          }
+
+          const [created] = await tx
+            .insert(providerConnections)
+            .values({
+              id,
+              organizationId: actor.organizationId,
+              provider,
+              displayName,
+              externalAccountId,
+              scopes: taggedScopes,
+              encryptedPayload: envelope.encryptedPayload,
+              wrappedDek: envelope.wrappedDek,
+              kmsKeyVersion: envelope.kmsKeyVersion,
+              status: "active",
+              createdByUserId: actor.userId,
+            })
+            .returning();
+          return { limitReached: false as const, row: created };
+        });
+
+        if (txResult.limitReached) {
+          return c.json(
+            {
+              error: {
+                code: "plan_limit_reached",
+                message: `Your ${planCtx.entitlements.name} plan includes up to ${planCtx.entitlements.maxConnectionsPerOrg} connected providers. Upgrade to connect more.`,
+                requestId,
+                plan: planCtx.plan,
+                used: txResult.used,
+                limit: planCtx.entitlements.maxConnectionsPerOrg,
+              },
+            },
+            403,
+          );
+        }
+        savedRow = txResult.row;
       } catch (insertErr) {
         if (isPgUniqueViolation(insertErr)) {
           const raceMatch = await findExistingAccountLink(api, {

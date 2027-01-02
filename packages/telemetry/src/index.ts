@@ -35,15 +35,31 @@ export function createTelemetryEngine(
     fetchImpl: config.fetchImpl,
   });
 
+  let cachedHealth: { value: { metricsOnline: boolean; logsOnline: boolean }; expiresAt: number } | null = null;
+  let inFlightHealth: Promise<{ metricsOnline: boolean; logsOnline: boolean }> | null = null;
+  const HEALTH_TTL_MS = 20_000;
+
   return {
     vm,
     clickhouse,
     async checkHealth() {
-      const [metricsOnline, logsOnline] = await Promise.all([
-        vm.ping(),
-        clickhouse.ping(),
-      ]);
-      return { metricsOnline, logsOnline };
+      const now = Date.now();
+      if (cachedHealth && now < cachedHealth.expiresAt) {
+        return cachedHealth.value;
+      }
+      if (inFlightHealth) {
+        return inFlightHealth;
+      }
+      inFlightHealth = Promise.all([vm.ping(), clickhouse.ping()])
+        .then(([metricsOnline, logsOnline]) => {
+          const value = { metricsOnline, logsOnline };
+          cachedHealth = { value, expiresAt: Date.now() + HEALTH_TTL_MS };
+          return value;
+        })
+        .finally(() => {
+          inFlightHealth = null;
+        });
+      return inFlightHealth;
     },
   };
 }

@@ -104,6 +104,7 @@ export interface CreateDbOptions {
   maxConnections?: number;
   idleTimeoutMillis?: number;
   connectionTimeoutMillis?: number;
+  queryTimeoutMillis?: number;
   ssl?: pg.PoolConfig["ssl"];
 }
 
@@ -116,8 +117,14 @@ export function createDb(options: CreateDbOptions | string) {
     max: opts.maxConnections ?? 15,
     idleTimeoutMillis: opts.idleTimeoutMillis ?? 30_000,
     connectionTimeoutMillis: opts.connectionTimeoutMillis ?? 5_000,
+    query_timeout: opts.queryTimeoutMillis ?? 20_000,
     keepAlive: true,
     ssl: opts.ssl,
+  });
+
+  // Prevent unhandled EventEmitter crash when PgBouncer or Postgres recycles an idle socket.
+  pool.on("error", (err) => {
+    console.error("[stepfield/db] Unexpected idle Postgres client error:", err.message);
   });
 
   const db = drizzle(pool, { schema });

@@ -54,31 +54,60 @@ export function createIngestRouter(api: ApiServices) {
       .header("authorization")
       ?.match(/^Bearer (sf_ingest_[a-zA-Z0-9_-]{43})$/i)?.[1];
     if (!bearer) return c.json({ error: "ingest_key_required" }, 401);
-    const [scope] = await api.db
-      .select({
-        key: monitors.id,
-        orgId: monitors.organizationId,
-        projectId: projectServices.projectId,
-        serviceId: services.id,
-        serviceName: services.name,
-        serviceKind: services.kind,
-        provider: services.provider,
-      })
-      .from(monitors)
-      .innerJoin(projectServices, eq(projectServices.id, monitors.linkId))
-      .innerJoin(services, eq(services.id, projectServices.serviceId))
-      .innerJoin(projects, eq(projects.id, projectServices.projectId))
-      .where(
-        and(
-          eq(monitors.keyHash, ingestDigest(bearer)),
-          eq(monitors.kind, "key"),
-          eq(services.organizationId, monitors.organizationId),
-          eq(projects.organizationId, monitors.organizationId),
-          eq(projectServices.organizationId, monitors.organizationId),
-          eq(projects.status, "active"),
-        ),
-      )
-      .limit(1);
+    const keyHash = ingestDigest(bearer);
+    const scopeCacheKey = `telemetry:ingest:scope:${keyHash}`;
+    type CachedScope = {
+      key: string;
+      orgId: string;
+      projectId: string;
+      serviceId: string;
+      serviceName: string;
+      serviceKind: string;
+      provider: string;
+    };
+    let scope: CachedScope | null | undefined;
+    const cachedRaw = await api.redis.get(scopeCacheKey).catch(() => null);
+    if (cachedRaw === "NONE") {
+      return c.json({ error: "invalid_ingest_key" }, 401);
+    }
+    if (cachedRaw) {
+      try {
+        scope = JSON.parse(cachedRaw) as CachedScope;
+      } catch {
+        scope = undefined;
+      }
+    }
+    if (!scope) {
+      const [dbScope] = await api.db
+        .select({
+          key: monitors.id,
+          orgId: monitors.organizationId,
+          projectId: projectServices.projectId,
+          serviceId: services.id,
+          serviceName: services.name,
+          serviceKind: services.kind,
+          provider: services.provider,
+        })
+        .from(monitors)
+        .innerJoin(projectServices, eq(projectServices.id, monitors.linkId))
+        .innerJoin(services, eq(services.id, projectServices.serviceId))
+        .innerJoin(projects, eq(projects.id, projectServices.projectId))
+        .where(
+          and(
+            eq(monitors.keyHash, keyHash),
+            eq(monitors.kind, "key"),
+            eq(services.organizationId, monitors.organizationId),
+            eq(projects.organizationId, monitors.organizationId),
+            eq(projectServices.organizationId, monitors.organizationId),
+            eq(projects.status, "active"),
+          ),
+        )
+        .limit(1);
+      scope = dbScope ?? null;
+      await api.redis
+        .set(scopeCacheKey, scope ? JSON.stringify(scope) : "NONE", "EX", scope ? 60 : 10)
+        .catch(() => undefined);
+    }
     if (!scope) return c.json({ error: "invalid_ingest_key" }, 401);
     const rate = `telemetry:push:rate:${scope.key}:${Math.floor(Date.now() / 60000)}`;
     const count = await api.redis.multi().incr(rate).expire(rate, 120).exec();
@@ -140,9 +169,12 @@ export function createIngestRouter(api: ApiServices) {
       .update(body)
       .digest("hex");
     const dedup = `telemetry:push:batch:${scope.key}:${hash}`;
+    // Only serialize stateful signals that read/write cross-batch pendingRequests carry state.
+    // Stateless metrics/traces allow concurrent multi-replica pushes with per-batch dedup.
+    const needsCarryLock = signal === "logs" || signal === "drain";
     const lock = `telemetry:push:lock:${scope.key}:${signal}`;
     const nonce = randomUUID();
-    if (!(await api.redis.set(lock, nonce, "EX", 60, "NX"))) {
+    if (needsCarryLock && !(await api.redis.set(lock, nonce, "EX", 60, "NX"))) {
       c.header("Retry-After", "1");
       return c.json({ error: "retry_later" }, 429);
     }
@@ -200,10 +232,17 @@ export function createIngestRouter(api: ApiServices) {
         await write("logs", () => clickhouse.insertLogs(logEventsToWrite));
       if (normalized.routeEvents.length)
         await write("routes", () => clickhouse.insertRouteEvents(normalized.routeEvents));
-      await api.db
-        .update(monitors)
-        .set({ lastSeen: new Date(), state: "receiving" })
-        .where(eq(monitors.id, scope.key));
+      // Throttle last_seen DB writes to once per 60s per key so high-frequency OTLP/Prom pushes don't hammer Postgres.
+      const shouldTouchSeen = await api.redis
+        .set(`telemetry:ingest:seen:${scope.key}`, "1", "EX", 60, "NX")
+        .then((r) => r === "OK")
+        .catch(() => true);
+      if (shouldTouchSeen) {
+        await api.db
+          .update(monitors)
+          .set({ lastSeen: new Date(), state: "receiving" })
+          .where(eq(monitors.id, scope.key));
+      }
       const tx = api.redis.multi().set(dedup, "1", "EX", 600);
       if (batch.logs.length) tx.set(pending, JSON.stringify(normalized.pendingRequests), "EX", 180);
       await tx.exec();
@@ -211,12 +250,14 @@ export function createIngestRouter(api: ApiServices) {
     } catch {
       return c.json({ error: "delivery_incomplete" }, 503);
     } finally {
-      await api.redis.eval(
-        "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end",
-        1,
-        lock,
-        nonce,
-      );
+      if (needsCarryLock) {
+        await api.redis.eval(
+          "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end",
+          1,
+          lock,
+          nonce,
+        );
+      }
     }
   });
   return router;

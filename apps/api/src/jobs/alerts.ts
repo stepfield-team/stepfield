@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { isIP } from "node:net";
-import ipaddr from "ipaddr.js";
 import { z } from "zod";
 import { alertRule, type AlertRule } from "@stepfield/contracts";
 import { buildVaultAad, decryptSecret } from "@stepfield/crypto";
@@ -11,6 +10,7 @@ import { deployments, incidents, monitors, projectServices, projects } from "@st
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { evaluateRule, metricExpression } from "../lib/monitoring";
+import { isPublicUnicastIp } from "../lib/safe-url";
 
 export function validDestination(channel: AlertRule["channel"], value: string) {
   if (channel === "email") return z.email().safeParse(value).success;
@@ -38,15 +38,18 @@ export function validDestination(channel: AlertRule["channel"], value: string) {
 }
 
 async function postPublic(url: URL, body: unknown) {
-  // Resolve once, pin a public address and keep TLS verification against the original name.
-  // Reject redirects, private/link-local ranges, IP literals and nonstandard ports.
-  const addresses = await lookup(url.hostname, { all: true, family: 4 });
-  if (!addresses.length || addresses.some((a) => ipaddr.parse(a.address).range() !== "unicast"))
+  // Resolve all IPv4 and IPv6 records once, reject if ANY resolved address is non-public
+  // (blocking loopback, RFC 1918, link-local, ULA, and IPv4-mapped private IPv6), and pin
+  // the verified address while preserving SNI TLS verification against the original hostname.
+  const addresses = await lookup(url.hostname, { all: true });
+  if (!addresses.length || addresses.some((a) => !isPublicUnicastIp(a.address)))
     throw new Error("Destination unavailable");
+  const target = addresses.find((a) => a.family === 4) ?? addresses[0]!;
   await new Promise<void>((resolve, reject) => {
     const req = request(
       {
-        hostname: addresses[0].address,
+        hostname: target.address,
+        family: target.family === 6 ? 6 : 4,
         servername: url.hostname,
         port: 443,
         path: url.pathname + url.search,
@@ -140,9 +143,19 @@ export function evaluateSloBurnRate(args: {
   return { firing: false, tier: "healthy", errorBudgetRatio, fastBurnRate, slowBurnRate };
 }
 
-export async function evaluateAlerts(api: ApiServices) {
+export async function evaluateAlerts(
+  api: ApiServices,
+  scope?: { organizationId?: string; projectId?: string | null },
+) {
   const vm = api.telemetry.vm;
   if (!vm.isConfigured()) return;
+  const whereClauses = [eq(monitors.kind, "rule"), eq(projects.status, "active")];
+  if (scope?.organizationId) {
+    whereClauses.push(eq(monitors.organizationId, scope.organizationId));
+  }
+  if (scope?.projectId) {
+    whereClauses.push(eq(projectServices.projectId, scope.projectId));
+  }
   const rules = await api.db
     .select({
       m: monitors,
@@ -164,7 +177,7 @@ export async function evaluateAlerts(api: ApiServices) {
         eq(monitors.organizationId, projects.organizationId),
       ),
     )
-    .where(and(eq(monitors.kind, "rule"), eq(projects.status, "active")));
+    .where(and(...whereClauses));
   const run = async () => {
     for (let row = rules.pop(); row; row = rules.pop()) {
       const { m, serviceId, projectId } = row;

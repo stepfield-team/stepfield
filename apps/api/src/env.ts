@@ -9,6 +9,7 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 
   DATABASE_URL: z.string().min(1),
+  DB_POOL_MAX: z.coerce.number().int().min(2).max(100).default(15),
   REDIS_URL: z.string().min(1),
   VICTORIA_METRICS_URL: z.string().optional(),
   CLICKHOUSE_URL: z.string().optional(),

@@ -5,6 +5,7 @@ import { projectServices, services, syntheticProbes } from "@stepfield/db/schema
 import { and, eq, inArray } from "@stepfield/db/operators";
 import type { NormalizedMetricPoint } from "@stepfield/telemetry";
 import type { ApiServices } from "../context";
+import { assertSafePublicUrl, isSafePublicHostname } from "../lib/safe-url";
 
 const SKIP_PROBE_HOSTS = new Set([
   "console.neon.tech",
@@ -27,15 +28,9 @@ function isProbeablePublicUrl(raw: string | null): URL | null {
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
     const host = parsed.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host.endsWith(".local") ||
-      host.endsWith(".internal") ||
-      SKIP_PROBE_HOSTS.has(host)
-    ) {
+    if (!isSafePublicHostname(host) || SKIP_PROBE_HOSTS.has(host)) {
       return null;
     }
     return parsed;
@@ -48,7 +43,11 @@ function isProbeablePublicUrl(raw: string | null): URL | null {
  * Lightweight, strictly read-only TLS handshake inspecting only `valid_to`
  * so Stepfield warns users weeks before a production certificate expires.
  */
-function checkSslDaysRemaining(hostname: string, port = 443): Promise<number | null> {
+function checkSslDaysRemaining(
+  connectHost: string,
+  port = 443,
+  sniServername?: string,
+): Promise<number | null> {
   return new Promise((resolve) => {
     let settled = false;
     const done = (val: number | null) => {
@@ -59,9 +58,9 @@ function checkSslDaysRemaining(hostname: string, port = 443): Promise<number | n
 
     const socket = tls.connect(
       {
-        host: hostname,
+        host: connectHost,
         port,
-        servername: hostname,
+        servername: sniServername ?? connectHost,
         rejectUnauthorized: false,
       },
       () => {
@@ -103,10 +102,27 @@ async function probeSingleUrl(url: URL): Promise<{
   ok: boolean;
   errorCode: string | null;
 }> {
+  // Verify DNS resolution strictly targets public unicast IPs before any TLS/HTTP socket opens.
+  let safeTarget: Awaited<ReturnType<typeof assertSafePublicUrl>>;
+  try {
+    safeTarget = await assertSafePublicUrl(url.toString(), {
+      allowHttp: true,
+      allowIpLiterals: false,
+    });
+  } catch {
+    return {
+      statusCode: null,
+      ttfbMs: null,
+      sslDaysRemaining: null,
+      ok: false,
+      errorCode: "blocked_private_host",
+    };
+  }
+
   const started = Date.now();
   const sslPromise =
     url.protocol === "https:"
-      ? checkSslDaysRemaining(url.hostname, url.port ? Number(url.port) : 443)
+      ? checkSslDaysRemaining(safeTarget.resolvedAddress, url.port ? Number(url.port) : 443, url.hostname)
       : Promise.resolve(null);
 
   try {

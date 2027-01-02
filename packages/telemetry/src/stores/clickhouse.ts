@@ -511,10 +511,21 @@ export function createClickHouseStore(options: {
 
   async function exec(
     sql: string,
-    opts?: { database?: string; params?: Record<string, string>; body?: string; timeoutMs?: number },
+    opts?: {
+      database?: string;
+      params?: Record<string, string>;
+      settings?: Record<string, string>;
+      body?: string;
+      timeoutMs?: number;
+    },
   ): Promise<Response> {
     const qs = new URLSearchParams();
     if (opts?.database) qs.set("database", opts.database);
+    if (opts?.settings) {
+      for (const [k, v] of Object.entries(opts.settings)) {
+        qs.set(k, v);
+      }
+    }
     if (opts?.params) {
       for (const [k, v] of Object.entries(opts.params)) {
         qs.set(`param_${k}`, v);
@@ -522,6 +533,13 @@ export function createClickHouseStore(options: {
     }
     if (opts?.body !== undefined) {
       qs.set("query", sql);
+      // Batch high-frequency inserts server-side in ClickHouse to prevent "Too many parts"
+      // under bursty multi-tenant ingest and background log tailing.
+      if (!opts?.settings?.async_insert) {
+        qs.set("async_insert", "1");
+        qs.set("wait_for_async_insert", "0");
+        qs.set("async_insert_busy_timeout_ms", "500");
+      }
     }
     const url = `${baseUrl}/?${qs.toString()}`;
     return fetchImpl(url, {
@@ -541,7 +559,12 @@ export function createClickHouseStore(options: {
     const res = await exec(`${sql} FORMAT JSONEachRow`, {
       database: db,
       params,
-      timeoutMs: 6000,
+      settings: {
+        max_execution_time: "6",
+        max_memory_usage: "2147483648",
+        cancel_http_readonly_queries_on_client_close: "1",
+      },
+      timeoutMs: 6500,
     });
     if (!res.ok && strict) throw new Error("Telemetry query failed");
     if (!res.ok) return [];
@@ -1249,7 +1272,7 @@ export function createClickHouseStore(options: {
       }
       if (args.search?.trim()) {
         where.push(
-          "(trace_id = {search:String} OR positionCaseInsensitive(message, {search:String}) > 0 OR positionCaseInsensitive(service_name, {search:String}) > 0 OR positionCaseInsensitive(route_pattern, {search:String}) > 0)",
+          "(trace_id = {search:String} OR position(lower(message), lower({search:String})) > 0 OR positionCaseInsensitive(service_name, {search:String}) > 0 OR positionCaseInsensitive(route_pattern, {search:String}) > 0)",
         );
         params.search = args.search.trim();
       }
@@ -1381,7 +1404,7 @@ export function createClickHouseStore(options: {
       }
       if (args.search?.trim()) {
         baseWhere.push(
-          "(positionCaseInsensitive(message, {search:String}) > 0 OR positionCaseInsensitive(service_name, {search:String}) > 0 OR positionCaseInsensitive(route_pattern, {search:String}) > 0)",
+          "(trace_id = {search:String} OR position(lower(message), lower({search:String})) > 0 OR positionCaseInsensitive(service_name, {search:String}) > 0 OR positionCaseInsensitive(route_pattern, {search:String}) > 0)",
         );
         countParams.search = args.search.trim();
       }

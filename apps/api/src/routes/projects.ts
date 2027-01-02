@@ -437,47 +437,6 @@ export function createProjectsRouter(api: ApiServices) {
     }
 
     const planCtx = await getOrgPlanContext(api.db, actor.organizationId);
-    const [countRow] = await api.db
-      .select({ v: count() })
-      .from(projects)
-      .where(and(eq(projects.organizationId, actor.organizationId), eq(projects.status, "active")));
-    const currentCount = Number(countRow?.v ?? 0);
-
-    if (!isWithinLimit(currentCount, planCtx.entitlements.maxProjectsPerOrg)) {
-      return c.json(
-        {
-          error: {
-            code: "plan_limit_reached",
-            message: `Your ${planCtx.entitlements.name} plan includes up to ${planCtx.entitlements.maxProjectsPerOrg} active projects per organization. Upgrade to Pro or Team to add more.`,
-            requestId,
-            plan: planCtx.plan,
-            used: currentCount,
-            limit: planCtx.entitlements.maxProjectsPerOrg,
-          },
-        },
-        403,
-      );
-    }
-
-    const [dup] = await api.db
-      .select({ id: projects.id })
-      .from(projects)
-      .where(and(eq(projects.organizationId, actor.organizationId), eq(projects.slug, parsed.data.slug)))
-      .limit(1);
-
-    if (dup) {
-      return c.json(
-        {
-          error: {
-            code: "slug_conflict",
-            message: `A project with slug "${parsed.data.slug}" already exists in this workspace.`,
-            requestId,
-          },
-        },
-        409,
-      );
-    }
-
     const id = randomUUID();
     const resolvedRepos = normalizeProjectRepositories(
       parsed.data.repositories,
@@ -511,22 +470,84 @@ export function createProjectsRouter(api: ApiServices) {
       backfillDays: effectiveBackfillDays,
     };
 
-    const [created] = await api.db
-      .insert(projects)
-      .values({
-        id,
-        organizationId: actor.organizationId,
-        name: parsed.data.name,
-        slug: parsed.data.slug,
-        environment: parsed.data.environment,
-        description: descClean,
-        repoFullName: repoClean,
-        defaultBranch: branchClean,
-        repositories: resolvedRepos,
-        settings: initialSettings,
-        status: "active",
-      })
-      .returning();
+    const createTx = await api.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${`quota:proj:${actor.organizationId}`}))`,
+      );
+      const [countRow] = await tx
+        .select({ v: count() })
+        .from(projects)
+        .where(
+          and(eq(projects.organizationId, actor.organizationId), eq(projects.status, "active")),
+        );
+      const currentCount = Number(countRow?.v ?? 0);
+      if (!isWithinLimit(currentCount, planCtx.entitlements.maxProjectsPerOrg)) {
+        return { kind: "limit" as const, used: currentCount };
+      }
+
+      const [dup] = await tx
+        .select({ id: projects.id })
+        .from(projects)
+        .where(
+          and(
+            eq(projects.organizationId, actor.organizationId),
+            eq(projects.slug, parsed.data.slug),
+          ),
+        )
+        .limit(1);
+      if (dup) {
+        return { kind: "conflict" as const };
+      }
+
+      const [createdRow] = await tx
+        .insert(projects)
+        .values({
+          id,
+          organizationId: actor.organizationId,
+          name: parsed.data.name,
+          slug: parsed.data.slug,
+          environment: parsed.data.environment,
+          description: descClean,
+          repoFullName: repoClean,
+          defaultBranch: branchClean,
+          repositories: resolvedRepos,
+          settings: initialSettings,
+          status: "active",
+        })
+        .returning();
+      return { kind: "ok" as const, created: createdRow };
+    });
+
+    if (createTx.kind === "limit") {
+      return c.json(
+        {
+          error: {
+            code: "plan_limit_reached",
+            message: `Your ${planCtx.entitlements.name} plan includes up to ${planCtx.entitlements.maxProjectsPerOrg} active projects per organization. Upgrade to Pro or Team to add more.`,
+            requestId,
+            plan: planCtx.plan,
+            used: createTx.used,
+            limit: planCtx.entitlements.maxProjectsPerOrg,
+          },
+        },
+        403,
+      );
+    }
+
+    if (createTx.kind === "conflict") {
+      return c.json(
+        {
+          error: {
+            code: "slug_conflict",
+            message: `A project with slug "${parsed.data.slug}" already exists in this workspace.`,
+            requestId,
+          },
+        },
+        409,
+      );
+    }
+
+    const created = createTx.created;
 
     if (!created) {
       return c.json(

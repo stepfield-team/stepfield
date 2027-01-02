@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { withDefaultTimeout } from "./http";
 import type {
   ConnectorAnalyticsSample,
   ConnectorCredentials,
@@ -47,8 +48,9 @@ async function describeVercelApiError(prefix: string, res: Response): Promise<st
 }
 
 export function createVercelConnector(
-  fetchImpl: typeof fetch = fetch,
+  rawFetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
+  const fetchImpl = withDefaultTimeout(rawFetchImpl);
   return {
     provider: "vercel",
     fetchImpl,

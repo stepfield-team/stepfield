@@ -9,11 +9,17 @@ export class StepfieldEventBus {
   private readonly emitter = new EventEmitter();
 
   constructor(private readonly forward?: (event: StreamEvent) => void) {
-    this.emitter.setMaxListeners(500);
+    // Allow >500 concurrent SSE clients per org across high-traffic workspaces.
+    this.emitter.setMaxListeners(0);
   }
 
   publish(event: StreamEvent): void {
     this.forward?.(event);
+    this.emitter.emit(`org:${event.organizationId}`, event);
+  }
+
+  /** Delivers an event received from Redis Pub/Sub locally without re-forwarding. */
+  emitLocal(event: StreamEvent): void {
     this.emitter.emit(`org:${event.organizationId}`, event);
   }
 

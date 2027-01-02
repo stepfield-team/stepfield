@@ -1083,7 +1083,11 @@ export async function revokeOAuthCredentials(args: {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           token: creds.refreshToken ?? creds.token,
+          token_type_hint: creds.refreshToken ? "refresh_token" : "access_token",
           client_id: env.resendOauthClientId,
+          ...(env.resendOauthClientSecret
+            ? { client_secret: env.resendOauthClientSecret }
+            : {}),
         }).toString(),
       });
     }

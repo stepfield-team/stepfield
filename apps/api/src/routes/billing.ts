@@ -10,7 +10,7 @@ import {
   getHighestPlan,
   getPlanEntitlements,
 } from "@stepfield/contracts/billing";
-import { count, eq } from "@stepfield/db/operators";
+import { and, count, eq, isNotNull } from "@stepfield/db/operators";
 import {
   billingInvoices,
   organization,
@@ -147,14 +147,29 @@ export function createBillingRouter(api: ApiServices) {
     );
     const cancelUrl = buildCheckoutCancelUrl(api.consoleOrigin, orgRow.slug, returnPath);
 
-    const [invCountRow] = await api.db
-      .select({ v: count() })
-      .from(billingInvoices)
-      .where(eq(billingInvoices.organizationId, actor.organizationId));
+    const [[invCountRow], [userTrialRow]] = await Promise.all([
+      api.db
+        .select({ v: count() })
+        .from(billingInvoices)
+        .where(eq(billingInvoices.organizationId, actor.organizationId)),
+      actor.userId
+        ? api.db
+            .select({ orgId: organizationSubscriptions.organizationId })
+            .from(organizationSubscriptions)
+            .where(
+              and(
+                eq(organizationSubscriptions.ownerUserId, actor.userId),
+                isNotNull(organizationSubscriptions.trialUsedAt),
+              ),
+            )
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
     const trialEligible =
       !subRow?.trialUsedAt &&
       !subRow?.dodoSubscriptionId &&
-      Number(invCountRow?.v ?? 0) === 0;
+      Number(invCountRow?.v ?? 0) === 0 &&
+      !userTrialRow;
     const trialDays = trialEligible ? TRIAL_PERIOD_DAYS : 0;
 
     try {
@@ -240,6 +255,19 @@ export function createBillingRouter(api: ApiServices) {
   router.post("/verify", requireOrgAuth(api, { project: ["read"] }), async (c) => {
     const actor = c.get("actor");
     const requestId = c.get("requestId");
+
+    if (!canManageOrgBilling(actor)) {
+      return c.json(
+        {
+          error: {
+            code: "forbidden",
+            message: "Only workspace owners and admins can verify billing checkouts.",
+            requestId,
+          },
+        },
+        403,
+      );
+    }
 
     const body = await c.req.json().catch(() => ({}));
     const parsed = VerifyCheckoutInputSchema.safeParse(body);
@@ -579,14 +607,29 @@ export function createBillingRouter(api: ApiServices) {
     // If no active subscription yet, start a standard hosted Checkout Session.
     if (!subRow?.dodoSubscriptionId || subRow.status === "canceled") {
       try {
-        const [invCountRow] = await api.db
-          .select({ v: count() })
-          .from(billingInvoices)
-          .where(eq(billingInvoices.organizationId, actor.organizationId));
+        const [[invCountRow], [userTrialRow]] = await Promise.all([
+          api.db
+            .select({ v: count() })
+            .from(billingInvoices)
+            .where(eq(billingInvoices.organizationId, actor.organizationId)),
+          actor.userId
+            ? api.db
+                .select({ orgId: organizationSubscriptions.organizationId })
+                .from(organizationSubscriptions)
+                .where(
+                  and(
+                    eq(organizationSubscriptions.ownerUserId, actor.userId),
+                    isNotNull(organizationSubscriptions.trialUsedAt),
+                  ),
+                )
+                .limit(1)
+            : Promise.resolve([]),
+        ]);
         const trialEligible =
           !subRow?.trialUsedAt &&
           !subRow?.dodoSubscriptionId &&
-          Number(invCountRow?.v ?? 0) === 0;
+          Number(invCountRow?.v ?? 0) === 0 &&
+          !userTrialRow;
         const trialDays = trialEligible ? TRIAL_PERIOD_DAYS : 0;
 
         const session = await api.dodoBilling.createCheckoutSession({
@@ -1208,7 +1251,50 @@ export function createBillingRouter(api: ApiServices) {
         parsed.data.reason?.trim() ||
         "Customer requested cancellation and refund within 7-day guarantee window";
 
+      const refundLockKey = `billing:refund:lock:${actor.organizationId}`;
+      const lockAcquired = await api.redis
+        .set(refundLockKey, requestId, "EX", 60, "NX")
+        .catch(() => "OK");
+      if (!lockAcquired) {
+        return c.json(
+          {
+            error: {
+              code: "refund_in_progress",
+              message: "A refund request is already being processed for this workspace.",
+              requestId,
+            },
+          },
+          409,
+        );
+      }
+
+      let claimedInvoiceId: string | null = null;
       try {
+        const [claimed] = await api.db
+          .update(billingInvoices)
+          .set({ status: "processing" })
+          .where(
+            and(
+              eq(billingInvoices.id, eligible.paymentId),
+              eq(billingInvoices.organizationId, actor.organizationId),
+              eq(billingInvoices.status, "succeeded"),
+            ),
+          )
+          .returning({ id: billingInvoices.id });
+        if (!claimed) {
+          return c.json(
+            {
+              error: {
+                code: "refund_already_processed",
+                message: "This invoice is already refunded or being processed.",
+                requestId,
+              },
+            },
+            409,
+          );
+        }
+        claimedInvoiceId = claimed.id;
+
         const refund = await api.dodoBilling.createRefund({
           paymentId: eligible.paymentId,
           reason,
@@ -1237,7 +1323,13 @@ export function createBillingRouter(api: ApiServices) {
         await api.db
           .update(billingInvoices)
           .set({ status: "refunded" })
-          .where(eq(billingInvoices.id, eligible.paymentId));
+          .where(
+            and(
+              eq(billingInvoices.id, eligible.paymentId),
+              eq(billingInvoices.organizationId, actor.organizationId),
+            ),
+          );
+        claimedInvoiceId = null;
 
         await applyDodoSubscriptionState(api, {
           organizationId: actor.organizationId,
@@ -1283,6 +1375,19 @@ export function createBillingRouter(api: ApiServices) {
           summary,
         });
       } catch (err) {
+        if (claimedInvoiceId) {
+          await api.db
+            .update(billingInvoices)
+            .set({ status: "succeeded" })
+            .where(
+              and(
+                eq(billingInvoices.id, claimedInvoiceId),
+                eq(billingInvoices.organizationId, actor.organizationId),
+                eq(billingInvoices.status, "processing"),
+              ),
+            )
+            .catch(() => undefined);
+        }
         return c.json(
           {
             error: {
@@ -1293,6 +1398,8 @@ export function createBillingRouter(api: ApiServices) {
           },
           502,
         );
+      } finally {
+        await api.redis.del(refundLockKey).catch(() => undefined);
       }
     },
   );

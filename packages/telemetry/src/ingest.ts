@@ -68,6 +68,10 @@ const reserved = new Set([
   "constructor",
   "prototype",
 ]);
+const MAX_EXTRA_METRIC_LABELS = 8;
+const DISALLOWED_METRIC_LABEL_RE =
+  /token|secret|password|cookie|authorization|key|user_id|trace_id|span_id|req_id|request_id|session|url|query|statement|email|header|path|http_target|pod|container|instance|hostname|^host$|node_id|client_ip|remote_addr|customer|tenant|account|deployment|commit|sha|job_id|run_id|task_id|uuid|guid|error_msg|message|stack|body|payload|file|line/i;
+
 export function sanitizeDimensions(attrs: Obj) {
   const extra: Record<string, string> = Object.create(null);
   let count = 0;
@@ -77,13 +81,12 @@ export function sanitizeDimensions(attrs: Obj) {
       reserved.has(k) ||
       k.startsWith("__") ||
       !/^[a-zA-Z_]\w{0,62}$/.test(k) ||
-      /token|secret|password|cookie|authorization|key|user_id|trace_id|req_id|request_id|session|url|query|statement|email|header|path|http_target/i.test(
-        k,
-      ) ||
+      DISALLOWED_METRIC_LABEL_RE.test(k) ||
       typeof value === "object"
     )
       continue;
-    if (++count > 24) throw new Error("Too many labels");
+    if (count >= MAX_EXTRA_METRIC_LABELS) break;
+    count++;
     extra[k] = redactSecrets(String(value)).slice(0, 128);
   }
   return extra;

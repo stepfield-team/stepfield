@@ -14,6 +14,7 @@ import {
 import { and, desc, eq, gte, inArray, ne } from "@stepfield/db/operators";
 import {
   detectTelemetrySpikes,
+  extractLogBatchDedupeKeys,
   normalizeConnectorSamples,
   normalizeLogBatch,
   queryMetricRanges,
@@ -521,11 +522,10 @@ export async function syncOrganizationAnalytics(
   const targetProjects = options?.projectId
     ? activeProjects.filter((p) => p.id === options.projectId)
     : activeProjects;
+  const planFloorSec = Math.max(30, entitlements.telemetryPollIntervalMinutes * 60);
   const intervals = targetProjects.map((p) => readPollIntervalSeconds(p.settings));
-  const effectivePollSec = Math.max(
-    30,
-    Math.min(600, intervals.length > 0 ? Math.min(...intervals) : 30),
-  );
+  const projectPrefSec = intervals.length > 0 ? Math.min(...intervals) : planFloorSec;
+  const effectivePollSec = Math.max(planFloorSec, Math.min(600, projectPrefSec));
 
   const scopeSuffix = options?.projectId ? `:${options.projectId}` : "";
   const cooldownKey = options?.force
@@ -877,10 +877,9 @@ export async function syncOrganizationAnalytics(
                   const backfillKey = `telemetry:log-backfill:${svc.id}`;
                   const deepCooldownKey = `telemetry:log-deep-cooldown:${svc.id}`;
 
-                  const [lastCursorIso, seenMembers, pendingRaw, backfillDone, deepCooldown] =
+                  const [lastCursorIso, pendingRaw, backfillDone, deepCooldown] =
                     await Promise.all([
                       api.redis.get(cursorKey).catch(() => null),
-                      api.redis.smembers(seenKey).catch(() => [] as string[]),
                       api.redis.get(pendingKey).catch(() => null),
                       api.redis.get(backfillKey).catch(() => null),
                       api.redis.get(deepCooldownKey).catch(() => null),
@@ -896,7 +895,6 @@ export async function syncOrganizationAnalytics(
                     : Number.isFinite(lastCursorMs) && lastCursorMs > 0
                       ? new Date(lastCursorMs - 2000)
                       : undefined;
-                  const seenKeys = new Set(Array.isArray(seenMembers) ? seenMembers : []);
                   let pendingRequests: Record<string, PendingHttpRequest> = {};
                   if (pendingRaw) {
                     try {
@@ -941,6 +939,21 @@ export async function syncOrganizationAnalytics(
                       : logBatch;
 
                   if (candidateLogs.length === 0) continue;
+
+                  // Targeted Redis SMISMEMBER lookup for ONLY this batch's candidate keys
+                  // instead of fetching up to 12,000 members with SMEMBERS on every poll.
+                  const candidateKeys = extractLogBatchDedupeKeys(candidateLogs, svc.id);
+                  const seenKeys = new Set<string>();
+                  for (let i = 0; i < candidateKeys.length; i += 500) {
+                    const chunk = candidateKeys.slice(i, i + 500);
+                    if (chunk.length === 0) continue;
+                    const hits = await api.redis
+                      .smismember(seenKey, ...chunk)
+                      .catch(() => [] as number[]);
+                    for (let j = 0; j < hits.length; j++) {
+                      if (hits[j] === 1 && chunk[j]) seenKeys.add(chunk[j]!);
+                    }
+                  }
 
                   const normalizedLogs = normalizeLogBatch({
                     logs: candidateLogs,
@@ -1144,27 +1157,33 @@ export async function pollDueOrganizationsTelemetry(api: ApiServices): Promise<{
   syncedOrgs: number;
 }> {
   const lockAcquired = await api.redis
-    .set("telemetry:global-poll-lock", "1", "EX", 25, "NX")
+    .set("telemetry:global-poll-lock", "1", "EX", 55, "NX")
     .then((res) => res === "OK")
     .catch(() => false);
   if (!lockAcquired) return { checkedOrgs: 0, syncedOrgs: 0 };
 
   const activeConnOrgs = await api.db
-    .select({ organizationId: providerConnections.organizationId })
+    .selectDistinct({ organizationId: providerConnections.organizationId })
     .from(providerConnections)
     .where(eq(providerConnections.status, "active"));
 
-  const orgIds = Array.from(new Set(activeConnOrgs.map((r) => r.organizationId)));
+  const orgQueue = activeConnOrgs.map((r) => r.organizationId);
+  const checkedOrgs = orgQueue.length;
   let syncedOrgs = 0;
 
-  for (const orgId of orgIds) {
-    try {
-      const res = await syncOrganizationAnalytics(api, orgId, { force: false, days: 1 });
-      if (!res.skipped) syncedOrgs++;
-    } catch {
-      // Isolate individual org failures
+  const workers = Array.from({ length: Math.min(4, Math.max(1, orgQueue.length)) }, async () => {
+    while (orgQueue.length > 0) {
+      const orgId = orgQueue.shift();
+      if (!orgId) break;
+      try {
+        const res = await syncOrganizationAnalytics(api, orgId, { force: false, days: 1 });
+        if (!res.skipped) syncedOrgs++;
+      } catch {
+        // Isolate individual org failures
+      }
     }
-  }
+  });
+  await Promise.all(workers);
 
-  return { checkedOrgs: orgIds.length, syncedOrgs };
+  return { checkedOrgs, syncedOrgs };
 }

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { withDefaultTimeout } from "./http";
 import type {
   ConnectorCredentials,
   ConnectorLogEntry,
@@ -43,8 +44,9 @@ function mapGitHubDeploymentState(
 }
 
 export function createGitHubConnector(
-  fetchImpl: typeof fetch = fetch,
+  rawFetchImpl: typeof fetch = fetch,
 ): ProviderConnector {
+  const fetchImpl = withDefaultTimeout(rawFetchImpl);
   return {
     provider: "github",
     fetchImpl,
@@ -392,8 +394,9 @@ export interface GitHubRepoSummary {
 
 export async function listGitHubRepos(
   creds: ConnectorCredentials,
-  fetchImpl: typeof fetch = fetch,
+  rawFetchImpl: typeof fetch = fetch,
 ): Promise<GitHubRepoSummary[]> {
+  const fetchImpl = withDefaultTimeout(rawFetchImpl);
   type GhRepoListItem = {
     id: number;
     full_name: string;
@@ -489,8 +492,9 @@ export async function getGitHubCommitChanges(
   creds: ConnectorCredentials,
   repoFullName: string,
   commitSha: string,
-  fetchImpl: typeof fetch = fetch,
+  rawFetchImpl: typeof fetch = fetch,
 ): Promise<GitHubCommitChanges | null> {
+  const fetchImpl = withDefaultTimeout(rawFetchImpl);
   const cleanRepo = repoFullName.trim().replace(/^\/+|\/+$/g, "");
   const cleanSha = commitSha.trim();
   if (!cleanRepo.includes("/") || !/^[0-9a-f]{6,40}$/i.test(cleanSha)) {

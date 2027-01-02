@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getConnector } from "@stepfield/connectors";
 import type { ProviderId } from "@stepfield/contracts";
-import { connectorWebhooks, projectServices, providerConnections, services } from "@stepfield/db/schema";
-import { and, eq } from "@stepfield/db/operators";
+import { connectorWebhooks, projectServices, projects, providerConnections, services } from "@stepfield/db/schema";
+import { and, eq, inArray } from "@stepfield/db/operators";
 import { Hono } from "hono";
 import type { ApiEnvVariables, ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
@@ -287,6 +287,27 @@ async function processVercelDeploymentForConnection(
 export function createWebhooksRouter(api: ApiServices) {
   const router = new Hono<{ Variables: ApiEnvVariables }>();
 
+  // Per-IP fixed-window rate limit protecting all public webhook endpoints against floods.
+  router.use("*", async (c, next) => {
+    if (api.redis) {
+      const forwarded = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for") ?? "";
+      const ip = forwarded.split(",")[0]?.trim() || "unknown";
+      const bucket = Math.floor(Date.now() / 60_000);
+      const rateKey = `webhooks:ip:rate:${ip}:${bucket}`;
+      try {
+        const res = await api.redis.multi().incr(rateKey).expire(rateKey, 120).exec();
+        const count = Number(res?.[0]?.[1] ?? 0);
+        if (count > 120) {
+          c.header("Retry-After", "60");
+          return c.json({ error: "rate_limited" }, 429);
+        }
+      } catch {
+        // Fail open on transient Redis error so legitimate webhooks are not dropped
+      }
+    }
+    await next();
+  });
+
   // Dodo Payments Standard Webhooks endpoint (must be registered BEFORE /:provider/:connectionId)
   router.post("/dodo", async (c) => {
     if (!api.dodoBilling.isWebhookConfigured()) {
@@ -327,51 +348,12 @@ export function createWebhooksRouter(api: ApiServices) {
     const payloadHash = createHash("sha256").update(rawBody).digest("hex");
     const baseDeliveryId = c.req.header("x-github-delivery") ?? payloadHash;
 
-    const conns = await api.db
-      .select()
-      .from(providerConnections)
-      .where(
-        and(
-          eq(providerConnections.provider, "github"),
-          eq(providerConnections.status, "active"),
-        ),
-      );
+    const appSecret = api.oauthEnv.githubAppWebhookSecret;
+    const verifiedByAppSecret = Boolean(
+      appSecret && connector.verifyWebhook(rawBody, signature, appSecret),
+    );
 
-    let verifiedByAppSecret = false;
-    const verifiedConnIds = new Set<string>();
-    let anySecretConfigured = Boolean(api.oauthEnv.githubAppWebhookSecret);
-
-    if (
-      api.oauthEnv.githubAppWebhookSecret &&
-      connector.verifyWebhook(rawBody, signature, api.oauthEnv.githubAppWebhookSecret)
-    ) {
-      verifiedByAppSecret = true;
-    }
-
-    const credsByConnId = new Map<string, ReturnType<typeof loadDecryptedCredentials>>();
-    for (const conn of conns) {
-      try {
-        const creds = loadDecryptedCredentials(api, conn);
-        credsByConnId.set(conn.id, creds);
-        if (creds.webhookSecret) {
-          anySecretConfigured = true;
-          if (!verifiedByAppSecret && connector.verifyWebhook(rawBody, signature, creds.webhookSecret)) {
-            verifiedConnIds.add(conn.id);
-          }
-        }
-      } catch {
-        // Skip connections whose credentials fail to decrypt
-      }
-    }
-
-    if (!anySecretConfigured) {
-      return c.json({ error: "webhook_not_configured" }, 400);
-    }
-    if (!verifiedByAppSecret && verifiedConnIds.size === 0) {
-      return c.json({ error: "invalid_signature" }, 401);
-    }
-
-    if (eventType === "ping") {
+    if (verifiedByAppSecret && eventType === "ping") {
       return c.json({ ok: true, ping: true }, 200);
     }
 
@@ -379,7 +361,10 @@ export function createWebhooksRouter(api: ApiServices) {
     try {
       parsedBody = JSON.parse(rawBody);
     } catch {
-      return c.json({ error: "invalid_json" }, 400);
+      if (verifiedByAppSecret) {
+        return c.json({ error: "invalid_json" }, 400);
+      }
+      return c.json({ error: appSecret ? "invalid_signature" : "webhook_not_configured" }, appSecret ? 401 : 400);
     }
 
     const bodyObj = (parsedBody && typeof parsedBody === "object"
@@ -397,27 +382,77 @@ export function createWebhooksRouter(api: ApiServices) {
         : null;
     const repoFullName = typeof repoObj?.full_name === "string" ? repoObj.full_name : null;
 
-    const candidateConns = verifiedByAppSecret
-      ? conns
-      : conns.filter((conn) => verifiedConnIds.has(conn.id));
+    // Narrow directly via indexed columns instead of scanning and decrypting every org connection.
+    let candidateConns: ProviderConnectionRow[] = [];
+    if (installationId) {
+      candidateConns = await api.db
+        .select()
+        .from(providerConnections)
+        .where(
+          and(
+            eq(providerConnections.provider, "github"),
+            eq(providerConnections.status, "active"),
+            eq(providerConnections.externalAccountId, `gh:install:${installationId}`),
+          ),
+        );
+    }
 
-    let matchedConns = installationId
-      ? candidateConns.filter((conn) => {
-          const creds = credsByConnId.get(conn.id);
-          return (
-            creds?.installationId === installationId ||
-            conn.externalAccountId === `gh:install:${installationId}`
+    if (candidateConns.length === 0 && repoFullName) {
+      const [svcOrgs, projOrgs] = await Promise.all([
+        api.db
+          .select({ organizationId: services.organizationId })
+          .from(services)
+          .where(and(eq(services.provider, "github"), eq(services.externalId, repoFullName))),
+        api.db
+          .select({ organizationId: projects.organizationId })
+          .from(projects)
+          .where(eq(projects.repoFullName, repoFullName)),
+      ]);
+      const orgIds = Array.from(
+        new Set([...svcOrgs, ...projOrgs].map((r) => r.organizationId)),
+      );
+      if (orgIds.length > 0) {
+        candidateConns = await api.db
+          .select()
+          .from(providerConnections)
+          .where(
+            and(
+              eq(providerConnections.provider, "github"),
+              eq(providerConnections.status, "active"),
+              inArray(providerConnections.organizationId, orgIds),
+            ),
           );
-        })
-      : [];
-
-    if (matchedConns.length === 0 && repoFullName) {
-      const checked: ProviderConnectionRow[] = [];
-      for (const conn of candidateConns) {
-        const projs = await findProjectsForRepo(api, conn.organizationId, repoFullName);
-        if (projs.length > 0) checked.push(conn);
       }
-      matchedConns = checked;
+    }
+
+    let anySecretConfigured = Boolean(appSecret);
+    let matchedConns: ProviderConnectionRow[] = [];
+
+    if (verifiedByAppSecret) {
+      matchedConns = candidateConns;
+    } else {
+      for (const conn of candidateConns.slice(0, 20)) {
+        try {
+          const creds = loadDecryptedCredentials(api, conn);
+          if (creds.webhookSecret) {
+            anySecretConfigured = true;
+            if (connector.verifyWebhook(rawBody, signature, creds.webhookSecret)) {
+              matchedConns.push(conn);
+            }
+          }
+        } catch {
+          // Skip connections whose credentials fail to decrypt
+        }
+      }
+      if (!anySecretConfigured) {
+        return c.json({ error: "webhook_not_configured" }, 400);
+      }
+      if (matchedConns.length === 0) {
+        return c.json({ error: "invalid_signature" }, 401);
+      }
+      if (eventType === "ping") {
+        return c.json({ ok: true, ping: true }, 200);
+      }
     }
 
     if (matchedConns.length === 0) {
@@ -447,82 +482,45 @@ export function createWebhooksRouter(api: ApiServices) {
     const signature = c.req.header("x-vercel-signature") ?? c.req.header("x-signature");
     const payloadHash = createHash("sha256").update(rawBody).digest("hex");
 
-    const conns = await api.db
-      .select()
-      .from(providerConnections)
-      .where(
-        and(
-          eq(providerConnections.provider, "vercel"),
-          eq(providerConnections.status, "active"),
-        ),
-      );
-
-    let verifiedByClientSecret = false;
-    const verifiedConnIds = new Set<string>();
-    let anySecretConfigured = Boolean(api.oauthEnv.vercelOauthClientSecret);
-
-    if (
-      api.oauthEnv.vercelOauthClientSecret &&
-      connector.verifyWebhook(rawBody, signature, api.oauthEnv.vercelOauthClientSecret)
-    ) {
-      verifiedByClientSecret = true;
-    }
-
-    const credsByConnId = new Map<string, ReturnType<typeof loadDecryptedCredentials>>();
-    for (const conn of conns) {
-      try {
-        const creds = loadDecryptedCredentials(api, conn);
-        credsByConnId.set(conn.id, creds);
-        if (creds.webhookSecret) {
-          anySecretConfigured = true;
-          if (!verifiedByClientSecret && connector.verifyWebhook(rawBody, signature, creds.webhookSecret)) {
-            verifiedConnIds.add(conn.id);
-          }
-        }
-      } catch {
-        // Skip connections whose credentials fail to decrypt
-      }
-    }
-
-    if (!anySecretConfigured) {
-      return c.json({ error: "webhook_not_configured" }, 400);
-    }
-    if (!verifiedByClientSecret && verifiedConnIds.size === 0) {
-      return c.json({ error: "invalid_signature" }, 401);
-    }
+    const clientSecret = api.oauthEnv.vercelOauthClientSecret;
+    const verifiedByClientSecret = Boolean(
+      clientSecret && connector.verifyWebhook(rawBody, signature, clientSecret),
+    );
 
     let parsedBody: unknown = null;
     try {
       parsedBody = JSON.parse(rawBody);
     } catch {
-      return c.json({ error: "invalid_json" }, 400);
+      if (verifiedByClientSecret) {
+        return c.json({ error: "invalid_json" }, 400);
+      }
+      return c.json(
+        { error: clientSecret ? "invalid_signature" : "webhook_not_configured" },
+        clientSecret ? 401 : 400,
+      );
     }
 
     const parsed = parseVercelWebhookDeployment(parsedBody);
-    if (!parsed) {
+    if (verifiedByClientSecret && !parsed) {
       return c.json({ ok: true, ignored: true, reason: "event_not_applicable" }, 200);
     }
 
-    const rootObj = parsedBody as Record<string, unknown>;
-    const baseDeliveryId =
-      c.req.header("x-vercel-id") ??
-      (typeof rootObj.id === "string" && rootObj.id ? rootObj.id : payloadHash);
+    // Narrow directly via indexed teamId / Vercel projectId instead of decrypting every org connection.
+    let candidateConns: ProviderConnectionRow[] = [];
+    if (parsed?.teamId) {
+      candidateConns = await api.db
+        .select()
+        .from(providerConnections)
+        .where(
+          and(
+            eq(providerConnections.provider, "vercel"),
+            eq(providerConnections.status, "active"),
+            eq(providerConnections.externalAccountId, parsed.teamId),
+          ),
+        );
+    }
 
-    const candidateConns = verifiedByClientSecret
-      ? conns
-      : conns.filter((conn) => verifiedConnIds.has(conn.id));
-
-    let matchedConns = parsed.teamId
-      ? candidateConns.filter((conn) => {
-          const creds = credsByConnId.get(conn.id);
-          return (
-            creds?.teamId === parsed.teamId ||
-            conn.externalAccountId === parsed.teamId
-          );
-        })
-      : [];
-
-    if (matchedConns.length === 0 && parsed.projectId) {
+    if (candidateConns.length === 0 && parsed?.projectId) {
       const svcMatches = await api.db
         .select({ organizationId: services.organizationId })
         .from(services)
@@ -532,13 +530,60 @@ export function createWebhooksRouter(api: ApiServices) {
             eq(services.externalId, parsed.projectId),
           ),
         );
-      const orgIds = new Set(svcMatches.map((s) => s.organizationId));
-      matchedConns = candidateConns.filter((conn) => orgIds.has(conn.organizationId));
+      const orgIds = Array.from(new Set(svcMatches.map((s) => s.organizationId)));
+      if (orgIds.length > 0) {
+        candidateConns = await api.db
+          .select()
+          .from(providerConnections)
+          .where(
+            and(
+              eq(providerConnections.provider, "vercel"),
+              eq(providerConnections.status, "active"),
+              inArray(providerConnections.organizationId, orgIds),
+            ),
+          );
+      }
+    }
+
+    let anySecretConfigured = Boolean(clientSecret);
+    let matchedConns: ProviderConnectionRow[] = [];
+
+    if (verifiedByClientSecret) {
+      matchedConns = candidateConns;
+    } else {
+      for (const conn of candidateConns.slice(0, 20)) {
+        try {
+          const creds = loadDecryptedCredentials(api, conn);
+          if (creds.webhookSecret) {
+            anySecretConfigured = true;
+            if (connector.verifyWebhook(rawBody, signature, creds.webhookSecret)) {
+              matchedConns.push(conn);
+            }
+          }
+        } catch {
+          // Skip connections whose credentials fail to decrypt
+        }
+      }
+      if (!anySecretConfigured) {
+        return c.json({ error: "webhook_not_configured" }, 400);
+      }
+      if (matchedConns.length === 0) {
+        return c.json({ error: "invalid_signature" }, 401);
+      }
+    }
+
+    if (!parsed) {
+      return c.json({ ok: true, ignored: true, reason: "event_not_applicable" }, 200);
     }
 
     if (matchedConns.length === 0) {
       return c.json({ ok: true, ignored: true, reason: "no_matching_connection" }, 200);
     }
+
+    const rootObj = parsedBody as Record<string, unknown>;
+    const baseDeliveryId =
+      c.req.header("x-vercel-id") ??
+      (typeof rootObj.id === "string" && rootObj.id ? rootObj.id : payloadHash);
 
     const results = [];
     for (const conn of matchedConns) {

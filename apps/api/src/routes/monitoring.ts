@@ -194,8 +194,11 @@ export function createMonitoringRouter(api: ApiServices) {
         and ${projectServices.projectId}=${c.req.param("projectId")} and ${projectServices.organizationId}=${actor.organizationId})`,
         ),
       )
-      .returning({ id: monitors.id, kind: monitors.kind });
+      .returning({ id: monitors.id, kind: monitors.kind, keyHash: monitors.keyHash });
     if (!removed) return c.json({ error: "not_found" }, 404);
+    if (removed.keyHash) {
+      await api.redis.del(`telemetry:ingest:scope:${removed.keyHash}`).catch(() => undefined);
+    }
     await recordAuditEvent(api.db, {
       organizationId: actor.organizationId,
       actorUserId: actor.userId,

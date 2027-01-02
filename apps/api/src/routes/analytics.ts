@@ -3774,7 +3774,10 @@ export function createAnalyticsRouter(api: ApiServices) {
         organizationId: actor.organizationId,
         projectId,
       }).catch(() => ({ backfilledServices: 0, pointsWritten: 0 }));
-      await evaluateAlerts(api).catch(() => undefined);
+      await evaluateAlerts(api, {
+        organizationId: actor.organizationId,
+        projectId,
+      }).catch(() => undefined);
       if (bf.pointsWritten > 0) {
         syncResult.metricsWritten += bf.pointsWritten;
         syncResult.snapshotsUpserted += bf.pointsWritten;

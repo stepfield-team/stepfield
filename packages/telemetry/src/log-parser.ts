@@ -852,6 +852,51 @@ export function sanitizeLogAttributes(
   return out;
 }
 
+/**
+ * Precomputes the exact dedupe keys that `normalizeLogBatch` will check for a raw log batch
+ * so callers can issue a targeted Redis `SMISMEMBER` lookup instead of `SMEMBERS` over the full set.
+ */
+export function extractLogBatchDedupeKeys(
+  logs: readonly RawProviderLogEntry[],
+  serviceId: string,
+): string[] {
+  const keys: string[] = [];
+  const unique = new Set<string>();
+  const occCounts = new Map<string, number>();
+
+  for (const raw of logs) {
+    const rawMsg = raw.message?.trim();
+    if (!rawMsg) continue;
+    const pre = preprocessLogLine(rawMsg);
+    if (!pre.cleanBody) continue;
+    const redactedMessage = redactSecrets(pre.displayMessage);
+    const parsedFallback = new Date(raw.timestamp);
+    const fallbackTs = Number.isNaN(parsedFallback.getTime()) ? new Date() : parsedFallback;
+    const json = extractJsonFields(redactedMessage);
+    const eventTs =
+      json?.timestamp ??
+      pre.prefixTimestamp ??
+      extractTextTimestamp(redactedMessage, fallbackTs) ??
+      fallbackTs;
+    const tsMs = eventTs.getTime();
+
+    const occKey = `${tsMs}\0${redactedMessage}`;
+    const occIdx = occCounts.get(occKey) ?? 0;
+    occCounts.set(occKey, occIdx + 1);
+
+    const hasRealProviderId = Boolean(raw.id && !POSITIONAL_ID_RE.test(raw.id));
+    const dedupeKey = hasRealProviderId
+      ? `id:${raw.id}`
+      : computeContentId(serviceId, tsMs, redactedMessage, occIdx);
+
+    if (!unique.has(dedupeKey)) {
+      unique.add(dedupeKey);
+      keys.push(dedupeKey);
+    }
+  }
+  return keys;
+}
+
 export function normalizeLogBatch(args: {
   logs: readonly RawProviderLogEntry[];
   orgId: string;

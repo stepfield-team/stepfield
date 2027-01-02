@@ -333,6 +333,40 @@ export function createAiRouter(api: ApiServices) {
       );
     }
 
+    const isAdminOrOwner = actor.role === "owner" || actor.role === "admin";
+    const isCreator = existing.createdByUserId === (actor.userId ?? actor.actorId);
+    if (!isAdminOrOwner && !isCreator) {
+      return c.json(
+        {
+          error: {
+            code: "forbidden",
+            message: "Only the chat creator or a workspace admin can update this chat.",
+            requestId,
+          },
+        },
+        403,
+      );
+    }
+
+    if (parsed.data.projectId) {
+      const [validProj] = await api.db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(
+          and(
+            eq(projects.id, parsed.data.projectId),
+            eq(projects.organizationId, actor.organizationId),
+          ),
+        )
+        .limit(1);
+      if (!validProj) {
+        return c.json(
+          { error: { code: "not_found", message: "Selected project not found.", requestId } },
+          404,
+        );
+      }
+    }
+
     const [updated] = await api.db
       .update(aiChats)
       .set({
