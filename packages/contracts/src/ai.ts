@@ -54,7 +54,7 @@ export const AI_MODEL_CATALOG: Record<AiModelId, AiModelSpec> = {
     maxOutputTokens: 2048,
     timeoutMs: 45_000,
     creditMultiplier: 0.5,
-    reserveCredits: 2,
+    reserveCredits: 1,
   },
   "claude-haiku": {
     id: "claude-haiku",
@@ -67,7 +67,7 @@ export const AI_MODEL_CATALOG: Record<AiModelId, AiModelSpec> = {
     maxOutputTokens: 3072,
     timeoutMs: 50_000,
     creditMultiplier: 0.5,
-    reserveCredits: 2,
+    reserveCredits: 1,
   },
   "claude-sonnet": {
     id: "claude-sonnet",
@@ -80,7 +80,7 @@ export const AI_MODEL_CATALOG: Record<AiModelId, AiModelSpec> = {
     maxOutputTokens: 6144,
     timeoutMs: 70_000,
     creditMultiplier: 1.0,
-    reserveCredits: 4,
+    reserveCredits: 2,
   },
   "gemini-pro": {
     id: "gemini-pro",
@@ -93,7 +93,7 @@ export const AI_MODEL_CATALOG: Record<AiModelId, AiModelSpec> = {
     maxOutputTokens: 6144,
     timeoutMs: 70_000,
     creditMultiplier: 1.0,
-    reserveCredits: 4,
+    reserveCredits: 2,
   },
   "claude-sonnet-high": {
     id: "claude-sonnet-high",
@@ -106,7 +106,7 @@ export const AI_MODEL_CATALOG: Record<AiModelId, AiModelSpec> = {
     maxOutputTokens: 8192,
     timeoutMs: 90_000,
     creditMultiplier: 2.0,
-    reserveCredits: 8,
+    reserveCredits: 4,
   },
   "gemini-pro-high": {
     id: "gemini-pro-high",
@@ -119,7 +119,7 @@ export const AI_MODEL_CATALOG: Record<AiModelId, AiModelSpec> = {
     maxOutputTokens: 12288,
     timeoutMs: 110_000,
     creditMultiplier: 2.0,
-    reserveCredits: 8,
+    reserveCredits: 4,
   },
   "gpt-5": {
     id: "gpt-5",
@@ -132,7 +132,7 @@ export const AI_MODEL_CATALOG: Record<AiModelId, AiModelSpec> = {
     maxOutputTokens: 12288,
     timeoutMs: 110_000,
     creditMultiplier: 2.0,
-    reserveCredits: 8,
+    reserveCredits: 4,
   },
 };
 
@@ -257,7 +257,7 @@ export const AI_PLAN_PROTECTIONS: Record<AiPlanTier, AiPlanProtectionLimits> = {
     maxConcurrentOrg: 1,
     maxConcurrentUser: 1,
     maxRequestsPerMinuteUser: 4,
-    maxDailyCreditsOrg: 25,
+    maxDailyCreditsOrg: 10,
     maxHistoryMessages: 8,
     maxPromptChars: 4_000,
   },

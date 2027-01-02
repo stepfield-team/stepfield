@@ -966,20 +966,20 @@ export function EndpointPerformanceTable({
         <div className="overflow-x-auto">
           <table className="w-full min-w-170 table-fixed text-left text-xs">
             <colgroup>
-              <col className="w-[40%]" />
-              <col className="w-[16%]" />
+              <col className="w-[35%]" />
+              <col className="w-[17%]" />
               <col className="w-[10%]" />
               <col className="w-[9%]" />
-              <col className="w-[10%]" />
               <col className="w-[15%]" />
+              <col className="w-[14%]" />
             </colgroup>
             <thead>
               <tr className="border-b border-sf-line bg-sf-inset/45 text-muted-foreground">
                 <th className="px-4 py-2 font-medium">Endpoint</th>
                 <th className="px-3 py-2 font-medium">Service</th>
-                <th className="px-3 py-2 text-right font-medium">Calls</th>
-                <th className="px-3 py-2 text-right font-medium">Err %</th>
-                <th className="px-3 py-2 text-right font-medium">vs 24h</th>
+                <th className="px-3 py-2 text-left font-medium">Calls</th>
+                <th className="px-3 py-2 text-left font-medium">Err %</th>
+                <th className="py-2 pr-6 pl-3 text-left font-medium">vs 24h</th>
                 <th className="px-4 py-2 text-right font-medium">p50 / p95</th>
               </tr>
             </thead>
@@ -1045,10 +1045,10 @@ export function EndpointPerformanceTable({
                         {ep.serviceName}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-foreground">
+                    <td className="px-3 py-2.5 text-left font-mono tabular-nums text-foreground">
                       {formatCompactNumber(ep.requestCount)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                    <td className="px-3 py-2.5 text-left font-mono tabular-nums">
                       <span
                         className={
                           ep.count5xx > 0
@@ -1061,7 +1061,7 @@ export function EndpointPerformanceTable({
                         {ep.errorRatePct}%
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                    <td className="py-2.5 pr-6 pl-3 text-left font-mono tabular-nums">
                       {ep.p95DeltaPct !== null && ep.p95DeltaPct !== undefined ? (
                         <span
                           className={`rounded-md px-1.5 py-0.5 ${

@@ -181,7 +181,7 @@ export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanEntitlements> = {
     auditRetentionDays: 7,
     aiInsightsEnabled: false,
     customMcpPoliciesEnabled: false,
-    monthlyAiCredits: 50,
+    monthlyAiCredits: 20,
     maxAiRequestsPerHour: 10,
     aiChatRetentionDays: 7,
     maxAiToolSteps: 4,

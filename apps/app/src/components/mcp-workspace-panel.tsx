@@ -432,6 +432,41 @@ export function McpWorkspacePanel({
                 <li key={step}>{step}</li>
               ))}
             </ol>
+
+            <div className="grid gap-2 border-t border-sf-line pt-3.5 sm:grid-cols-3">
+              {[
+                {
+                  step: "1",
+                  title: "Authorized-only endpoint",
+                  body: "Unauthenticated calls to /mcp return an OAuth 2.1 challenge pointing to auth.stepfield.dev.",
+                },
+                {
+                  step: "2",
+                  title: "Guided browser sign-in",
+                  body: "Your client opens Stepfield automatically so you sign in and confirm this workspace.",
+                },
+                {
+                  step: "3",
+                  title: "Read-only scoped token",
+                  body: "Tokens carry your org scope and approved read scopes, and can be paused here anytime.",
+                },
+              ].map((item) => (
+                <div
+                  key={item.step}
+                  className="rounded-lg border border-sf-line bg-sf-inset/40 p-3 text-xs"
+                >
+                  <div className="flex items-center gap-2 font-medium text-foreground">
+                    <span className="inline-flex size-4.5 shrink-0 items-center justify-center rounded-full border border-sf-line-strong bg-sf-elevated font-mono text-xs text-foreground">
+                      {item.step}
+                    </span>
+                    <span>{item.title}</span>
+                  </div>
+                  <p className="mt-1.5 leading-relaxed text-muted-foreground">
+                    {item.body}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
         </Card>
       ) : null}

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { AI_PLAN_PROTECTIONS } from "@stepfield/contracts/ai";
+import { PLAN_ENTITLEMENTS } from "@stepfield/contracts/billing";
 import { computeTurnCredits, getAiPeriodKey, getNextPeriodResetIso } from "./credits";
 import {
   checkAndAcquireAiGuard,
@@ -211,9 +213,13 @@ describe("@stepfield/ai production abuse & spend guards", () => {
     assert.equal(conc.ok, false);
     if (!conc.ok) assert.equal(conc.code, "ai_concurrency_limit");
 
-    // 4. Release concurrency slot & record 25 daily credits -> trips Starter 25 cr/day cap
+    // 4. Verify Starter plan monthly & daily credit caps (20/mo, 10/day)
+    assert.equal(PLAN_ENTITLEMENTS.starter.monthlyAiCredits, 20);
+    assert.equal(AI_PLAN_PROTECTIONS.starter.maxDailyCreditsOrg, 10);
+
+    // Release concurrency slot & record 10 daily credits -> trips Starter 10 cr/day cap
     if (g1.ok) {
-      await recordAiGuardUsage(redis, g1.lease, { creditsCharged: 25, totalTokens: 12_000 });
+      await recordAiGuardUsage(redis, g1.lease, { creditsCharged: 10, totalTokens: 12_000 });
       await releaseAiGuard(redis, g1.lease);
     }
     const dailyCap = await checkAndAcquireAiGuard(

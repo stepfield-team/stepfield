@@ -52,6 +52,7 @@ const TIERS: PricingTier[] = [
     features: [
       "1 workspace & live infra board",
       "Up to 5 read-only connected providers",
+      "20 AI credits/month (7-day chat history)",
       "Up to 250K logs/month (7-day retention) & audit trail",
       "Read-only Remote MCP for Claude Code, Codex, Cursor",
     ],
@@ -76,6 +77,7 @@ const TIERS: PricingTier[] = [
     tableCta: "Start 7-day trial",
     features: [
       "Unlimited mapped services on the Live Infra Board",
+      "1,000 AI credits/month (90-day chat history)",
       "All 18 read-only hosting, DNS, data, job & analytics connectors",
       "Up to 5M logs/month (30-day retention) & AI production insights",
       "Root-cause release correlation across commits & providers",
@@ -100,6 +102,7 @@ const TIERS: PricingTier[] = [
     tableCta: "Start 7-day trial",
     features: [
       "Everything in Pro",
+      "5,000 pooled AI credits/month (1-year chat history)",
       "Up to 25M logs/month (1-year retention) & burst protection",
       "Isolated client & environment workspaces",
       "Per-workspace OAuth 2.1 Remote MCP access controls",
@@ -172,6 +175,10 @@ const COMPARE_GROUPS: CompareGroup[] = [
       {
         label: "Live redacted log streaming (SSE)",
         values: { starter: true, pro: true, team: true },
+      },
+      {
+        label: "Monthly AI credits",
+        values: { starter: "20 / mo", pro: "1,000 / mo", team: "5,000 / mo" },
       },
       {
         label: "Monthly log ingestion cap",

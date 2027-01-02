@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
+import { MCP_DEFAULT_READ_SCOPES } from "@stepfield/auth/mcp";
 import { createStepfieldRedis } from "@stepfield/auth/redis";
 import { createAuth } from "@stepfield/auth/server";
 import { createStepfieldMcpGuard } from "@stepfield/auth/verify";
@@ -487,19 +488,32 @@ app.use("/api/v1/*", async (c, next) => {
 });
 app.route("/api/v1", v1Router);
 
-// Remote MCP Streamable HTTP endpoint (protected by OAuth 2.1 + Redis revocation epochs)
+// Remote MCP Streamable HTTP endpoint (strictly OAuth 2.1 authorized-only + Redis revocation epochs)
 const protectedMcpHandler = createStepfieldMcpGuard(
   {
     auth,
     redis,
     resource: env.STEPFIELD_MCP_RESOURCE,
     issuer: authOrigin,
+    challengeScopes: MCP_DEFAULT_READ_SCOPES,
   },
   async (request, claims) => handleProtectedMcpRequest(services, request, claims),
 );
 
 app.on(["GET", "POST", "DELETE"], "/mcp", (c) => {
   if (!isApiFace(c.req.header("host"))) return c.json({ error: "not_found" }, 404);
+  const accept = c.req.header("accept")?.toLowerCase() ?? "";
+  const hasAuth = Boolean(c.req.header("authorization"));
+  // Guide browser visits directly to the console's OAuth 2.1 MCP setup page
+  // while keeping all programmatic / MCP client calls strictly 401 OAuth-challenged.
+  if (
+    c.req.method === "GET" &&
+    !hasAuth &&
+    accept.includes("text/html") &&
+    !accept.includes("text/event-stream")
+  ) {
+    return c.redirect(`${consoleOrigin}/oauth/consent`, 302);
+  }
   return protectedMcpHandler(c.req.raw);
 });
 

@@ -192,11 +192,13 @@ html[data-reduce-motion="true"] *::after {
   scrollbar-width: thin;
 }
 
-.sf-prompt-rail {
+.sf-prompt-rail,
+.sf-no-scrollbar {
   scrollbar-width: none;
 }
 
-.sf-prompt-rail::-webkit-scrollbar {
+.sf-prompt-rail::-webkit-scrollbar,
+.sf-no-scrollbar::-webkit-scrollbar {
   display: none;
 }
 

@@ -638,13 +638,20 @@ export function createAiRouter(api: ApiServices) {
         metadata: { plan: planCtx.plan, used: reservation.used, periodKey },
       });
 
+      const modelSpec = AI_MODEL_CATALOG[requestedModelId];
+      const exhaustionMessage =
+        reservation.remaining > 0
+          ? `Only ${reservation.remaining} AI credit${reservation.remaining === 1 ? "" : "s"} left this month — ${modelSpec.label} mode needs at least ${modelSpec.reserveCredits}. Switch to Fast mode or upgrade your plan.`
+          : `Monthly AI credit limit (${planCtx.entitlements.monthlyAiCredits} credits) reached on ${planCtx.entitlements.name}. Upgrade your plan to continue.`;
+
       return c.json(
         {
           error: {
             code: "ai_credits_exhausted",
-            message: `Monthly AI credit limit (${planCtx.entitlements.monthlyAiCredits} credits) reached on ${planCtx.entitlements.name}. Upgrade your plan to continue.`,
+            message: exhaustionMessage,
             plan: planCtx.plan,
             used: reservation.used,
+            remaining: reservation.remaining,
             limit: planCtx.entitlements.monthlyAiCredits,
             requestId,
           },
@@ -1120,11 +1127,18 @@ export function createAiRouter(api: ApiServices) {
 
     if (!reservation.ok) {
       await releaseAiGuard(api.redis, guard.lease);
+      const modelSpec = AI_MODEL_CATALOG[requestedModelId];
+      const exhaustionMessage =
+        reservation.remaining > 0
+          ? `Only ${reservation.remaining} AI credit${reservation.remaining === 1 ? "" : "s"} left this month — ${modelSpec.label} mode needs at least ${modelSpec.reserveCredits}. Switch to Fast mode or upgrade your plan.`
+          : `Monthly AI credit limit (${planCtx.entitlements.monthlyAiCredits} credits) reached. Upgrade your plan to continue.`;
       return c.json(
         {
           error: {
             code: "ai_credits_exhausted",
-            message: `Monthly AI credit limit (${planCtx.entitlements.monthlyAiCredits} credits) reached. Upgrade your plan to continue.`,
+            message: exhaustionMessage,
+            remaining: reservation.remaining,
+            limit: planCtx.entitlements.monthlyAiCredits,
             requestId,
           },
         },

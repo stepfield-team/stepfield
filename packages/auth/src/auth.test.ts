@@ -4,7 +4,14 @@ import {
   derivePersonalOrgName,
   derivePersonalOrgSlug,
 } from "./hooks";
-import { buildMcpCustomClaims, hasAllScopes, parseScopeClaim } from "./mcp";
+import {
+  MCP_DEFAULT_READ_SCOPES,
+  MCP_SCOPES,
+  buildMcpCustomClaims,
+  extractSignedOAuthQuery,
+  hasAllScopes,
+  parseScopeClaim,
+} from "./mcp";
 import { roles } from "./permissions";
 import { checkMcpTokenRevocation } from "./verify";
 
@@ -111,6 +118,33 @@ describe("scope helpers", () => {
     );
     assert.equal(hasAllScopes("releases:read logs:read", ["logs:read"]), true);
     assert.equal(hasAllScopes("releases:read", ["spend:read"]), false);
+  });
+
+  it("includes every advertised read-only MCP scope in DCR defaults", () => {
+    assert.deepEqual(MCP_DEFAULT_READ_SCOPES, MCP_SCOPES);
+    assert.equal(MCP_DEFAULT_READ_SCOPES.includes("spend:read"), true);
+    assert.equal(MCP_DEFAULT_READ_SCOPES.includes("email"), true);
+  });
+});
+
+describe("extractSignedOAuthQuery", () => {
+  it("extracts sig, ba_param, and signed parameters while dropping unsigned params", () => {
+    const search =
+      "?client_id=abc&scope=openid+releases%3Aread&ba_param=client_id&ba_param=scope&sig=signed123&extra=dropme";
+    const extracted = extractSignedOAuthQuery(search);
+    assert.ok(extracted);
+    const parsed = new URLSearchParams(extracted);
+    assert.equal(parsed.get("client_id"), "abc");
+    assert.equal(parsed.get("scope"), "openid releases:read");
+    assert.equal(parsed.get("sig"), "signed123");
+    assert.deepEqual(parsed.getAll("ba_param"), ["client_id", "scope"]);
+    assert.equal(parsed.has("extra"), false);
+  });
+
+  it("returns undefined when no signed sig parameter is present", () => {
+    assert.equal(extractSignedOAuthQuery(""), undefined);
+    assert.equal(extractSignedOAuthQuery("?client_id=abc&scope=openid"), undefined);
+    assert.equal(extractSignedOAuthQuery(null), undefined);
   });
 });
 

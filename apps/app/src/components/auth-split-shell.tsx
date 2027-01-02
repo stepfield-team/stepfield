@@ -1,6 +1,7 @@
+import { extractSignedOAuthQuery } from "@stepfield/auth/mcp";
 import { StepfieldMark } from "@stepfield/ui/logo";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, Eye, EyeOff, KeyRound, Lock } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { authClient } from "~/lib/auth-client";
 import { CONSOLE_CONFIG } from "~/lib/config";
@@ -74,6 +75,32 @@ function getSafeNextPath(): string {
   return next;
 }
 
+function getActiveOAuthQuery(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  return extractSignedOAuthQuery(window.location.search);
+}
+
+function getOAuthClientLabel(): string | null {
+  if (typeof window === "undefined") return null;
+  const raw = new URLSearchParams(window.location.search).get("client_id")?.trim();
+  return raw ? raw : null;
+}
+
+async function resumeOAuthAuthorization(oauthQuery: string): Promise<void> {
+  const cont = await authClient.$fetch<{ redirect?: boolean; url?: string }>(
+    "/oauth2/continue",
+    {
+      method: "POST",
+      body: { selected: true, oauth_query: oauthQuery },
+    },
+  );
+  if (cont.data?.url) {
+    window.location.replace(cont.data.url);
+    return;
+  }
+  window.location.replace(`/oauth/select-org${window.location.search}`);
+}
+
 function isUnverifiedEmailError(err: unknown): boolean {
   if (typeof err === "object" && err !== null) {
     const code = "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
@@ -83,7 +110,13 @@ function isUnverifiedEmailError(err: unknown): boolean {
   return false;
 }
 
-function SignedInRedirect({ activeOrgId }: { activeOrgId: string | null | undefined }) {
+function SignedInRedirect({
+  activeOrgId,
+  oauthQuery,
+}: {
+  activeOrgId: string | null | undefined;
+  oauthQuery: string | undefined;
+}) {
   const { data: orgs, isPending: orgsPending } = authClient.useListOrganizations();
   const redirectingRef = useRef(false);
 
@@ -92,23 +125,31 @@ function SignedInRedirect({ activeOrgId }: { activeOrgId: string | null | undefi
   useEffect(() => {
     if (orgsPending || redirectingRef.current) return;
     redirectingRef.current = true;
-    const nextPath = getSafeNextPath();
     if (!orgs || orgs.length === 0) {
       window.location.replace("/workspace-setup");
       return;
     }
+    if (oauthQuery) {
+      void resumeOAuthAuthorization(oauthQuery);
+      return;
+    }
+    const nextPath = getSafeNextPath();
     if (nextPath && nextPath !== "/") {
       window.location.replace(nextPath);
       return;
     }
     window.location.replace(activeOrg ? buildWorkspacePath(activeOrg.slug) : "/");
-  }, [orgsPending, orgs, activeOrg]);
+  }, [orgsPending, orgs, activeOrg, oauthQuery]);
 
   return (
     <WorkspaceTransitionLoader
-      title="Opening your workspace"
+      title={oauthQuery ? "Continuing MCP authorization" : "Opening your workspace"}
       workspaceTarget={activeOrg ? formatWorkspaceTarget(activeOrg.slug) : null}
-      description="This takes a few seconds"
+      description={
+        oauthQuery
+          ? "Verifying workspace scope and consent"
+          : "This takes a few seconds"
+      }
     />
   );
 }
@@ -141,6 +182,9 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
   const isSignUp = mode === "signup";
   const termsUrl = `${CONSOLE_CONFIG.webUrl}/terms`;
   const privacyUrl = `${CONSOLE_CONFIG.webUrl}/privacy`;
+  const oauthQuery = getActiveOAuthQuery();
+  const isOAuthFlow = Boolean(oauthQuery);
+  const oauthClientLabel = isOAuthFlow ? getOAuthClientLabel() : null;
 
   const alreadySignedIn = !sessionPending && Boolean(session?.user) && !pending && !done;
 
@@ -218,7 +262,9 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
 
   async function handleSocial(provider: "google" | "github") {
     setError("");
-    const nextPath = getSafeNextPath();
+    const nextPath = isOAuthFlow
+      ? `/oauth/select-org${window.location.search}`
+      : getSafeNextPath();
     captureConsoleEvent("auth_social_started", { provider, mode });
     try {
       const res = await authClient.signIn.social({
@@ -245,6 +291,15 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
         return;
       }
       captureConsoleEvent("auth_signed_in", { method: "passkey" });
+      const returnedUrl = (res?.data as { url?: string } | undefined)?.url;
+      if (returnedUrl) {
+        window.location.href = returnedUrl;
+        return;
+      }
+      if (oauthQuery) {
+        await resumeOAuthAuthorization(oauthQuery);
+        return;
+      }
       window.location.href = getSafeNextPath();
     } catch (err) {
       setPending(false);
@@ -292,6 +347,11 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
           method: "email",
           requires_verification: !res.data?.token,
         });
+        const returnedUrl = (res.data as { url?: string } | undefined)?.url;
+        if (returnedUrl) {
+          window.location.href = returnedUrl;
+          return;
+        }
         // When email verification is disabled (e.g. local dev without Resend),
         // Better Auth creates an authenticated session immediately — go straight
         // to workspace onboarding. Otherwise show the verification screen.
@@ -307,7 +367,9 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
       const res = await authClient.signIn.email({
         email: email.trim(),
         password,
-        callbackURL: `${window.location.origin}${nextPath}`,
+        callbackURL: `${window.location.origin}${
+          isOAuthFlow ? `/oauth/select-org${window.location.search}` : nextPath
+        }`,
       });
       setPending(false);
       if (res.error) {
@@ -318,6 +380,15 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
         return;
       }
       captureConsoleEvent("auth_signed_in", { method: "email" });
+      const returnedUrl = (res.data as { url?: string } | undefined)?.url;
+      if (returnedUrl) {
+        window.location.href = returnedUrl;
+        return;
+      }
+      if (oauthQuery) {
+        await resumeOAuthAuthorization(oauthQuery);
+        return;
+      }
       window.location.href = nextPath;
     } catch (err) {
       setPending(false);
@@ -338,7 +409,12 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
         : "";
 
   if (alreadySignedIn) {
-    return <SignedInRedirect activeOrgId={session?.session?.activeOrganizationId} />;
+    return (
+      <SignedInRedirect
+        activeOrgId={session?.session?.activeOrganizationId}
+        oauthQuery={oauthQuery}
+      />
+    );
   }
 
   return (
@@ -393,6 +469,30 @@ export function AuthSplitForm({ initialMode }: { initialMode: AuthMode }) {
               >
                 <StepfieldMark size={38} className="text-foreground" />
               </a>
+
+              {isOAuthFlow ? (
+                <div className="mb-5 flex items-start gap-2.5 rounded-2xl border border-white/12 bg-white/4 px-3.5 py-2.5 text-xs leading-relaxed">
+                  <ShieldCheck
+                    className="mt-0.5 size-4 shrink-0 text-status-ok"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-medium text-foreground">
+                      Authorize Remote MCP client
+                    </p>
+                    <p className="mt-0.5 text-muted-foreground">
+                      Sign in to select a workspace and review strictly read-only permissions
+                      {oauthClientLabel ? (
+                        <>
+                          {" "}for <span className="font-mono text-foreground/90">{oauthClientLabel}</span>
+                        </>
+                      ) : null}
+                      .
+                    </p>
+                  </div>
+                </div>
+              ) : null}
 
               <h1 className="text-[1.85rem] leading-[1.1] font-medium tracking-[-0.032em] text-foreground">
                 {isSignUp ? "Create your account" : "Log in"}
