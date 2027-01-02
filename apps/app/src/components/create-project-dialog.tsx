@@ -510,33 +510,52 @@ export function CreateProjectDialog({
             </div>
 
             {/* 2b. Initial telemetry backfill depth */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-sf-line bg-sf-inset/50 px-3 py-2.5">
-              <div className="min-w-0">
-                <Label htmlFor="proj-backfill" className="text-xs font-medium text-foreground">
-                  History backfill
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Plan retention: up to {maxRetentionDays} days. Alerts pause during backfill.
-                </p>
+            <div>
+              <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                <Label htmlFor="proj-backfill">History backfill</Label>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  Up to {maxRetentionDays}d retention
+                </span>
               </div>
-              <Select
-                value={String(effectiveBackfillDays)}
-                onValueChange={(v) => setBackfillDays(Number(v))}
+              <div
+                id="proj-backfill"
+                role="radiogroup"
+                aria-label="Initial history backfill range"
+                className="grid h-9 grid-cols-4 gap-1 rounded-lg border border-sf-line bg-sf-control p-1"
               >
-                <SelectTrigger id="proj-backfill" size="sm" className="w-32 shrink-0">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="1">Last 24h</SelectItem>
-                  <SelectItem value="7">Last 7 days</SelectItem>
-                  <SelectItem value="14" disabled={maxRetentionDays < 14}>
-                    Last 14 days{maxRetentionDays < 14 ? " (Pro)" : ""}
-                  </SelectItem>
-                  <SelectItem value="30" disabled={maxRetentionDays < 30}>
-                    Last 30 days{maxRetentionDays < 30 ? " (Pro)" : ""}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                {[
+                  { days: 1, label: "24h" },
+                  { days: 7, label: "7 days" },
+                  { days: 14, label: "14 days" },
+                  { days: 30, label: "30 days" },
+                ].map((opt) => {
+                  const locked = maxRetentionDays < opt.days;
+                  const active = effectiveBackfillDays === opt.days;
+                  return (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={locked}
+                      title={locked ? "Available on Pro and Team plans" : undefined}
+                      onClick={() => setBackfillDays(opt.days)}
+                      className={`inline-flex h-full items-center justify-center rounded-md text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${
+                        active
+                          ? "bg-sf-elevated text-foreground shadow-xs"
+                          : locked
+                            ? "cursor-not-allowed text-muted-foreground/45"
+                            : "cursor-pointer text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                Alerts pause automatically while initial history syncs.
+              </p>
             </div>
 
             {/* 3. Repositories searchable multi-select Popover combobox + added repo boxes */}

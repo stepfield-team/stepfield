@@ -14,12 +14,21 @@ export function metricExpression(orgId: string, serviceId: string, query: unknow
   if (q.route) labels.push(`route_pattern="${escapePromLabel(q.route)}"`);
   if (q.method) labels.push(`method="${q.method}"`);
   const select = (name: string) => `${name}{${labels.join(",")}}`;
-  if (q.metric === "sf_http_5xx_pct" || q.metric === "sf_db_connections_pct") {
+  if (
+    q.metric === "sf_http_5xx_pct" ||
+    q.metric === "sf_db_connections_pct" ||
+    q.metric === "sf_cache_memory_pct"
+  ) {
     const [n, d] =
       q.metric === "sf_http_5xx_pct"
         ? ["sf_http_5xx", "sf_http_requests"]
-        : ["sf_db_connections_active", "sf_db_connections_max"];
-    return `100 * sum(${select(n)}) / sum(${select(d)})`;
+        : q.metric === "sf_db_connections_pct"
+          ? ["sf_db_connections_active", "sf_db_connections_max"]
+          : ["sf_cache_memory_bytes", "sf_cache_memory_limit_bytes"];
+    return `100 * sum(${select(n)}) / clamp_min(sum(${select(d)}), 1)`;
+  }
+  if (q.metric === "sf_jobs_fail_rate_pct") {
+    return `100 * sum(${select("sf_jobs_failed")}) / clamp_min(sum(${select("sf_jobs_completed")}) + sum(${select("sf_jobs_failed")}), 1)`;
   }
   const s = select(q.metric);
   if (q.calculation === "rate") return `sum(rate(${s}[5m]))`;

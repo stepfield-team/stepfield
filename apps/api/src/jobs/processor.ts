@@ -14,7 +14,7 @@ import {
   providerConnections,
   services,
 } from "@stepfield/db/schema";
-import { and, count, desc, eq, ne } from "@stepfield/db/operators";
+import { and, count, desc, eq, ne, sql } from "@stepfield/db/operators";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getOrgPlanContext } from "../lib/billing";
@@ -40,6 +40,119 @@ function computeDurationMs(startedAt: Date, finishedAt: Date | null): number | n
   if (!finishedAt) return null;
   const diff = finishedAt.getTime() - startedAt.getTime();
   return Number.isFinite(diff) && diff >= 0 ? Math.round(diff) : null;
+}
+
+/**
+ * Reconciles synthetic GitHub push webhook anchors (`gh-push:*`) once real hosting
+ * or CI deployments for the same `(projectId, shortSha)` progress or reach a terminal
+ * status — preventing completed releases from staying stuck in `queued`.
+ */
+export async function reconcileSyntheticPushAnchors(
+  api: ApiServices,
+  organizationId: string,
+  projectId: string,
+  commitSha: string | null | undefined,
+): Promise<number> {
+  const shortSha = commitSha?.trim().toLowerCase().slice(0, 7) ?? "";
+  if (shortSha.length < 7) return 0;
+
+  const siblings = await api.db
+    .select({
+      id: deployments.id,
+      serviceId: deployments.serviceId,
+      provider: deployments.provider,
+      externalDeploymentId: deployments.externalDeploymentId,
+      status: deployments.status,
+      startedAt: deployments.startedAt,
+      finishedAt: deployments.finishedAt,
+    })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.organizationId, organizationId),
+        eq(deployments.projectId, projectId),
+        ne(deployments.origin, "legacy_unscoped"),
+        sql`lower(coalesce(${deployments.commitSha}, '')) LIKE ${`${shortSha}%`}`,
+      ),
+    )
+    .orderBy(desc(deployments.startedAt))
+    .limit(40);
+
+  const pushAnchors = siblings.filter(
+    (d) =>
+      d.externalDeploymentId.startsWith("gh-push:") &&
+      (d.status === "queued" || d.status === "building"),
+  );
+  if (pushAnchors.length === 0) return 0;
+
+  const realDeploys = siblings.filter(
+    (d) =>
+      !d.externalDeploymentId.startsWith("gh-push:") &&
+      !JOB_RUN_PROVIDERS.has(d.provider as ProviderId),
+  );
+  if (realDeploys.length === 0) return 0;
+
+  const latestByTarget = new Map<string, (typeof realDeploys)[number]>();
+  for (const d of realDeploys) {
+    const key = d.serviceId ?? `${d.provider}:${d.externalDeploymentId}`;
+    if (!latestByTarget.has(key)) latestByTarget.set(key, d);
+  }
+  const targets = Array.from(latestByTarget.values());
+  const anyBuilding = targets.some((d) => d.status === "building");
+  const anyQueued = targets.some((d) => d.status === "queued");
+
+  if (anyBuilding || anyQueued) {
+    // Promote `queued` push anchors to `building` while real builds are actively running
+    if (anyBuilding) {
+      let updated = 0;
+      for (const anchor of pushAnchors) {
+        if (anchor.status !== "queued") continue;
+        await api.db
+          .update(deployments)
+          .set({ status: "building" })
+          .where(eq(deployments.id, anchor.id));
+        updated++;
+      }
+      return updated;
+    }
+    return 0;
+  }
+
+  const nextStatus = targets.some((d) => d.status === "error")
+    ? "error"
+    : targets.some((d) => d.status === "ready")
+      ? "ready"
+      : "canceled";
+  const finishedMs = targets.reduce(
+    (max, d) => Math.max(max, d.finishedAt ? d.finishedAt.getTime() : 0),
+    0,
+  );
+  const finishedAt = finishedMs > 0 ? new Date(finishedMs) : new Date();
+
+  let updated = 0;
+  for (const anchor of pushAnchors) {
+    await api.db
+      .update(deployments)
+      .set({
+        status: nextStatus,
+        finishedAt,
+        durationMs: computeDurationMs(anchor.startedAt, finishedAt),
+      })
+      .where(eq(deployments.id, anchor.id));
+    updated++;
+  }
+
+  if (updated > 0) {
+    api.events.publish(
+      makeStreamEvent(organizationId, "deployment.updated", {
+        projectId,
+        provider: "github",
+        status: nextStatus,
+        commitSha: commitSha ?? null,
+      }),
+    );
+  }
+  return updated;
 }
 
 export async function upsertScopedDeployment(
@@ -164,6 +277,26 @@ export async function upsertScopedDeployment(
         commitSha: dep.commitSha ?? existingDep?.commitSha ?? null,
       }),
     );
+  }
+
+  // Reconcile any synthetic `gh-push:*` webhook anchor sharing this commit SHA
+  // once real hosting/CI deployments start building or reach a terminal status.
+  const effectiveCommitSha = dep.commitSha ?? existingDep?.commitSha ?? null;
+  if (
+    effectiveCommitSha &&
+    !dep.externalDeploymentId.startsWith("gh-push:") &&
+    !JOB_RUN_PROVIDERS.has(provider) &&
+    (dep.status === "building" ||
+      dep.status === "ready" ||
+      dep.status === "error" ||
+      dep.status === "canceled")
+  ) {
+    await reconcileSyntheticPushAnchors(
+      api,
+      organizationId,
+      projectId,
+      effectiveCommitSha,
+    ).catch(() => undefined);
   }
 
   // Manage production deployment incidents:

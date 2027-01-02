@@ -171,7 +171,7 @@ export interface RawProviderLogEntry {
 export interface DetectedSpike {
   key: string;
   severity: "critical" | "warning";
-  category: "compute" | "database" | "cache" | "http_route" | "http_errors";
+  category: "compute" | "database" | "cache" | "http_route" | "http_errors" | "jobs" | "synthetic";
   serviceId: string;
   serviceName: string;
   provider: ProviderId;

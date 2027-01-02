@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { isIP } from "node:net";
@@ -5,9 +6,10 @@ import ipaddr from "ipaddr.js";
 import { z } from "zod";
 import { alertRule, type AlertRule } from "@stepfield/contracts";
 import { buildVaultAad, decryptSecret } from "@stepfield/crypto";
-import { and, eq } from "@stepfield/db/operators";
-import { monitors, projectServices, projects } from "@stepfield/db/schema";
+import { and, desc, eq, gte, ne } from "@stepfield/db/operators";
+import { deployments, incidents, monitors, projectServices, projects } from "@stepfield/db/schema";
 import type { ApiServices } from "../context";
+import { makeStreamEvent } from "../events";
 import { evaluateRule, metricExpression } from "../lib/monitoring";
 
 export function validDestination(channel: AlertRule["channel"], value: string) {
@@ -142,7 +144,11 @@ export async function evaluateAlerts(api: ApiServices) {
   const vm = api.telemetry.vm;
   if (!vm.isConfigured()) return;
   const rules = await api.db
-    .select({ m: monitors, serviceId: projectServices.serviceId })
+    .select({
+      m: monitors,
+      serviceId: projectServices.serviceId,
+      projectId: projectServices.projectId,
+    })
     .from(monitors)
     .innerJoin(
       projectServices,
@@ -161,7 +167,7 @@ export async function evaluateAlerts(api: ApiServices) {
     .where(and(eq(monitors.kind, "rule"), eq(projects.status, "active")));
   const run = async () => {
     for (let row = rules.pop(); row; row = rules.pop()) {
-      const { m, serviceId } = row;
+      const { m, serviceId, projectId } = row;
       if (!(await api.redis.set("alerts:evaluate:" + m.id, "1", "EX", 55, "NX"))) continue;
       try {
         const rule = alertRule.parse(m.config);
@@ -180,11 +186,113 @@ export async function evaluateAlerts(api: ApiServices) {
         if (result === "unknown") continue;
         let state: string = result;
         if (active && result === "pending") continue;
+        const latestValue = samples.at(-1)?.[1] ?? 0;
         if ((result === "firing" && !active) || (result === "resolved" && active)) {
           try {
-            await notify(api, m, rule, result, samples.at(-1)![1]);
+            await notify(api, m, rule, result, latestValue);
           } catch {
             state = active ? "recovery_failed" : "delivery_failed";
+          }
+
+          // Bridge custom alert rule transitions into the Incidents lifecycle
+          // (open + deploy correlation on fire, auto-resolve on recovery).
+          try {
+            const eventTime = new Date();
+            const openRuleIncs = await api.db
+              .select()
+              .from(incidents)
+              .where(
+                and(
+                  eq(incidents.organizationId, m.organizationId),
+                  eq(incidents.serviceId, serviceId),
+                  eq(incidents.source, "alert_rule"),
+                  ne(incidents.status, "resolved"),
+                ),
+              )
+              .limit(10);
+            const matchedInc = openRuleIncs.find(
+              (inc) => (inc.metadata as Record<string, unknown> | null)?.monitorId === m.id,
+            );
+
+            if (result === "firing") {
+              const [recentDep] = await api.db
+                .select({ id: deployments.id, commitSha: deployments.commitSha })
+                .from(deployments)
+                .where(
+                  and(
+                    eq(deployments.organizationId, m.organizationId),
+                    eq(deployments.serviceId, serviceId),
+                    gte(deployments.startedAt, new Date(Date.now() - 60 * 60_000)),
+                  ),
+                )
+                .orderBy(desc(deployments.startedAt))
+                .limit(1);
+              const valStr = String(Number(latestValue.toPrecision(5)));
+              const summaryText = `Alert rule "${m.name}" fired: ${rule.metric} (${rule.comparison} ${rule.threshold} for ${rule.minutes}m) reached ${valStr}.`;
+              const meta = {
+                monitorId: m.id,
+                ruleName: m.name,
+                metricName: rule.metric,
+                comparison: rule.comparison,
+                threshold: rule.threshold,
+                currentValue: Number(latestValue.toPrecision(5)),
+                channel: rule.channel,
+              };
+              if (matchedInc) {
+                await api.db
+                  .update(incidents)
+                  .set({
+                    summary: summaryText,
+                    metadata: meta,
+                    updatedAt: eventTime,
+                  })
+                  .where(eq(incidents.id, matchedInc.id));
+              } else {
+                await api.db.insert(incidents).values({
+                  id: randomUUID(),
+                  organizationId: m.organizationId,
+                  projectId,
+                  serviceId,
+                  deploymentId: recentDep?.id ?? null,
+                  severity: "critical",
+                  status: "open",
+                  title: m.name,
+                  summary: recentDep?.commitSha
+                    ? `${summaryText} Preceded by deploy ${recentDep.commitSha.slice(0, 7)}.`
+                    : summaryText,
+                  rootCauseCommitSha: recentDep?.commitSha ?? null,
+                  source: "alert_rule",
+                  metadata: meta,
+                  detectedAt: eventTime,
+                  updatedAt: eventTime,
+                });
+                api.events.publish(
+                  makeStreamEvent(m.organizationId, "incident.updated", {
+                    opened: 1,
+                    source: "alert_rule",
+                    monitorId: m.id,
+                  }),
+                );
+              }
+            } else if (result === "resolved" && matchedInc) {
+              await api.db
+                .update(incidents)
+                .set({
+                  status: "resolved",
+                  resolvedAt: eventTime,
+                  updatedAt: eventTime,
+                })
+                .where(eq(incidents.id, matchedInc.id));
+              api.events.publish(
+                makeStreamEvent(m.organizationId, "incident.updated", {
+                  resolved: 1,
+                  source: "alert_rule",
+                  monitorId: m.id,
+                }),
+              );
+            }
+          } catch {
+            // Non-fatal incident sync error
           }
         }
         await api.db

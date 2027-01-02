@@ -18,6 +18,14 @@ test("metric builder enforces tenant and service even for custom metric names", 
     metricExpression("x", "y", { metric: "sf_http_5xx_pct" }).match(/org_id=/g)?.length,
     2,
   );
+  assert.ok(
+    metricExpression("x", "y", { metric: "sf_cache_memory_pct" }).includes(
+      "sf_cache_memory_limit_bytes",
+    ),
+  );
+  assert.ok(
+    metricExpression("x", "y", { metric: "sf_jobs_fail_rate_pct" }).includes("sf_jobs_completed"),
+  );
 });
 test("alerts need sustained evidence, missing samples cannot clear firing alerts", () => {
   const rule = alertRule.parse({

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { recordAuditEvent } from "@stepfield/auth/hooks";
 import { isWithinLimit } from "@stepfield/contracts/billing";
 import {
+  AlertThresholdsSchema,
   CreateProjectSchema,
   UpdateProjectSchema,
   type AlertRule,
@@ -103,12 +104,19 @@ function normalizeProjectSettings(raw: unknown): ProjectSettings {
     typeof obj.defaultNotificationEmail === "string" && obj.defaultNotificationEmail.trim()
       ? obj.defaultNotificationEmail.trim()
       : null;
+  const parsedThresholds =
+    obj.alertThresholds && typeof obj.alertThresholds === "object"
+      ? AlertThresholdsSchema.partial().safeParse(obj.alertThresholds)
+      : null;
   return {
     pollIntervalSeconds,
     backfillDays,
     notifyOnDeployFailure: obj.notifyOnDeployFailure !== false,
     notifyOnSpikes: obj.notifyOnSpikes !== false,
     defaultNotificationEmail,
+    ...(parsedThresholds?.success && Object.keys(parsedThresholds.data).length > 0
+      ? { alertThresholds: parsedThresholds.data }
+      : {}),
   };
 }
 
@@ -768,9 +776,17 @@ export function createProjectsRouter(api: ApiServices) {
         );
       }
       const prevSettings = normalizeProjectSettings(existingProj.settings);
+      const mergedThresholds =
+        parsed.data.settings.alertThresholds !== undefined
+          ? {
+              ...(prevSettings.alertThresholds ?? {}),
+              ...parsed.data.settings.alertThresholds,
+            }
+          : prevSettings.alertThresholds;
       const mergedSettings = normalizeProjectSettings({
         ...prevSettings,
         ...parsed.data.settings,
+        ...(mergedThresholds !== undefined ? { alertThresholds: mergedThresholds } : {}),
       });
       patch.settings = mergedSettings;
       if (mergedSettings.pollIntervalSeconds < prevSettings.pollIntervalSeconds) {

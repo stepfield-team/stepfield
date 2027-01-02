@@ -17,6 +17,10 @@ import {
   type ProjectStackProfile,
   type ProviderId,
   type RiskRadarItem,
+  type ServiceDomainHighlight,
+  type ServiceDomainMetricTile,
+  type ServiceDomainQuotaBar,
+  type ServiceDomainSummary,
   type ServiceMetricsDetail,
   type StackArchetype,
 } from "@stepfield/contracts";
@@ -322,7 +326,9 @@ function buildActiveSpikesFromIncidents(
       rawCat === "database" ||
       rawCat === "cache" ||
       rawCat === "http_route" ||
-      rawCat === "http_errors"
+      rawCat === "http_errors" ||
+      rawCat === "jobs" ||
+      rawCat === "synthetic"
         ? rawCat
         : "compute";
 
@@ -2645,6 +2651,27 @@ export async function computeAnalyticsSummary(
   };
 }
 
+function formatCompactCount(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(Math.round(value));
+}
+
+function formatBytesMetric(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "—";
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function formatLatencyMetric(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
+  if (ms >= 1000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)}s`;
+  return `${Math.round(ms)}ms`;
+}
+
 /**
  * Single-service telemetry detail for the Infra Board Service Inspector Drawer `Metrics` tab.
  */
@@ -2698,10 +2725,36 @@ export async function computeServiceMetricsDetail(
       loadRes,
       dbConnRes,
       dbConnMaxRes,
+      dbCacheHitRes,
+      dbStorageRes,
+      dbDeadlocksRes,
+      cacheHitRes,
+      cacheOpsRes,
+      cacheOpsPerSecRes,
+      cacheMemRes,
+      cacheMemLimitRes,
+      cacheP99Res,
+      cacheKeysRes,
+      jobsCompletedRes,
+      jobsFailedRes,
+      jobsQueuedRes,
+      jobsP95Res,
+      edgeReqRes,
+      edge5xxRes,
+      edgeCachedRes,
+      errEventsRes,
+      errUnresolvedRes,
+      uptimeRes,
+      pageviewsRes,
+      visitorsRes,
+      emailDeliveredRes,
+      emailBouncedRes,
     },
     chRoutes,
     chHttp,
     openSpikeIncs,
+    probeRows,
+    recentSvcDeps,
   ] = await Promise.all([
     queryMetricRanges(vm, metricScope, {
       cpuRes: "sf_compute_cpu_pct",
@@ -2716,6 +2769,30 @@ export async function computeServiceMetricsDetail(
       loadRes: "sf_compute_load_1m",
       dbConnRes: "sf_db_connections_active",
       dbConnMaxRes: "sf_db_connections_max",
+      dbCacheHitRes: "sf_db_cache_hit_pct",
+      dbStorageRes: "sf_db_storage_bytes",
+      dbDeadlocksRes: "sf_db_deadlocks",
+      cacheHitRes: "sf_cache_hit_pct",
+      cacheOpsRes: "sf_cache_ops",
+      cacheOpsPerSecRes: "sf_cache_ops_per_sec",
+      cacheMemRes: "sf_cache_memory_bytes",
+      cacheMemLimitRes: "sf_cache_memory_limit_bytes",
+      cacheP99Res: "sf_cache_latency_p99_ms",
+      cacheKeysRes: "sf_cache_keys_total",
+      jobsCompletedRes: "sf_jobs_completed",
+      jobsFailedRes: "sf_jobs_failed",
+      jobsQueuedRes: "sf_jobs_queued",
+      jobsP95Res: "sf_jobs_p95_ms",
+      edgeReqRes: "sf_http_requests",
+      edge5xxRes: "sf_http_5xx",
+      edgeCachedRes: "sf_http_cached_requests",
+      errEventsRes: "sf_errors_count",
+      errUnresolvedRes: "sf_errors_unresolved",
+      uptimeRes: "sf_uptime_pct",
+      pageviewsRes: "sf_traffic_pageviews",
+      visitorsRes: "sf_traffic_visitors",
+      emailDeliveredRes: "sf_email_delivered",
+      emailBouncedRes: "sf_email_bounced",
     }),
     engineHealth.logsOnline
       ? api.telemetry.clickhouse
@@ -2751,6 +2828,42 @@ export async function computeServiceMetricsDetail(
           ne(incidents.status, "resolved"),
         ),
       ),
+    api.db
+      .select({
+        statusCode: syntheticProbes.statusCode,
+        ttfbMs: syntheticProbes.ttfbMs,
+        sslDaysRemaining: syntheticProbes.sslDaysRemaining,
+        ok: syntheticProbes.ok,
+        checkedAt: syntheticProbes.checkedAt,
+      })
+      .from(syntheticProbes)
+      .where(
+        and(
+          eq(syntheticProbes.organizationId, organizationId),
+          eq(syntheticProbes.serviceId, serviceId),
+          gte(syntheticProbes.checkedAt, since),
+        ),
+      )
+      .orderBy(desc(syntheticProbes.checkedAt))
+      .limit(24),
+    api.db
+      .select({
+        status: deployments.status,
+        commitSha: deployments.commitSha,
+        branch: deployments.branch,
+        startedAt: deployments.startedAt,
+        externalDeploymentId: deployments.externalDeploymentId,
+      })
+      .from(deployments)
+      .where(
+        and(
+          eq(deployments.organizationId, organizationId),
+          eq(deployments.serviceId, serviceId),
+          ne(deployments.origin, "legacy_unscoped"),
+        ),
+      )
+      .orderBy(desc(deployments.startedAt))
+      .limit(30),
   ]);
 
   const seriesMap = new Map(
@@ -2828,6 +2941,699 @@ export async function computeServiceMetricsDetail(
   const meta = (svc.metadata ?? {}) as Record<string, unknown>;
   const spikes = buildActiveSpikesFromIncidents(openSpikeIncs, new Map([[svc.id, svc]]));
 
+  const valsOf = (list: readonly VmSeriesResult[]): number[] =>
+    list[0]?.values.map(([, v]) => Number(v.toFixed(1))).filter((v) => Number.isFinite(v)) ?? [];
+  const sumOf = (list: readonly VmSeriesResult[]): number | null => {
+    const pts = valsOf(list);
+    return pts.length > 0 ? pts.reduce((a, b) => a + b, 0) : null;
+  };
+
+  // HTTP aggregate from ClickHouse for this service
+  const httpTotalReqs = chHttp.reduce((s, b) => s + b.requests, 0);
+  const httpTotal5xx = chHttp.reduce((s, b) => s + b.count5xx, 0);
+  const httpP95Candidates = chHttp
+    .map((b) => b.p95Ms)
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const httpP95Ms =
+    httpP95Candidates.length > 0
+      ? Math.round(httpP95Candidates.reduce((a, b) => a + b, 0) / httpP95Candidates.length)
+      : chRoutes.length > 0
+        ? chRoutes.reduce<number | null>(
+            (max, r) => (r.p95Ms !== null ? (max === null ? r.p95Ms : Math.max(max, r.p95Ms)) : max),
+            null,
+          )
+        : null;
+  const httpErrPct =
+    httpTotalReqs > 0 ? Number(((httpTotal5xx / httpTotalReqs) * 100).toFixed(1)) : null;
+  const httpReqSpark = chHttp.slice(-14).map((b) => b.requests);
+
+  // Synthetic probes summary for this service
+  const latestProbe = probeRows[0] ?? null;
+  const probeUptimePct =
+    probeRows.length > 0
+      ? Number(((probeRows.filter((p) => p.ok).length / probeRows.length) * 100).toFixed(1))
+      : null;
+  const probeTtfbSpark = [...probeRows]
+    .reverse()
+    .map((p) => p.ttfbMs)
+    .filter((v): v is number => v !== null && Number.isFinite(v))
+    .slice(-14);
+
+  const effectiveKind = (() => {
+    const sig = `${svc.name} ${String(meta.image ?? "")} ${String(meta.serviceName ?? "")} ${String(meta.dbType ?? "")}`.toLowerCase();
+    if (svc.provider === "cloudflare_dns" || svc.kind === "dns") return "dns";
+    if (svc.provider === "github" || svc.kind === "repo") return "repo";
+    if (svc.provider === "upstash" || svc.kind === "cache") return "cache";
+    if (svc.provider === "inngest" || svc.provider === "trigger_dev" || svc.kind === "queue") return "jobs";
+    if (/pgbouncer|proxysql|odyssey|supavisor|pgpool/.test(sig) || svc.kind === "db_proxy") return "db_proxy";
+    if (svc.kind === "database" || svc.provider === "neon" || svc.provider === "supabase") return "database";
+    if (svc.kind === "observability") return "observability";
+    if (svc.kind === "frontend") return "frontend";
+    return svc.kind;
+  })();
+
+  const domainSummary: ServiceDomainSummary = (() => {
+    const tiles: ServiceDomainMetricTile[] = [];
+    const quotas: ServiceDomainQuotaBar[] = [];
+    const highlights: ServiceDomainHighlight[] = [];
+    let emptyHint: string | null = null;
+
+    if (effectiveKind === "dns") {
+      const edgeReqs = sumOf(edgeReqRes);
+      const edge5xx = sumOf(edge5xxRes);
+      const edgeCached = sumOf(edgeCachedRes);
+      const cacheHitPct =
+        edgeReqs && edgeReqs > 0 && edgeCached !== null
+          ? Number(((edgeCached / edgeReqs) * 100).toFixed(1))
+          : null;
+      const recordCount = numOrNull(meta.recordCount ?? meta.dnsRecordCount);
+      const proxiedCount = numOrNull(meta.proxiedCount ?? meta.proxiedRecords);
+      const zonePlan = strOrNull(meta.plan ?? meta.zonePlan);
+      const sslMode = strOrNull(meta.sslMode ?? meta.ssl);
+      const zoneStatus = strOrNull(meta.zoneStatus) ?? (svc.status === "healthy" ? "Active" : svc.status);
+      const nameServers = Array.isArray(meta.nameServers)
+        ? meta.nameServers.filter((x): x is string => typeof x === "string")
+        : [];
+
+      if (edgeReqs !== null) {
+        tiles.push(
+          {
+            id: "edge_requests",
+            label: "Edge requests",
+            value: formatCompactCount(edgeReqs),
+            sublabel: range,
+            sparkline: valsOf(edgeReqRes).slice(-14),
+          },
+          {
+            id: "edge_cache",
+            label: "Cache hit",
+            value: cacheHitPct !== null ? `${cacheHitPct}%` : "—",
+            tone: cacheHitPct !== null && cacheHitPct >= 70 ? "ok" : "default",
+          },
+          {
+            id: "edge_5xx",
+            label: "Edge 5xx",
+            value: formatCompactCount(edge5xx ?? 0),
+            tone: (edge5xx ?? 0) > 0 ? "alert" : "ok",
+          },
+          {
+            id: "dns_records",
+            label: "DNS records",
+            value: recordCount !== null ? String(recordCount) : zoneStatus,
+            sublabel: proxiedCount !== null ? `${proxiedCount} proxied` : zonePlan,
+          },
+        );
+      } else {
+        tiles.push(
+          {
+            id: "zone_status",
+            label: "Zone status",
+            value: zoneStatus,
+            sublabel: zonePlan ? `${zonePlan} plan` : "Cloudflare DNS",
+            tone: svc.status === "healthy" ? "ok" : svc.status === "down" ? "alert" : "warn",
+          },
+          {
+            id: "dns_records",
+            label: "DNS records",
+            value: recordCount !== null ? String(recordCount) : "Synced",
+            sublabel: proxiedCount !== null ? `${proxiedCount} proxied` : "Read-only zone",
+          },
+        );
+        if (latestProbe) {
+          tiles.push(
+            {
+              id: "dns_ttfb",
+              label: "Edge TTFB",
+              value: formatLatencyMetric(latestProbe.ttfbMs),
+              sparkline: probeTtfbSpark,
+            },
+            {
+              id: "dns_tls",
+              label: "TLS expiry",
+              value:
+                latestProbe.sslDaysRemaining !== null
+                  ? `${latestProbe.sslDaysRemaining}d`
+                  : sslMode ?? "Active",
+              tone:
+                latestProbe.sslDaysRemaining !== null && latestProbe.sslDaysRemaining <= 14
+                  ? "warn"
+                  : "ok",
+            },
+          );
+        }
+        emptyHint =
+          "Edge request & 5xx analytics activate automatically when Zone Analytics Read is granted on the Cloudflare connection.";
+      }
+
+      if (zonePlan) highlights.push({ label: "Plan", value: zonePlan });
+      if (sslMode) highlights.push({ label: "SSL / TLS", value: sslMode });
+      if (nameServers.length > 0) {
+        highlights.push({
+          label: "Nameservers",
+          value: nameServers.slice(0, 2).join(", "),
+          mono: true,
+        });
+      }
+
+      return { category: "dns", headline: "DNS & edge telemetry", tiles, quotas, highlights, emptyHint };
+    }
+
+    if (effectiveKind === "repo") {
+      const realDeps = recentSvcDeps.filter((d) => !d.externalDeploymentId.startsWith("gh-push:"));
+      const depList = realDeps.length > 0 ? realDeps : recentSvcDeps;
+      const readyCount = depList.filter((d) => d.status === "ready").length;
+      const failedCount = depList.filter((d) => d.status === "error").length;
+      const terminalCount = readyCount + failedCount;
+      const successRate =
+        terminalCount > 0 ? Math.round((readyCount / terminalCount) * 100) : null;
+      const defaultBranch = strOrNull(meta.defaultBranch) ?? depList[0]?.branch ?? "main";
+      const isPrivate = meta.private === true;
+      const latestSha = depList[0]?.commitSha?.slice(0, 7) ?? null;
+
+      tiles.push(
+        {
+          id: "repo_branch",
+          label: "Default branch",
+          value: defaultBranch,
+          sublabel: isPrivate ? "Private repo" : "Public repo",
+        },
+        {
+          id: "repo_runs",
+          label: "CI / deploys",
+          value: String(depList.length),
+          sublabel: latestSha ? `HEAD ${latestSha}` : "Tracked events",
+        },
+        {
+          id: "repo_success",
+          label: "Success rate",
+          value: successRate !== null ? `${successRate}%` : "—",
+          tone:
+            successRate === null
+              ? "default"
+              : successRate >= 90
+                ? "ok"
+                : successRate >= 70
+                  ? "warn"
+                  : "alert",
+        },
+        {
+          id: "repo_failed",
+          label: "Failed runs",
+          value: String(failedCount),
+          tone: failedCount > 0 ? "alert" : "ok",
+        },
+      );
+      if (latestSha) highlights.push({ label: "Latest commit", value: latestSha, mono: true });
+      highlights.push({ label: "Visibility", value: isPrivate ? "Private" : "Public" });
+      return { category: "repo", headline: "Repository & CI activity", tiles, quotas, highlights, emptyHint };
+    }
+
+    if (effectiveKind === "cache") {
+      const hitPct = last(cacheHitRes) ?? numOrNull(meta.hitRatePct);
+      const opsPerSec = last(cacheOpsPerSecRes);
+      const opsVal = last(cacheOpsRes) ?? numOrNull(meta.throughputRpm);
+      const cacheMem = last(cacheMemRes) ?? numOrNull(meta.memoryUsedBytes) ?? memBytes;
+      const cacheMemLimit = last(cacheMemLimitRes) ?? numOrNull(meta.memoryLimitBytes) ?? memLimit;
+      const cacheMemPct =
+        cacheMem !== null && cacheMemLimit && cacheMemLimit > 0
+          ? Number(((cacheMem / cacheMemLimit) * 100).toFixed(1))
+          : memPct;
+      const p99Ms = last(cacheP99Res);
+      const keyCount = last(cacheKeysRes);
+      const topCmds = Array.isArray(meta.topCommands)
+        ? (meta.topCommands as Array<{ command?: string; count?: number }>)
+        : [];
+      const slowCmds = Array.isArray(meta.slowCommands) ? meta.slowCommands : [];
+
+      tiles.push(
+        {
+          id: "cache_hit",
+          label: "Hit rate",
+          value: hitPct !== null ? `${Number(hitPct).toFixed(1)}%` : "—",
+          tone: hitPct !== null ? (hitPct >= 80 ? "ok" : hitPct >= 50 ? "warn" : "alert") : "default",
+          sparkline: valsOf(cacheHitRes).slice(-14),
+        },
+        {
+          id: "cache_ops",
+          label: "Throughput",
+          value:
+            opsPerSec !== null
+              ? `${formatCompactCount(opsPerSec)}/s`
+              : opsVal !== null
+                ? `${formatCompactCount(opsVal)} ops`
+                : "—",
+          sparkline: (opsPerSec !== null ? valsOf(cacheOpsPerSecRes) : valsOf(cacheOpsRes)).slice(-14),
+        },
+        {
+          id: "cache_mem",
+          label: "Memory",
+          value: formatBytesMetric(cacheMem),
+          sublabel: cacheMemPct !== null ? `${cacheMemPct}% of cap` : null,
+        },
+        {
+          id: "cache_p99",
+          label: p99Ms !== null ? "p99 latency" : "Keys",
+          value:
+            p99Ms !== null
+              ? formatLatencyMetric(p99Ms)
+              : keyCount !== null
+                ? formatCompactCount(keyCount)
+                : "—",
+        },
+      );
+      if (cacheMem !== null) {
+        quotas.push({
+          label: "Cache memory",
+          usedLabel: formatBytesMetric(cacheMem),
+          limitLabel: cacheMemLimit ? formatBytesMetric(cacheMemLimit) : null,
+          pct: cacheMemPct,
+        });
+      }
+      if (topCmds.length > 0) {
+        highlights.push({
+          label: "Top commands",
+          value: topCmds
+            .slice(0, 4)
+            .map((c) => `${c.command ?? "?"} (${formatCompactCount(c.count ?? 0)})`)
+            .join(", "),
+          mono: true,
+        });
+      }
+      if (slowCmds.length > 0) {
+        highlights.push({ label: "Slowlog entries", value: String(slowCmds.length) });
+      }
+      return { category: "cache", headline: "Cache performance", tiles, quotas, highlights, emptyHint };
+    }
+
+    if (effectiveKind === "database" || effectiveKind === "db_proxy") {
+      const conns = last(dbConnRes) ?? numOrNull(meta.activeConnections);
+      const maxConns = last(dbConnMaxRes) ?? numOrNull(meta.maxConnections);
+      const connPct =
+        conns !== null && maxConns && maxConns > 0 ? Math.round((conns / maxConns) * 100) : null;
+      const dbHit = last(dbCacheHitRes);
+      const storage = last(dbStorageRes) ?? numOrNull(meta.storageUsedBytes);
+      const storageLimit = numOrNull(meta.storageLimitBytes ?? meta.maxStorageBytes);
+      const storagePct =
+        storage !== null && storageLimit && storageLimit > 0
+          ? Number(((storage / storageLimit) * 100).toFixed(1))
+          : null;
+      const deadlocks = sumOf(dbDeadlocksRes);
+      const dbCpu = cpuPts.length > 0 ? cpuPts[cpuPts.length - 1]! : null;
+
+      tiles.push(
+        {
+          id: "db_conns",
+          label: effectiveKind === "db_proxy" ? "Pooled conns" : "Connections",
+          value: conns !== null ? String(Math.round(conns)) : "—",
+          sublabel: maxConns ? `of ${Math.round(maxConns)} max` : null,
+          tone: connPct !== null && connPct >= 85 ? "alert" : connPct !== null && connPct >= 70 ? "warn" : "default",
+          sparkline: valsOf(dbConnRes).slice(-14),
+        },
+        {
+          id: "db_cache",
+          label: dbHit !== null ? "Cache hit" : "Storage",
+          value: dbHit !== null ? `${Number(dbHit).toFixed(1)}%` : formatBytesMetric(storage),
+          tone: dbHit !== null ? (dbHit >= 95 ? "ok" : "warn") : "default",
+          sparkline: dbHit !== null ? valsOf(dbCacheHitRes).slice(-14) : undefined,
+        },
+      );
+      if (dbHit !== null && storage !== null) {
+        tiles.push({
+          id: "db_storage",
+          label: "Storage",
+          value: formatBytesMetric(storage),
+          sublabel: storagePct !== null ? `${storagePct}% used` : null,
+        });
+      }
+      if (dbCpu !== null) {
+        tiles.push({
+          id: "db_cpu",
+          label: "DB CPU",
+          value: `${dbCpu}%`,
+          sparkline: cpuPts.slice(-14),
+        });
+      } else if (deadlocks !== null) {
+        tiles.push({
+          id: "db_deadlocks",
+          label: "Deadlocks",
+          value: String(Math.round(deadlocks)),
+          tone: deadlocks > 0 ? "alert" : "ok",
+        });
+      }
+      if (conns !== null) {
+        quotas.push({
+          label: "Connections",
+          usedLabel: String(Math.round(conns)),
+          limitLabel: maxConns ? String(Math.round(maxConns)) : null,
+          pct: connPct,
+        });
+      }
+      if (storage !== null) {
+        quotas.push({
+          label: "Storage",
+          usedLabel: formatBytesMetric(storage),
+          limitLabel: storageLimit ? formatBytesMetric(storageLimit) : null,
+          pct: storagePct,
+        });
+      }
+      if (memBytes !== null) {
+        quotas.push({
+          label: "Memory",
+          usedLabel: formatBytesMetric(memBytes),
+          limitLabel: memLimit ? formatBytesMetric(memLimit) : null,
+          pct: memPct,
+        });
+      }
+      if (svc.provider === "coolify" && conns === null && storage === null && dbCpu === null) {
+        emptyHint =
+          "Install the read-only Stepfield host agent to collect Postgres/PgBouncer connections, cache hit ratio, and storage metrics.";
+      }
+      return {
+        category: "database",
+        headline: effectiveKind === "db_proxy" ? "Connection pooler telemetry" : "Database telemetry",
+        tiles,
+        quotas,
+        highlights,
+        emptyHint,
+      };
+    }
+
+    if (effectiveKind === "jobs") {
+      const completedRuns = sumOf(jobsCompletedRes);
+      const failedRuns = sumOf(jobsFailedRes) ?? numOrNull(meta.failedRuns);
+      const totalRuns =
+        completedRuns !== null
+          ? completedRuns + (failedRuns ?? 0)
+          : numOrNull(meta.totalRuns);
+      const queuedRuns = last(jobsQueuedRes);
+      const p95Dur = last(jobsP95Res);
+      const successRate =
+        totalRuns !== null && totalRuns > 0 && failedRuns !== null
+          ? Number((((totalRuns - failedRuns) / totalRuns) * 100).toFixed(1))
+          : null;
+      const fns = Array.isArray(meta.registeredFunctions)
+        ? (meta.registeredFunctions as Array<{ name?: string; id?: string }>)
+        : [];
+
+      tiles.push(
+        {
+          id: "jobs_runs",
+          label: `Runs (${range})`,
+          value: totalRuns !== null ? formatCompactCount(totalRuns) : "0",
+          sparkline: valsOf(jobsCompletedRes).slice(-14),
+        },
+        {
+          id: "jobs_failed",
+          label: "Failed",
+          value: failedRuns !== null ? formatCompactCount(failedRuns) : "0",
+          tone: (failedRuns ?? 0) > 0 ? "alert" : "ok",
+        },
+        {
+          id: "jobs_success",
+          label: "Success rate",
+          value: successRate !== null ? `${successRate}%` : "—",
+          tone: successRate !== null && successRate >= 95 ? "ok" : "default",
+        },
+        {
+          id: "jobs_p95",
+          label: p95Dur !== null ? "p95 duration" : "Queued",
+          value:
+            p95Dur !== null
+              ? formatLatencyMetric(p95Dur)
+              : queuedRuns !== null
+                ? String(Math.round(queuedRuns))
+                : String(fns.length),
+          sublabel: p95Dur === null && queuedRuns === null ? "functions" : null,
+        },
+      );
+      if (fns.length > 0) {
+        highlights.push({
+          label: `Functions (${fns.length})`,
+          value: fns
+            .slice(0, 4)
+            .map((f) => f.name ?? f.id ?? "fn")
+            .join(", "),
+          mono: true,
+        });
+      }
+      return { category: "jobs", headline: "Durable execution telemetry", tiles, quotas, highlights, emptyHint };
+    }
+
+    if (effectiveKind === "observability") {
+      if (svc.provider === "sentry") {
+        const events = sumOf(errEventsRes);
+        const unresolved = last(errUnresolvedRes);
+        tiles.push(
+          {
+            id: "err_events",
+            label: `Error events (${range})`,
+            value: formatCompactCount(events),
+            sparkline: valsOf(errEventsRes).slice(-14),
+          },
+          {
+            id: "err_unresolved",
+            label: "Unresolved issues",
+            value: formatCompactCount(unresolved),
+            tone: (unresolved ?? 0) > 0 ? "warn" : "ok",
+          },
+        );
+      } else if (svc.provider === "better_stack") {
+        const up = last(uptimeRes) ?? probeUptimePct;
+        tiles.push(
+          {
+            id: "bs_uptime",
+            label: "Uptime",
+            value: up !== null ? `${Number(up).toFixed(2)}%` : "—",
+            tone: up !== null && up >= 99.5 ? "ok" : "warn",
+            sparkline: valsOf(uptimeRes).slice(-14),
+          },
+          {
+            id: "bs_status",
+            label: "Monitor state",
+            value: svc.status === "healthy" ? "Operational" : svc.status,
+            tone: svc.status === "healthy" ? "ok" : "alert",
+          },
+        );
+      } else if (svc.provider === "resend") {
+        const delivered = sumOf(emailDeliveredRes);
+        const bounced = sumOf(emailBouncedRes);
+        const bounceRate =
+          delivered && delivered > 0 && bounced !== null
+            ? Number(((bounced / delivered) * 100).toFixed(2))
+            : null;
+        tiles.push(
+          {
+            id: "email_delivered",
+            label: `Delivered (${range})`,
+            value: formatCompactCount(delivered),
+            sparkline: valsOf(emailDeliveredRes).slice(-14),
+          },
+          {
+            id: "email_bounce",
+            label: "Bounce rate",
+            value: bounceRate !== null ? `${bounceRate}%` : "—",
+            tone: bounceRate !== null && bounceRate > 2 ? "warn" : "ok",
+          },
+        );
+      } else {
+        const pv = sumOf(pageviewsRes);
+        const vis = sumOf(visitorsRes);
+        tiles.push(
+          {
+            id: "traffic_pv",
+            label: `Pageviews (${range})`,
+            value: formatCompactCount(pv),
+            sparkline: valsOf(pageviewsRes).slice(-14),
+          },
+          {
+            id: "traffic_vis",
+            label: "Unique visitors",
+            value: formatCompactCount(vis),
+            sparkline: valsOf(visitorsRes).slice(-14),
+          },
+        );
+      }
+      return {
+        category: "observability",
+        headline: "Provider signal telemetry",
+        tiles,
+        quotas,
+        highlights,
+        emptyHint,
+      };
+    }
+
+    if (effectiveKind === "frontend") {
+      tiles.push(
+        {
+          id: "fe_uptime",
+          label: "Uptime",
+          value: probeUptimePct !== null ? `${probeUptimePct}%` : "—",
+          sublabel: latestProbe?.statusCode ? `HTTP ${latestProbe.statusCode}` : null,
+          tone:
+            probeUptimePct !== null
+              ? probeUptimePct >= 99
+                ? "ok"
+                : "alert"
+              : "default",
+        },
+        {
+          id: "fe_ttfb",
+          label: "TTFB",
+          value: formatLatencyMetric(latestProbe?.ttfbMs),
+          sparkline: probeTtfbSpark,
+        },
+      );
+      if (httpTotalReqs > 0) {
+        tiles.push(
+          {
+            id: "fe_reqs",
+            label: `Requests (${range})`,
+            value: formatCompactCount(httpTotalReqs),
+            sparkline: httpReqSpark,
+          },
+          {
+            id: "fe_p95",
+            label: "p95 / 5xx",
+            value: formatLatencyMetric(httpP95Ms),
+            sublabel: httpErrPct !== null ? `${httpErrPct}% 5xx` : null,
+            tone: (httpErrPct ?? 0) > 1 ? "alert" : "default",
+          },
+        );
+      } else if (latestProbe?.sslDaysRemaining !== null && latestProbe?.sslDaysRemaining !== undefined) {
+        tiles.push({
+          id: "fe_ssl",
+          label: "TLS expiry",
+          value: `${latestProbe.sslDaysRemaining}d`,
+          tone: latestProbe.sslDaysRemaining <= 14 ? "warn" : "ok",
+        });
+      }
+      if (cpuPts.length > 0) {
+        tiles.push({
+          id: "fe_cpu",
+          label: "CPU",
+          value: `${cpuPts[cpuPts.length - 1]}%`,
+          sparkline: cpuPts.slice(-14),
+        });
+      }
+      if (memBytes !== null) {
+        quotas.push({
+          label: "Memory",
+          usedLabel: formatBytesMetric(memBytes),
+          limitLabel: memLimit ? formatBytesMetric(memLimit) : null,
+          pct: memPct,
+        });
+      }
+      return { category: "frontend", headline: "Frontend & edge performance", tiles, quotas, highlights, emptyHint };
+    }
+
+    // Default: API / Proxy / Fullstack / Worker compute service
+    const hasCompute = cpuPts.length > 0 || memBytes !== null || memPct !== null;
+    if (httpTotalReqs > 0) {
+      tiles.push(
+        {
+          id: "api_reqs",
+          label: `Requests (${range})`,
+          value: formatCompactCount(httpTotalReqs),
+          sparkline: httpReqSpark,
+        },
+        {
+          id: "api_p95",
+          label: "p95 latency",
+          value: formatLatencyMetric(httpP95Ms),
+          sublabel: httpErrPct !== null ? `${httpErrPct}% 5xx` : null,
+          tone: (httpErrPct ?? 0) > 1 ? "alert" : "default",
+        },
+      );
+    }
+    if (hasCompute) {
+      tiles.push(
+        {
+          id: "compute_cpu",
+          label: "CPU",
+          value: cpuPts.length > 0 ? `${cpuPts[cpuPts.length - 1]}%` : "—",
+          sparkline: cpuPts.slice(-14),
+        },
+        {
+          id: "compute_ram",
+          label: "RAM",
+          value:
+            memPct !== null
+              ? `${memPct}%`
+              : memBytes !== null
+                ? formatBytesMetric(memBytes)
+                : "—",
+          sparkline: memPts.slice(-14),
+        },
+      );
+    } else if (httpTotalReqs === 0 && latestProbe) {
+      tiles.push(
+        {
+          id: "api_uptime",
+          label: "Uptime",
+          value: probeUptimePct !== null ? `${probeUptimePct}%` : "—",
+          sublabel: latestProbe.statusCode ? `HTTP ${latestProbe.statusCode}` : null,
+          tone: probeUptimePct !== null && probeUptimePct >= 99 ? "ok" : "warn",
+        },
+        {
+          id: "api_ttfb",
+          label: "TTFB",
+          value: formatLatencyMetric(latestProbe.ttfbMs),
+          sparkline: probeTtfbSpark,
+        },
+      );
+    } else if (tiles.length === 0) {
+      tiles.push(
+        {
+          id: "compute_cpu",
+          label: "CPU",
+          value: "—",
+        },
+        {
+          id: "compute_ram",
+          label: "RAM",
+          value: "—",
+        },
+      );
+    }
+
+    if (memBytes !== null) {
+      quotas.push({
+        label: "Memory",
+        usedLabel: formatBytesMetric(memBytes),
+        limitLabel: memLimit ? formatBytesMetric(memLimit) : null,
+        pct: memPct,
+      });
+    }
+    const diskVal = last(diskRes);
+    if (diskVal !== null) {
+      quotas.push({
+        label: "Disk",
+        usedLabel: `${Number(diskVal.toFixed(1))}%`,
+        limitLabel: "100%",
+        pct: Number(diskVal.toFixed(1)),
+      });
+    }
+    const connVal = last(dbConnRes);
+    const connMaxVal = last(dbConnMaxRes);
+    if (connVal !== null) {
+      quotas.push({
+        label: "Connections",
+        usedLabel: String(Math.round(connVal)),
+        limitLabel: connMaxVal ? String(Math.round(connMaxVal)) : null,
+        pct: connMaxVal && connMaxVal > 0 ? Math.round((connVal / connMaxVal) * 100) : null,
+      });
+    }
+    return {
+      category: effectiveKind === "api" || effectiveKind === "proxy" ? "api" : "compute",
+      headline: httpTotalReqs > 0 ? "API & runtime telemetry" : "Runtime telemetry",
+      tiles,
+      quotas,
+      highlights,
+      emptyHint,
+    };
+  })();
+
   return {
     serviceId: svc.id,
     serviceName: svc.name,
@@ -2894,6 +3700,7 @@ export async function computeServiceMetricsDetail(
       source: "clickhouse_apm",
     })),
     spikes,
+    domainSummary,
   };
 }
 

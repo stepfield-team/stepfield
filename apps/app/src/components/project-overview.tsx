@@ -169,12 +169,27 @@ function buildServiceTelemetryMap(summary?: AnalyticsSummary, services: readonly
 
   for (const c of summary.containers) {
     const svc = serviceById.get(c.serviceId);
+    // Never render compute CPU/RAM slots on DNS, repo, observability, or durable job runners
+    if (
+      svc &&
+      (svc.provider === "cloudflare_dns" ||
+        svc.kind === "dns" ||
+        svc.provider === "github" ||
+        svc.kind === "repo" ||
+        svc.kind === "observability" ||
+        isDurableRunner(svc))
+    ) {
+      continue;
+    }
     const resParts: string[] = [];
     if (c.cpuPct != null) resParts.push(`CPU ${Math.round(c.cpuPct)}%`);
     if (c.memoryPct != null) resParts.push(`RAM ${Math.round(c.memoryPct)}%`);
     else {
       const mem = formatBytesShort(c.memoryBytes);
       if (mem) resParts.push(mem);
+    }
+    if (resParts.length === 0 && c.activeConnections == null && c.diskPct == null) {
+      continue;
     }
     const perf =
       c.activeConnections != null
@@ -194,6 +209,46 @@ function buildServiceTelemetryMap(summary?: AnalyticsSummary, services: readonly
       resourceValue: resParts.join(" · ") || undefined,
       ...perf,
     });
+  }
+
+  // DNS zones & GitHub repositories: show domain-native slots (never CPU/RAM or HTTP TTFB).
+  for (const svc of services) {
+    const meta = (svc.metadata ?? {}) as Record<string, unknown>;
+    if (svc.provider === "cloudflare_dns" || svc.kind === "dns") {
+      const records =
+        typeof meta.recordCount === "number"
+          ? `${meta.recordCount} rec`
+          : typeof meta.dnsRecordCount === "number"
+            ? `${meta.dnsRecordCount} rec`
+            : typeof meta.plan === "string"
+              ? meta.plan
+              : "Active";
+      const proxied =
+        typeof meta.proxiedCount === "number"
+          ? `${meta.proxiedCount} proxied`
+          : typeof meta.sslMode === "string"
+            ? meta.sslMode
+            : svc.status === "healthy"
+              ? "Proxied"
+              : svc.status;
+      merge(svc.id, {
+        resourceLabel: "DNS",
+        resourceValue: records,
+        perfLabel: "Zone",
+        perfValue: proxied,
+      });
+    } else if (svc.provider === "github" || svc.kind === "repo") {
+      const branch =
+        typeof meta.defaultBranch === "string" && meta.defaultBranch.trim()
+          ? meta.defaultBranch.trim()
+          : "main";
+      merge(svc.id, {
+        resourceLabel: "Branch",
+        resourceValue: branch,
+        perfLabel: "Access",
+        perfValue: meta.private === true ? "Private" : "Public",
+      });
+    }
   }
 
   // Durable workflow runners (Inngest / Trigger.dev): show durable execution metrics, NEVER HTTP TTFB.
@@ -977,18 +1032,29 @@ export function ProjectOverview({
 
   const allDeployments = deploymentsQuery.data?.items ?? [];
   const release = latestRelease(allDeployments);
-  const recentReleases = useMemo(
-    () =>
-      allDeployments
-        .filter(
-          (item) =>
-            item.provider !== "inngest" &&
-            item.provider !== "trigger_dev" &&
-            item.origin !== "legacy_unscoped",
-        )
-        .slice(0, 4),
-    [allDeployments],
-  );
+  const recentReleases = useMemo(() => {
+    const tracked = allDeployments.filter(
+      (item) =>
+        item.provider !== "inngest" &&
+        item.provider !== "trigger_dev" &&
+        item.origin !== "legacy_unscoped",
+    );
+    const shasWithRealDeploy = new Set<string>();
+    for (const d of tracked) {
+      const short = d.commitSha?.slice(0, 7).toLowerCase();
+      if (short && !d.externalDeploymentId.startsWith("gh-push:")) {
+        shasWithRealDeploy.add(short);
+      }
+    }
+    // Hide redundant synthetic `gh-push:*` webhook anchors once a real host or CI deploy exists for that commit.
+    return tracked
+      .filter((d) => {
+        if (!d.externalDeploymentId.startsWith("gh-push:")) return true;
+        const short = d.commitSha?.slice(0, 7).toLowerCase();
+        return !short || !shasWithRealDeploy.has(short);
+      })
+      .slice(0, 4);
+  }, [allDeployments]);
   const servicesById = useMemo(() => new Map(services.map((s) => [s.id, s])), [services]);
 
   // Group in-flight (building / queued) deployments by short commit SHA so the overview
@@ -1000,57 +1066,82 @@ export function ProjectOverview({
         item.provider !== "trigger_dev" &&
         item.origin !== "legacy_unscoped",
     );
-    const inFlight = tracked.filter(
-      (item) => item.status === "building" || item.status === "queued",
-    );
-    if (inFlight.length === 0) return null;
+    if (tracked.length === 0) return null;
 
-    // Focus on the newest commit SHA that currently has building/queued activity.
-    // Ignore stale orphaned GitHub-only rows older than 2h with no active host build.
-    const cutoffMs = Date.now() - 2 * 3_600_000;
-    const freshInFlight = inFlight.filter((item) => {
-      const startedMs = Date.parse(item.startedAt);
-      if (Number.isFinite(startedMs) && startedMs < cutoffMs) {
-        return item.origin !== "github_repo";
-      }
-      return true;
-    });
-    if (freshInFlight.length === 0) return null;
+    const nowMs = Date.now();
+    const pushAnchorCutoffMs = nowMs - 15 * 60_000;
+    const staleBuildCutoffMs = nowMs - 2 * 3_600_000;
 
-    const lead = freshInFlight[0]!;
-    const leadShort = lead.commitSha?.slice(0, 7).toLowerCase() ?? null;
-    const siblings = leadShort
-      ? tracked.filter((d) => d.commitSha?.slice(0, 7).toLowerCase() === leadShort)
-      : freshInFlight;
-
-    // Keep newest status per (provider, serviceId)
-    const perTarget = new Map<string, Deployment>();
-    for (const d of siblings) {
-      const key = d.serviceId ?? `${d.provider}:${d.externalDeploymentId}`;
-      if (!perTarget.has(key)) perTarget.set(key, d);
+    // Group by short commit SHA (preserving newest-first order)
+    const groups = new Map<string, Deployment[]>();
+    for (const d of tracked) {
+      const short = d.commitSha?.slice(0, 7).toLowerCase();
+      const key = short ?? `manual:${d.id}`;
+      const list = groups.get(key) ?? [];
+      list.push(d);
+      groups.set(key, list);
     }
-    const items = Array.from(perTarget.values());
-    const readyCount = items.filter((d) => d.status === "ready").length;
-    const buildingCount = items.filter((d) => d.status === "building").length;
-    const queuedCount = items.filter((d) => d.status === "queued").length;
-    const errorCount = items.filter((d) => d.status === "error").length;
 
-    return {
-      lead,
-      shortSha: leadShort,
-      commitMessage:
-        items.find((d) => d.commitMessage?.trim())?.commitMessage?.split("\n")[0] ??
-        lead.commitMessage?.split("\n")[0] ??
-        null,
-      branch: items.find((d) => d.branch)?.branch ?? lead.branch ?? null,
-      items,
-      total: items.length,
-      readyCount,
-      buildingCount,
-      queuedCount,
-      errorCount,
-      isBuilding: buildingCount > 0,
-    };
+    for (const [groupKey, siblings] of groups.entries()) {
+      const realDeploys = siblings.filter(
+        (d) => !d.externalDeploymentId.startsWith("gh-push:"),
+      );
+      const pushAnchors = siblings.filter((d) =>
+        d.externalDeploymentId.startsWith("gh-push:"),
+      );
+
+      // Once any real hosting/CI deployment exists for this commit, evaluate rollout state
+      // exclusively from real targets (so an unclosed synthetic `gh-push:` anchor never leaves
+      // a finished release stuck as "Build queued").
+      const sourceList = realDeploys.length > 0 ? realDeploys : pushAnchors;
+
+      // Keep newest status per (serviceId or provider:externalId)
+      const perTarget = new Map<string, Deployment>();
+      for (const d of sourceList) {
+        const key = d.serviceId ?? `${d.provider}:${d.externalDeploymentId}`;
+        if (!perTarget.has(key)) perTarget.set(key, d);
+      }
+      const items = Array.from(perTarget.values());
+      const buildingCount = items.filter((d) => d.status === "building").length;
+      const queuedCount = items.filter((d) => d.status === "queued").length;
+      if (buildingCount === 0 && queuedCount === 0) continue;
+
+      const lead =
+        items.find((d) => d.status === "building") ??
+        items.find((d) => d.status === "queued") ??
+        items[0]!;
+      const startedMs = Date.parse(lead.startedAt);
+
+      // Ignore stale orphaned push-only rows (>15m) or stuck builds (>2h)
+      if (realDeploys.length === 0) {
+        if (Number.isFinite(startedMs) && startedMs < pushAnchorCutoffMs) continue;
+      } else if (Number.isFinite(startedMs) && startedMs < staleBuildCutoffMs) {
+        continue;
+      }
+
+      const readyCount = items.filter((d) => d.status === "ready").length;
+      const errorCount = items.filter((d) => d.status === "error").length;
+      const shortSha = groupKey.startsWith("manual:") ? null : groupKey;
+
+      return {
+        lead,
+        shortSha,
+        commitMessage:
+          siblings.find((d) => d.commitMessage?.trim())?.commitMessage?.split("\n")[0] ??
+          lead.commitMessage?.split("\n")[0] ??
+          null,
+        branch: siblings.find((d) => d.branch)?.branch ?? lead.branch ?? null,
+        items,
+        total: items.length,
+        readyCount,
+        buildingCount,
+        queuedCount,
+        errorCount,
+        isBuilding: buildingCount > 0,
+      };
+    }
+
+    return null;
   }, [allDeployments]);
 
   const path = (tab: string) => buildProjectPath(orgSlug, project.slug, tab);

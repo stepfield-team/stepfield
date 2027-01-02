@@ -1,9 +1,12 @@
-import type {
-  AlertRule,
-  PollIntervalSeconds,
-  Project,
-  ProjectRepository,
-  Service,
+import {
+  DEFAULT_ALERT_THRESHOLDS,
+  resolveAlertThresholds,
+  type AlertRule,
+  type AlertThresholds,
+  type PollIntervalSeconds,
+  type Project,
+  type ProjectRepository,
+  type Service,
 } from "@stepfield/contracts";
 import {
   Badge,
@@ -31,6 +34,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
@@ -64,15 +68,86 @@ const BACKFILL_OPTIONS = [
   { value: 30, label: "30 days" },
 ];
 
-const METRIC_PRESETS: Array<{ value: string; label: string; defaultThreshold: number }> = [
-  { value: "sf_http_5xx_pct", label: "HTTP 5xx rate (%)", defaultThreshold: 5 },
-  { value: "sf_http_latency_p95_ms", label: "HTTP p95 latency (ms)", defaultThreshold: 1200 },
-  { value: "sf_compute_cpu_pct", label: "Container CPU (%)", defaultThreshold: 85 },
-  { value: "sf_compute_memory_pct", label: "Container memory (%)", defaultThreshold: 85 },
-  { value: "sf_db_connections_pct", label: "Database connections (%)", defaultThreshold: 80 },
-  { value: "sf_cache_hit_pct", label: "Cache hit ratio (%)", defaultThreshold: 70 },
-  { value: "sf_synthetic_ttfb_ms", label: "Edge probe latency (ms)", defaultThreshold: 1500 },
+const METRIC_PRESETS: Array<{
+  value: string;
+  label: string;
+  defaultThreshold: number;
+  defaultComparison?: AlertRule["comparison"];
+}> = [
+  { value: "sf_compute_cpu_pct", label: "Compute · Container CPU (%)", defaultThreshold: 80 },
+  { value: "sf_compute_memory_pct", label: "Compute · Container memory (%)", defaultThreshold: 85 },
+  { value: "sf_compute_disk_pct", label: "Compute · Disk utilization (%)", defaultThreshold: 85 },
+  { value: "sf_http_5xx_pct", label: "HTTP · 5xx error rate (%)", defaultThreshold: 5 },
+  { value: "sf_http_latency_p95_ms", label: "HTTP · Route p95 latency (ms)", defaultThreshold: 1500 },
+  { value: "sf_db_connections_pct", label: "Database · Connection pool cap (%)", defaultThreshold: 80 },
+  { value: "sf_db_cpu_pct", label: "Database · CPU utilization (%)", defaultThreshold: 80 },
+  { value: "sf_db_memory_pct", label: "Database · Memory utilization (%)", defaultThreshold: 85 },
+  { value: "sf_db_storage_bytes", label: "Database · Storage bytes", defaultThreshold: 8_589_934_592 },
+  { value: "sf_db_cache_hit_pct", label: "Database · Buffer cache hit (%)", defaultThreshold: 88, defaultComparison: "below" },
+  { value: "sf_db_deadlocks", label: "Database · Deadlocks count", defaultThreshold: 1 },
+  { value: "sf_db_replication_lag_bytes", label: "Database · Replication lag bytes", defaultThreshold: 52_428_800 },
+  { value: "sf_db_txid_exhaustion_pct", label: "Database · TXID wraparound (%)", defaultThreshold: 70 },
+  { value: "sf_cache_memory_pct", label: "Cache · Memory cap (%)", defaultThreshold: 85 },
+  { value: "sf_cache_hit_pct", label: "Cache · Hit ratio (%)", defaultThreshold: 60, defaultComparison: "below" },
+  { value: "sf_cache_latency_p99_ms", label: "Cache · Tail p99 latency (ms)", defaultThreshold: 50 },
+  { value: "sf_jobs_fail_rate_pct", label: "Jobs · Failure rate (%)", defaultThreshold: 10 },
+  { value: "sf_jobs_queued", label: "Jobs · Queue backlog count", defaultThreshold: 100 },
+  { value: "sf_synthetic_ttfb_ms", label: "Edge · Probe TTFB latency (ms)", defaultThreshold: 1500 },
+  { value: "sf_synthetic_uptime_pct", label: "Edge · Probe availability (%)", defaultThreshold: 99, defaultComparison: "below" },
 ];
+
+type ThresholdGroup = "compute" | "database" | "cache" | "http" | "jobs";
+
+interface ThresholdFieldDef {
+  key: keyof AlertThresholds;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  step?: number;
+  hint: string;
+}
+
+const THRESHOLD_GROUPS: Record<ThresholdGroup, readonly ThresholdFieldDef[]> = {
+  compute: [
+    { key: "cpuWarnPct", label: "CPU warning", unit: "%", min: 10, max: 99, hint: "Default 80%" },
+    { key: "cpuCritPct", label: "CPU critical", unit: "%", min: 15, max: 100, hint: "Default 90%" },
+    { key: "memoryWarnPct", label: "Memory warning", unit: "%", min: 10, max: 99, hint: "Default 85%" },
+    { key: "memoryCritPct", label: "Memory critical (OOM)", unit: "%", min: 15, max: 100, hint: "Default 92%" },
+    { key: "diskWarnPct", label: "Disk cap warning", unit: "%", min: 10, max: 99, hint: "Default 85%" },
+    { key: "diskCritPct", label: "Disk cap critical", unit: "%", min: 15, max: 100, hint: "Default 92%" },
+  ],
+  database: [
+    { key: "dbConnectionsWarnPct", label: "Pool cap warning", unit: "%", min: 10, max: 99, hint: "Default 80%" },
+    { key: "dbConnectionsCritPct", label: "Pool cap critical", unit: "%", min: 15, max: 100, hint: "Default 90%" },
+    { key: "dbStorageWarnPct", label: "Storage cap warning", unit: "%", min: 10, max: 99, hint: "Default 80%" },
+    { key: "dbStorageCritPct", label: "Storage cap critical", unit: "%", min: 15, max: 100, hint: "Default 90%" },
+    { key: "dbMemoryWarnPct", label: "DB memory warning", unit: "%", min: 10, max: 99, hint: "Default 85%" },
+    { key: "dbCacheHitFloorPct", label: "Buffer cache floor", unit: "%", min: 10, max: 99, hint: "Default 88%" },
+    { key: "dbReplicationLagWarnMb", label: "Replication lag", unit: "MB", min: 1, max: 10000, hint: "Default 50 MB" },
+    { key: "dbTxidWarnPct", label: "TXID wraparound", unit: "%", min: 20, max: 95, hint: "Default 70%" },
+  ],
+  cache: [
+    { key: "cacheMemoryWarnPct", label: "Memory cap warning", unit: "%", min: 10, max: 99, hint: "Default 85%" },
+    { key: "cacheMemoryCritPct", label: "Memory cap critical", unit: "%", min: 15, max: 100, hint: "Default 92%" },
+    { key: "cacheHitFloorPct", label: "Hit ratio floor", unit: "%", min: 5, max: 99, hint: "Default 60%" },
+    { key: "cacheLatencyP99WarnMs", label: "p99 tail latency", unit: "ms", min: 5, max: 10000, hint: "Default 50ms" },
+  ],
+  http: [
+    { key: "http5xxRateWarnPct", label: "5xx rate warning", unit: "%", min: 0.1, max: 100, step: 0.5, hint: "Default 5%" },
+    { key: "http5xxRateCritPct", label: "5xx rate critical", unit: "%", min: 0.5, max: 100, step: 0.5, hint: "Default 15%" },
+    { key: "httpLatencyP95WarnMs", label: "Route p95 warning", unit: "ms", min: 50, max: 60000, step: 50, hint: "Default 1500ms" },
+    { key: "httpLatencyP95CritMs", label: "Route p95 critical", unit: "ms", min: 100, max: 120000, step: 50, hint: "Default 2500ms" },
+    { key: "syntheticTtfbWarnMs", label: "Edge TTFB warning", unit: "ms", min: 100, max: 30000, step: 50, hint: "Default 1500ms" },
+    { key: "sslExpiryWarnDays", label: "TLS expiry warning", unit: "days", min: 2, max: 90, hint: "Default 14d" },
+    { key: "sslExpiryCritDays", label: "TLS expiry critical", unit: "days", min: 1, max: 30, hint: "Default 3d" },
+  ],
+  jobs: [
+    { key: "jobsFailRateWarnPct", label: "Job fail rate warning", unit: "%", min: 1, max: 100, hint: "Default 10%" },
+    { key: "jobsFailRateCritPct", label: "Job fail rate critical", unit: "%", min: 2, max: 100, hint: "Default 25%" },
+    { key: "jobsQueuedWarnCount", label: "Queue backlog warning", unit: "jobs", min: 1, max: 100000, hint: "Default 100" },
+  ],
+};
 
 const CHANNEL_LABELS: Record<AlertRule["channel"], string> = {
   email: "Email",
@@ -195,6 +270,10 @@ export function ProjectSettingsPanel({
   const [notifySpikes, setNotifySpikes] = useState(
     project.settings?.notifyOnSpikes !== false,
   );
+  const [thresholdTab, setThresholdTab] = useState<ThresholdGroup>("compute");
+  const [thresholds, setThresholds] = useState<AlertThresholds>(() =>
+    resolveAlertThresholds(project.settings?.alertThresholds),
+  );
 
   // Collector & Key state
   const [collectorTab, setCollectorTab] = useState<CollectorTab>("agent");
@@ -234,6 +313,7 @@ export function ProjectSettingsPanel({
     setDefaultEmail(project.settings?.defaultNotificationEmail ?? "");
     setNotifyDeployFailure(project.settings?.notifyOnDeployFailure !== false);
     setNotifySpikes(project.settings?.notifyOnSpikes !== false);
+    setThresholds(resolveAlertThresholds(project.settings?.alertThresholds));
   }, [project]);
 
   const runtimeServices = useMemo(
@@ -457,6 +537,31 @@ export function ProjectSettingsPanel({
         defaultNotificationEmail: cleaned || null,
         notifyOnDeployFailure: notifyDeployFailure,
         notifyOnSpikes: notifySpikes,
+      },
+    });
+  }
+
+  const customizedThresholdCount = (
+    Object.keys(DEFAULT_ALERT_THRESHOLDS) as Array<keyof AlertThresholds>
+  ).filter((k) => thresholds[k] !== DEFAULT_ALERT_THRESHOLDS[k]).length;
+
+  function handleSaveThresholds(e: FormEvent) {
+    e.preventDefault();
+    const resolved = resolveAlertThresholds(thresholds);
+    setThresholds(resolved);
+    updateProject.mutate({
+      settings: {
+        alertThresholds: resolved,
+      },
+    });
+  }
+
+  function handleResetThresholds() {
+    const defaults = { ...DEFAULT_ALERT_THRESHOLDS };
+    setThresholds(defaults);
+    updateProject.mutate({
+      settings: {
+        alertThresholds: defaults,
       },
     });
   }
@@ -1209,6 +1314,102 @@ export function ProjectSettingsPanel({
                 </form>
               </Card>
 
+              {/* Industry-Standard Automatic Alert Thresholds */}
+              <Card padding="none" className="overflow-hidden border-sf-line bg-sf-panel">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line px-5 py-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-medium text-foreground">
+                        Alert thresholds
+                      </h2>
+                      <Badge variant={customizedThresholdCount > 0 ? "warn" : "neutral"} size="sm">
+                        {customizedThresholdCount > 0
+                          ? `${customizedThresholdCount} custom`
+                          : "SRE defaults"}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Automatic saturation, cap, latency, storage, job, and TLS thresholds applied
+                      across this project&apos;s services.
+                    </p>
+                  </div>
+
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={customizedThresholdCount === 0 || updateProject.isPending}
+                    onClick={handleResetThresholds}
+                  >
+                    <RotateCcw className="size-3" aria-hidden />
+                    Reset defaults
+                  </Button>
+                </div>
+
+                <form onSubmit={handleSaveThresholds} className="space-y-4 p-5">
+                  <SegmentedTabs
+                    ariaLabel="Alert threshold category"
+                    size="sm"
+                    value={thresholdTab}
+                    onValueChange={(next) => setThresholdTab(next as ThresholdGroup)}
+                    items={[
+                      { id: "compute", label: "Compute" },
+                      { id: "database", label: "Database" },
+                      { id: "cache", label: "Cache" },
+                      { id: "http", label: "HTTP & Edge" },
+                      { id: "jobs", label: "Jobs" },
+                    ]}
+                  />
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {THRESHOLD_GROUPS[thresholdTab].map((field) => (
+                      <div
+                        key={field.key}
+                        className="rounded-lg border border-sf-line bg-sf-inset/40 p-3"
+                      >
+                        <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                          <Label htmlFor={`th-${field.key}`} className="text-xs font-medium">
+                            {field.label}
+                          </Label>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {field.hint}
+                          </span>
+                        </div>
+                        <div className="relative flex items-center">
+                          <Input
+                            id={`th-${field.key}`}
+                            size="sm"
+                            type="number"
+                            min={field.min}
+                            max={field.max}
+                            step={field.step ?? 1}
+                            value={thresholds[field.key]}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              if (!Number.isFinite(n)) return;
+                              setThresholds((prev) => ({ ...prev, [field.key]: n }));
+                            }}
+                            className="pr-12 font-mono tabular-nums"
+                          />
+                          <span className="pointer-events-none absolute right-2.5 font-mono text-xs text-muted-foreground">
+                            {field.unit}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <p className="text-xs text-muted-foreground">
+                      Incidents auto-open when thresholds are breached and auto-resolve on recovery.
+                    </p>
+                    <Button type="submit" size="md" disabled={updateProject.isPending}>
+                      {updateProject.isPending ? "Saving…" : "Save thresholds"}
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+
               <Card padding="none" className="overflow-hidden border-sf-line bg-sf-panel">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sf-line px-5 py-4">
                   <div>
@@ -1288,7 +1489,10 @@ export function ProjectSettingsPanel({
                           onValueChange={(next) => {
                             setRuleMetric(next);
                             const preset = METRIC_PRESETS.find((p) => p.value === next);
-                            if (preset) setRuleThreshold(String(preset.defaultThreshold));
+                            if (preset) {
+                              setRuleThreshold(String(preset.defaultThreshold));
+                              setRuleComparison(preset.defaultComparison ?? "above");
+                            }
                           }}
                         >
                           <SelectTrigger id="rule-metric" size="md">

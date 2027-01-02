@@ -9,6 +9,7 @@ import {
   providerConnections,
   services,
   spendSnapshots,
+  syntheticProbes,
 } from "@stepfield/db/schema";
 import { and, desc, eq, gte, inArray, ne } from "@stepfield/db/operators";
 import {
@@ -305,7 +306,7 @@ async function runSpikeDetectionForOrg(
     return map;
   }
 
-  const [ranges, routeStats] = await Promise.all([
+  const [ranges, routeStats, orgProjectRows, recentProbes] = await Promise.all([
     queryMetricRanges(
       vmConfigured ? api.telemetry.vm : null,
       { orgId: organizationId, serviceIds, startMs: lookbackStartMs, endMs: nowMs, stepSeconds: 300 },
@@ -314,16 +315,23 @@ async function runSpikeDetectionForOrg(
         memPct: "sf_compute_memory_pct",
         diskPct: "sf_compute_disk_pct",
         dbCpu: "sf_db_cpu_pct",
+        dbMemPct: "sf_db_memory_pct",
         dbConn: "sf_db_connections_active",
         dbConnMax: "sf_db_connections_max",
+        dbStorage: "sf_db_storage_bytes",
         dbHit: "sf_db_cache_hit_pct",
         dbDeadlock: "sf_db_deadlocks",
+        dbReplLag: "sf_db_replication_lag_bytes",
         dbTxid: "sf_db_txid_exhaustion_pct",
         cacheHit: "sf_cache_hit_pct",
         cacheOps: "sf_cache_ops",
         cacheP99: "sf_cache_latency_p99_ms",
         cacheMem: "sf_cache_memory_bytes",
         cacheLimit: "sf_cache_memory_limit_bytes",
+        jobsCompleted: "sf_jobs_completed",
+        jobsFailed: "sf_jobs_failed",
+        jobsQueued: "sf_jobs_queued",
+        jobsP95: "sf_jobs_p95_ms",
         http5xx: "sf_http_5xx",
       },
     ),
@@ -339,53 +347,130 @@ async function runSpikeDetectionForOrg(
           })
           .catch(() => [])
       : Promise.resolve([]),
+    api.db
+      .select({ id: projects.id, settings: projects.settings })
+      .from(projects)
+      .where(eq(projects.organizationId, organizationId)),
+    api.db
+      .select({
+        serviceId: syntheticProbes.serviceId,
+        ok: syntheticProbes.ok,
+        ttfbMs: syntheticProbes.ttfbMs,
+        sslDaysRemaining: syntheticProbes.sslDaysRemaining,
+      })
+      .from(syntheticProbes)
+      .where(
+        and(
+          eq(syntheticProbes.organizationId, organizationId),
+          gte(syntheticProbes.checkedAt, new Date(nowMs - 2 * 3_600_000)),
+        ),
+      )
+      .orderBy(desc(syntheticProbes.checkedAt))
+      .limit(200),
   ]);
 
   const cpuMap = valuesByService(ranges.cpu);
   const memPctMap = valuesByService(ranges.memPct);
   const diskPctMap = valuesByService(ranges.diskPct);
   const dbCpuMap = valuesByService(ranges.dbCpu);
+  const dbMemPctMap = valuesByService(ranges.dbMemPct);
   const dbConnMap = valuesByService(ranges.dbConn);
   const dbConnMaxMap = valuesByService(ranges.dbConnMax);
+  const dbStorageMap = valuesByService(ranges.dbStorage);
   const dbHitMap = valuesByService(ranges.dbHit);
   const dbDeadlockMap = valuesByService(ranges.dbDeadlock);
+  const dbReplLagMap = valuesByService(ranges.dbReplLag);
   const dbTxidMap = valuesByService(ranges.dbTxid);
   const cacheHitMap = valuesByService(ranges.cacheHit);
   const cacheOpsMap = valuesByService(ranges.cacheOps);
   const cacheP99Map = valuesByService(ranges.cacheP99);
   const cacheMemMap = valuesByService(ranges.cacheMem);
   const cacheLimitMap = valuesByService(ranges.cacheLimit);
+  const jobsCompletedMap = valuesByService(ranges.jobsCompleted);
+  const jobsFailedMap = valuesByService(ranges.jobsFailed);
+  const jobsQueuedMap = valuesByService(ranges.jobsQueued);
+  const jobsP95Map = valuesByService(ranges.jobsP95);
   const http5xxMap = valuesByService(ranges.http5xx);
+
+  const projectThresholds = new Map<string, Record<string, unknown>>();
+  for (const p of orgProjectRows) {
+    const s = (p.settings ?? {}) as Record<string, unknown>;
+    if (s.alertThresholds && typeof s.alertThresholds === "object") {
+      projectThresholds.set(p.id, s.alertThresholds as Record<string, unknown>);
+    }
+  }
+
+  const probesBySvc = new Map<
+    string,
+    { latestTtfbMs: number | null; sslDays: number | null; consecutiveFailures: number; countingFails: boolean }
+  >();
+  for (const p of recentProbes) {
+    const cur = probesBySvc.get(p.serviceId) ?? {
+      latestTtfbMs: p.ttfbMs,
+      sslDays: p.sslDaysRemaining,
+      consecutiveFailures: 0,
+      countingFails: true,
+    };
+    if (cur.countingFails) {
+      if (!p.ok) cur.consecutiveFailures += 1;
+      else cur.countingFails = false;
+    }
+    probesBySvc.set(p.serviceId, cur);
+  }
 
   const lastVal = (m: Map<string, number[]>, sid: string): number | null => {
     const arr = m.get(sid);
     return arr && arr.length > 0 ? arr[arr.length - 1]! : null;
+  };
+  const sumVal = (m: Map<string, number[]>, sid: string): number | null => {
+    const arr = m.get(sid);
+    return arr && arr.length > 0 ? arr.reduce((a, b) => a + b, 0) : null;
   };
 
   const spikeInputs: ServiceSpikeMetricsInput[] = orgSvcs.map((svc) => {
     const mem = lastVal(cacheMemMap, svc.id);
     const lim = lastVal(cacheLimitMap, svc.id);
     const cacheMemPct = mem !== null && lim !== null && lim > 0 ? (mem / lim) * 100 : null;
+    const meta = (svc.metadata ?? {}) as Record<string, unknown>;
+    const rawStorageLimit = meta.storageLimitBytes ?? meta.maxStorageBytes;
+    const dbStorageLimitBytes =
+      typeof rawStorageLimit === "number" && Number.isFinite(rawStorageLimit)
+        ? rawStorageLimit
+        : null;
+    const pid = svc.projectId ?? primaryProjectByService.get(svc.id) ?? null;
+    const probe = probesBySvc.get(svc.id);
     return {
       serviceId: svc.id,
       serviceName: svc.name,
       provider: svc.provider as ProviderId,
-      projectId: svc.projectId ?? primaryProjectByService.get(svc.id) ?? null,
+      projectId: pid,
       kind: svc.kind,
       cpuPctSeries: cpuMap.get(svc.id),
       memoryPctSeries: memPctMap.get(svc.id),
       diskPctLatest: lastVal(diskPctMap, svc.id),
       dbCpuPctSeries: dbCpuMap.get(svc.id),
+      dbMemoryPctSeries: dbMemPctMap.get(svc.id),
       dbConnectionsActive: lastVal(dbConnMap, svc.id),
       dbConnectionsMax: lastVal(dbConnMaxMap, svc.id),
+      dbStorageBytes: lastVal(dbStorageMap, svc.id),
+      dbStorageLimitBytes,
       dbCacheHitPct: lastVal(dbHitMap, svc.id),
       dbDeadlocks: lastVal(dbDeadlockMap, svc.id),
+      dbReplicationLagBytes: lastVal(dbReplLagMap, svc.id),
       dbTxidExhaustionPct: lastVal(dbTxidMap, svc.id),
       cacheHitPct: lastVal(cacheHitMap, svc.id),
       cacheOpsLatest: lastVal(cacheOpsMap, svc.id),
       cacheLatencyP99Ms: lastVal(cacheP99Map, svc.id),
       cacheMemoryPct: cacheMemPct,
+      jobsCompleted: sumVal(jobsCompletedMap, svc.id),
+      jobsFailed: sumVal(jobsFailedMap, svc.id),
+      jobsQueued: lastVal(jobsQueuedMap, svc.id),
+      jobsP95Ms: lastVal(jobsP95Map, svc.id),
+      syntheticTtfbMs: probe?.latestTtfbMs ?? null,
+      sslDaysRemaining: probe?.sslDays ?? null,
+      probeFailureCount: probe?.consecutiveFailures ?? null,
       http5xxSeries: http5xxMap.get(svc.id),
+      thresholds: pid ? projectThresholds.get(pid) ?? null : null,
     };
   });
 

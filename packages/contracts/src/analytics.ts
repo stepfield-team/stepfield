@@ -438,7 +438,7 @@ export type TelemetryEngineStatus = z.infer<typeof TelemetryEngineStatusSchema>;
 export const ActiveSpikeSchema = z.object({
   id: z.string(),
   severity: z.enum(["critical", "warning"]),
-  category: z.enum(["compute", "database", "cache", "http_route", "http_errors"]),
+  category: z.enum(["compute", "database", "cache", "http_route", "http_errors", "jobs", "synthetic"]),
   serviceId: z.string(),
   serviceName: z.string(),
   provider: ProviderIdSchema,
@@ -492,6 +492,51 @@ export const ServiceMetricsSeriesPointSchema = z.object({
 });
 export type ServiceMetricsSeriesPoint = z.infer<typeof ServiceMetricsSeriesPointSchema>;
 
+export const ServiceDomainMetricTileSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  value: z.string(),
+  sublabel: z.string().nullable().optional(),
+  tone: z.enum(["default", "ok", "warn", "alert"]).optional(),
+  sparkline: z.array(z.number()).optional(),
+});
+export type ServiceDomainMetricTile = z.infer<typeof ServiceDomainMetricTileSchema>;
+
+export const ServiceDomainQuotaBarSchema = z.object({
+  label: z.string(),
+  usedLabel: z.string(),
+  limitLabel: z.string().nullable(),
+  pct: z.number().nullable(),
+});
+export type ServiceDomainQuotaBar = z.infer<typeof ServiceDomainQuotaBarSchema>;
+
+export const ServiceDomainHighlightSchema = z.object({
+  label: z.string(),
+  value: z.string(),
+  mono: z.boolean().optional(),
+});
+export type ServiceDomainHighlight = z.infer<typeof ServiceDomainHighlightSchema>;
+
+export const ServiceDomainSummarySchema = z.object({
+  category: z.enum([
+    "dns",
+    "repo",
+    "frontend",
+    "api",
+    "database",
+    "cache",
+    "jobs",
+    "observability",
+    "compute",
+  ]),
+  headline: z.string(),
+  tiles: z.array(ServiceDomainMetricTileSchema),
+  quotas: z.array(ServiceDomainQuotaBarSchema).default([]),
+  highlights: z.array(ServiceDomainHighlightSchema).default([]),
+  emptyHint: z.string().nullable().optional(),
+});
+export type ServiceDomainSummary = z.infer<typeof ServiceDomainSummarySchema>;
+
 export const ServiceMetricsDetailSchema = z.object({
   serviceId: z.string(),
   serviceName: z.string(),
@@ -507,6 +552,7 @@ export const ServiceMetricsDetailSchema = z.object({
   series: z.array(ServiceMetricsSeriesPointSchema),
   endpoints: z.array(EndpointMetricRowSchema),
   spikes: z.array(ActiveSpikeSchema),
+  domainSummary: ServiceDomainSummarySchema.optional(),
 });
 export type ServiceMetricsDetail = z.infer<typeof ServiceMetricsDetailSchema>;
 

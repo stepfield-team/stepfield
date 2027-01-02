@@ -19,6 +19,7 @@ import {
 } from "@stepfield/ui";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
   ArrowUpRight,
   Check,
@@ -26,8 +27,12 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Database,
   ExternalLink,
+  GitBranch,
+  Globe,
   HardDrive,
+  Layers,
   Network,
   Pause,
   Play,
@@ -35,6 +40,7 @@ import {
   RefreshCw,
   RotateCcw,
   Unlink,
+  Workflow,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -580,12 +586,46 @@ export function ServiceInspectorDrawer({
               (() => {
                 const detail = serviceMetricsQuery.data;
                 const latest = detail.latest;
-                const connPct =
-                  latest.activeConnections !== null &&
-                  latest.maxConnections &&
-                  latest.maxConnections > 0
-                    ? Math.round((latest.activeConnections / latest.maxConnections) * 100)
-                    : null;
+                const domain = detail.domainSummary;
+                const CategoryIcon = (() => {
+                  switch (domain?.category) {
+                    case "dns":
+                    case "frontend":
+                      return Globe;
+                    case "repo":
+                      return GitBranch;
+                    case "database":
+                      return Database;
+                    case "cache":
+                      return HardDrive;
+                    case "jobs":
+                      return Workflow;
+                    case "observability":
+                      return Activity;
+                    case "api":
+                      return Layers;
+                    default:
+                      return Cpu;
+                  }
+                })();
+                const tileToneClass = (tone?: "default" | "ok" | "warn" | "alert") =>
+                  tone === "ok"
+                    ? "text-status-ok"
+                    : tone === "warn"
+                      ? "text-status-warn"
+                      : tone === "alert"
+                        ? "text-status-alert"
+                        : "text-foreground";
+                const sparkColor = (tone?: "default" | "ok" | "warn" | "alert", idx = 0) =>
+                  tone === "ok"
+                    ? "var(--status-ok)"
+                    : tone === "warn"
+                      ? "var(--status-warn)"
+                      : tone === "alert"
+                        ? "var(--status-alert)"
+                        : idx % 2 === 1
+                          ? "var(--status-ok)"
+                          : "var(--accent)";
 
                 return (
                   <>
@@ -610,88 +650,140 @@ export function ServiceInspectorDrawer({
                       </div>
                     ) : null}
 
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-2.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="inline-flex items-center gap-1 text-muted-foreground">
-                            <Cpu className="size-3" aria-hidden />
-                            CPU
+                    {domain ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 px-0.5 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                            <CategoryIcon className="size-3.5 text-muted-foreground" aria-hidden />
+                            {domain.headline}
                           </span>
-                          <span className="font-mono font-medium tabular-nums text-foreground">
-                            {latest.cpuPct !== null ? `${latest.cpuPct}%` : "—"}
+                          <span className="font-mono tabular-nums text-muted-foreground">
+                            {detail.range}
                           </span>
                         </div>
-                        <div className="mt-2">
-                          <MiniGlowSparkline
-                            values={latest.cpuSparkline}
-                            color="var(--accent)"
-                            label="Service CPU trend"
-                          />
-                        </div>
-                      </div>
 
-                      <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-2.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="inline-flex items-center gap-1 text-muted-foreground">
-                            <HardDrive className="size-3" aria-hidden />
-                            RAM
-                          </span>
-                          <span className="font-mono font-medium tabular-nums text-foreground">
-                            {latest.memoryPct !== null
-                              ? `${latest.memoryPct}%`
-                              : latest.memoryBytes !== null
-                                ? formatBytes(latest.memoryBytes)
-                                : "—"}
-                          </span>
-                        </div>
-                        <div className="mt-2">
-                          <MiniGlowSparkline
-                            values={latest.memorySparkline}
-                            color="var(--status-ok)"
-                            label="Service memory trend"
-                          />
-                        </div>
-                      </div>
-                    </div>
+                        {domain.tiles.length > 0 ? (
+                          <div className="grid grid-cols-2 gap-2.5">
+                            {domain.tiles.map((tile, idx) => (
+                              <div
+                                key={tile.id}
+                                className="flex flex-col justify-between rounded-xl border border-sf-line bg-sf-inset/50 p-2.5"
+                              >
+                                <div className="flex items-baseline justify-between gap-2 text-xs">
+                                  <span className="truncate text-muted-foreground">
+                                    {tile.label}
+                                  </span>
+                                  <span
+                                    className={`shrink-0 font-mono font-semibold tabular-nums ${tileToneClass(tile.tone)}`}
+                                  >
+                                    {tile.value}
+                                  </span>
+                                </div>
+                                {tile.sublabel ? (
+                                  <p className="mt-1 truncate text-xs text-muted-foreground/85">
+                                    {tile.sublabel}
+                                  </p>
+                                ) : null}
+                                {tile.sparkline && tile.sparkline.length >= 2 ? (
+                                  <div className="mt-2">
+                                    <MiniGlowSparkline
+                                      values={tile.sparkline}
+                                      color={sparkColor(tile.tone, idx)}
+                                      label={`${tile.label} trend`}
+                                    />
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
 
-                    <div className="space-y-2.5 rounded-xl border border-sf-line bg-sf-inset/50 p-3">
-                      {latest.memoryBytes !== null ? (
-                        <QuotaRunwayBar
-                          label="Memory"
-                          usedLabel={formatBytes(latest.memoryBytes)}
-                          limitLabel={
-                            latest.memoryLimitBytes ? formatBytes(latest.memoryLimitBytes) : null
-                          }
-                          pct={latest.memoryPct}
-                        />
-                      ) : null}
-                      {latest.diskPct !== null ? (
-                        <QuotaRunwayBar
-                          label="Disk"
-                          usedLabel={`${latest.diskPct}%`}
-                          limitLabel="100%"
-                          pct={latest.diskPct}
-                        />
-                      ) : null}
-                      {latest.activeConnections !== null ? (
-                        <QuotaRunwayBar
-                          label="Connections"
-                          usedLabel={String(latest.activeConnections)}
-                          limitLabel={latest.maxConnections ? String(latest.maxConnections) : null}
-                          pct={connPct}
-                        />
-                      ) : null}
-                      <div className="flex items-center justify-between pt-1 font-mono text-xs tabular-nums text-muted-foreground">
-                        <span className="inline-flex items-center gap-1">
-                          <Network className="size-3" aria-hidden />
-                          TX {formatBps(latest.networkTxBps)}
-                        </span>
-                        <span>
-                          {detail.telemetryEngine.metricRetentionDays}d ·{" "}
-                          {detail.telemetryEngine.pollIntervalMinutes}m
-                        </span>
+                        {domain.quotas.length > 0 ? (
+                          <div className="space-y-2.5 rounded-xl border border-sf-line bg-sf-inset/50 p-3">
+                            {domain.quotas.map((q) => (
+                              <QuotaRunwayBar
+                                key={q.label}
+                                label={q.label}
+                                usedLabel={q.usedLabel}
+                                limitLabel={q.limitLabel}
+                                pct={q.pct}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {domain.highlights.length > 0 ? (
+                          <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-3">
+                            <dl className="divide-y divide-sf-line text-xs">
+                              {domain.highlights.map((hl) => (
+                                <div
+                                  key={hl.label}
+                                  className="flex items-center justify-between gap-3 py-1.5 first:pt-0 last:pb-0"
+                                >
+                                  <dt className="shrink-0 text-muted-foreground">{hl.label}</dt>
+                                  <dd
+                                    title={hl.value}
+                                    className={`min-w-0 truncate text-right text-foreground ${hl.mono ? "font-mono" : "font-medium"}`}
+                                  >
+                                    {hl.value}
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </div>
+                        ) : null}
+
+                        {domain.emptyHint ? (
+                          <p className="rounded-xl border border-dashed border-sf-line bg-sf-inset/35 px-3 py-2.5 text-xs/relaxed text-muted-foreground">
+                            {domain.emptyHint}
+                          </p>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-2.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="inline-flex items-center gap-1 text-muted-foreground">
+                              <Cpu className="size-3" aria-hidden />
+                              CPU
+                            </span>
+                            <span className="font-mono font-medium tabular-nums text-foreground">
+                              {latest.cpuPct !== null ? `${latest.cpuPct}%` : "—"}
+                            </span>
+                          </div>
+                          <div className="mt-2">
+                            <MiniGlowSparkline
+                              values={latest.cpuSparkline}
+                              color="var(--accent)"
+                              label="Service CPU trend"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-2.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="inline-flex items-center gap-1 text-muted-foreground">
+                              <HardDrive className="size-3" aria-hidden />
+                              RAM
+                            </span>
+                            <span className="font-mono font-medium tabular-nums text-foreground">
+                              {latest.memoryPct !== null
+                                ? `${latest.memoryPct}%`
+                                : latest.memoryBytes !== null
+                                  ? formatBytes(latest.memoryBytes)
+                                  : "—"}
+                            </span>
+                          </div>
+                          <div className="mt-2">
+                            <MiniGlowSparkline
+                              values={latest.memorySparkline}
+                              color="var(--status-ok)"
+                              label="Service memory trend"
+                            />
+                          </div>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {detail.endpoints.length > 0 ? (
                       <div className="rounded-xl border border-sf-line bg-sf-inset/50 p-3">
@@ -715,13 +807,30 @@ export function ServiceInspectorDrawer({
                         </ul>
                       </div>
                     ) : null}
+
+                    <div className="flex items-center justify-between rounded-lg border border-sf-line/70 bg-sf-inset/35 px-3 py-2 font-mono text-xs tabular-nums text-muted-foreground">
+                      {latest.networkTxBps !== null &&
+                      (!domain || domain.category === "api" || domain.category === "compute") ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Network className="size-3" aria-hidden />
+                          TX {formatBps(latest.networkTxBps)}
+                        </span>
+                      ) : (
+                        <span>
+                          {detail.telemetryEngine.metricsOnline ? "Telemetry active" : "Synced"}
+                        </span>
+                      )}
+                      <span>
+                        {detail.telemetryEngine.metricRetentionDays}d ·{" "}
+                        {detail.telemetryEngine.pollIntervalMinutes}m
+                      </span>
+                    </div>
                   </>
                 );
               })()
             ) : (
               <p className="rounded-xl border border-dashed border-sf-line p-4 text-center text-xs text-muted-foreground">
-                No VictoriaMetrics samples stored for this service yet. Sync analytics to collect
-                CPU, memory, disk, and route telemetry.
+                No telemetry samples stored for this service yet. Trigger a sync to refresh metrics.
               </p>
             )}
           </div>

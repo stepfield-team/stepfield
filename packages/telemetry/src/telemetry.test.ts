@@ -482,6 +482,68 @@ describe("@stepfield/telemetry spike detector", () => {
     assert.equal(spikes.length, 0);
   });
 
+  it("detects storage caps, DB memory, replication lag, job failures/backlog, TLS expiry, and honors custom thresholds", () => {
+    const spikes = detectTelemetrySpikes({
+      services: [
+        {
+          serviceId: "svc_db",
+          serviceName: "prod-pg",
+          provider: "supabase",
+          projectId: "prj_1",
+          kind: "database",
+          dbMemoryPctSeries: [88, 93],
+          dbStorageBytes: 9.1 * 1024 ** 3,
+          dbStorageLimitBytes: 10 * 1024 ** 3,
+          dbReplicationLagBytes: 120 * 1024 ** 2,
+        },
+        {
+          serviceId: "svc_jobs",
+          serviceName: "inngest-prod",
+          provider: "inngest",
+          projectId: "prj_1",
+          kind: "queue",
+          jobsCompleted: 70,
+          jobsFailed: 30,
+          jobsQueued: 240,
+        },
+        {
+          serviceId: "svc_web",
+          serviceName: "web-edge",
+          provider: "vercel",
+          projectId: "prj_1",
+          kind: "frontend",
+          syntheticTtfbMs: 1850,
+          sslDaysRemaining: 2,
+        },
+      ],
+    });
+
+    assert.ok(spikes.some((s) => s.key === "db-mem:svc_db" && s.severity === "critical"));
+    assert.ok(spikes.some((s) => s.key === "db-storage:svc_db" && s.severity === "critical"));
+    assert.ok(spikes.some((s) => s.key === "db-repl:svc_db" && s.severity === "warning"));
+    assert.ok(spikes.some((s) => s.key === "jobs-fail:svc_jobs" && s.severity === "critical"));
+    assert.ok(spikes.some((s) => s.key === "jobs-queue:svc_jobs" && s.severity === "warning"));
+    assert.ok(spikes.some((s) => s.key === "probe-ttfb:svc_web" && s.severity === "warning"));
+    assert.ok(spikes.some((s) => s.key === "ssl-expiry:svc_web" && s.severity === "critical"));
+
+    // Custom relaxed thresholds suppress warning when below the project's custom cap
+    const customSpikes = detectTelemetrySpikes({
+      services: [
+        {
+          serviceId: "svc_db",
+          serviceName: "prod-pg",
+          provider: "supabase",
+          projectId: "prj_1",
+          kind: "database",
+          dbStorageBytes: 8.2 * 1024 ** 3,
+          dbStorageLimitBytes: 10 * 1024 ** 3,
+          thresholds: { dbStorageWarnPct: 90, dbStorageCritPct: 96 },
+        },
+      ],
+    });
+    assert.equal(customSpikes.length, 0);
+  });
+
   it("normalizes signed dotted tokens and multi-word slugs without collapsing static endpoints", () => {
     assert.equal(
       normalizeRoutePattern(

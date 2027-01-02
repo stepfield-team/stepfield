@@ -19,7 +19,7 @@ import type { z } from "zod";
 import type { ApiServices } from "../context";
 import { makeStreamEvent } from "../events";
 import { getFreshCredentials } from "../lib/credentials";
-import { upsertScopedDeployment } from "../jobs/processor";
+import { reconcileSyntheticPushAnchors, upsertScopedDeployment } from "../jobs/processor";
 
 type DeploymentStatus = z.infer<typeof DeploymentStatusSchema>;
 
@@ -877,6 +877,16 @@ export async function correlateCommitAcrossProjectServices(
   }
 
   if (matchedDeployments > 0) {
+    if (!stillInFlight) {
+      for (const pid of opts.projectIds) {
+        await reconcileSyntheticPushAnchors(
+          api,
+          organizationId,
+          pid,
+          opts.commitSha,
+        ).catch(() => undefined);
+      }
+    }
     api.events.publish(
       makeStreamEvent(organizationId, "deployment.updated", {
         commitSha: opts.commitSha,
